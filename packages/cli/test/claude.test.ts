@@ -345,10 +345,8 @@ test(
       ask!.prompt,
       /<trusted_turn_instructions>\n[\s\S]*\/ask command/,
     );
-    assert.match(
-      scheduled!.prompt,
-      /<trusted_turn_instructions>\n[\s\S]*without textual mentions/,
-    );
+    assert.match(scheduled!.prompt, /Run my scheduled task/);
+    assert.doesNotMatch(scheduled!.prompt, /without textual mentions/);
     assert.doesNotMatch(
       resumed!.prompt,
       /say briefly in your reply that this part is waiting for confirmation/,

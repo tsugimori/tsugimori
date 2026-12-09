@@ -298,8 +298,6 @@ export interface ScheduledInboundEvent extends Omit<InboundMessage, 'type'> {
 export type InboundEvent = PlatformInboundEvent | ScheduledInboundEvent;
 
 export interface OutboundMessage {
-  /** Whether agent output can add recipients through mentions in its text. */
-  allowTextMentions?: boolean;
   approval?: boolean;
   buttons?: readonly { id: string; label: string }[];
   chatId: string;

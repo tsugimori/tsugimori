@@ -2,7 +2,6 @@ import type {
   ChatRef,
   MediaDestination,
   MediaFile,
-  OutboundMessage,
   PlatformAdapter,
   QueuedMedia,
   SandboxBackend,
@@ -16,7 +15,6 @@ import type { Tracer } from '@tsugimori/trace';
 import type { FileHandle } from 'node:fs/promises';
 
 import { chatConfigDirectory, ToolFailure } from '@tsugimori/plugin-sdk';
-import { containsMention } from '@tsugimori/scheduler';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
@@ -32,7 +30,6 @@ import {
 
 import type { AttachmentReference } from './attachments.ts';
 import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
-import type { Runtime } from './runtime.ts';
 import type { SessionCommand } from './supplements.ts';
 import type { ToolDetails } from './tool-details.ts';
 
@@ -112,7 +109,6 @@ type QueuedUpload =
 interface Dependencies {
   backend(): SandboxBackend | undefined;
   outbound: Outbound;
-  runtime: Pick<Runtime, 'mentionSyntax'>;
   scope(workdir: string): SandboxSpec;
   store: Store;
   toolDetails: Pick<ToolDetails, 'redactor'>;
@@ -121,7 +117,7 @@ interface Dependencies {
 }
 
 interface Round {
-  address: MediaDestination & Pick<OutboundMessage, 'allowTextMentions'>;
+  address: MediaDestination;
   beforeDelivery: BeforeDelivery;
   incognitoId?: number;
   incognitoThreadId?: number;
@@ -473,13 +469,6 @@ export function sendTools(
         if (!sources.length || sources.length > (maxGroup ?? 1))
           throw new ToolFailure(`Send up to ${maxGroup ?? 1} images per call`);
         const caption = input.caption?.trim() ?? '';
-        if (
-          address.allowTextMentions === false &&
-          containsMention(caption, deps.runtime.mentionSyntax(adapter.id))
-        )
-          throw new ToolFailure(
-            'Scheduled response contains an unapproved mention',
-          );
         const onQueued = onMedia(task);
         const images: OutboundImage[] = [];
         for (const source of sources) {

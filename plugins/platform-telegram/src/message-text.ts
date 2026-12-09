@@ -9,17 +9,19 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
-  containsMention,
   parseMarkdown,
   renderMarkdownBlocks,
   userMentionLinks,
 } from '@tsugimori/plugin-sdk';
 
-/** `[Name](tg://user?id=1)` places a native mention; t.me links can notify a person too. */
+/**
+ * `[Name](tg://user?id=1)` places a native mention; t.me links can notify a
+ * person too, except `t.me/c/` links, which point to a message in a chat.
+ */
 export const telegramMentionSyntax: MentionSyntax = {
   linkPrefix: 'tg://user?id=',
   userId: '[1-9]\\d{0,19}',
-  otherLinks: '(?:https?:\\/\\/)?t\\.me\\/',
+  otherLinks: '(?:https?:\\/\\/)?t\\.me\\/(?!c\\/)',
 };
 
 export const maxMessage = 4096;
@@ -205,17 +207,6 @@ export function telegramMarkdownText(
 ): TelegramText {
   const output: TelegramText = { text: '', entities: [] };
   let end = 0;
-  if (
-    message.allowTextMentions === false &&
-    (containsMention(rendered.text, telegramMentionSyntax) ||
-      rendered.entities.some(
-        (entity) =>
-          entity.type === 'mention' ||
-          (entity.type === 'text_link' &&
-            containsMention(entity.url, telegramMentionSyntax)),
-      ))
-  )
-    throw new Error('Scheduled response contains an unapproved mention');
   const replacements: { end: number; shift: number }[] = [];
   for (const entity of rendered.entities
     .filter((entity) => entity.type === 'mention')

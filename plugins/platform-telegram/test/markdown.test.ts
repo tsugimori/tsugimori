@@ -222,22 +222,8 @@ test('combines Markdown with native mentions and leaves code contents literal', 
   );
 });
 
-test('checks for text mentions exposed by Markdown after schedule authorization', () => {
-  const scheduled = {
-    chatId: '1',
-    format: 'markdown',
-    allowTextMentions: false,
-  } as const;
-  for (const text of [
-    '@[someone](https://example.test)',
-    '**t.me**/someone',
-    '[person](tg://user?id=42)',
-  ]) {
-    assert.throws(
-      () => telegramMessageParts({ ...scheduled, text }),
-      /unapproved mention/,
-    );
-  }
+test('adds recipients after Markdown text', () => {
+  const scheduled = { chatId: '1', format: 'markdown' } as const;
   assert.deepEqual(
     telegramMessageParts({ ...scheduled, text: '**news**', mentions: ['42'] }),
     [

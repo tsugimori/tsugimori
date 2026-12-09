@@ -23,7 +23,7 @@ Ask the agent to create or manage a schedule in the conversation where it belong
 Two kinds of action are available:
 
 - **Message**: fixed text, sent directly when due. Mentions use native platform user IDs.
-- **Agent task**: instructions the agent runs when due, with an optional model. Without a model, the chat's current model is recorded. The task runs as the creator, or as the last editor of the action.
+- **Agent task**: instructions the agent runs when due, with an optional model. Without a model, the chat's current model is recorded. The task runs as the creator, or as the last editor of the action. Its reply is delivered like a reply to a person, mentions included; only the recipients in `mentions` go through schedule approval.
 
 Cancelling a schedule that still waits for approval withdraws the request and removes the buttons from its card.
 

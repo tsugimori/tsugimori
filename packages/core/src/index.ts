@@ -4122,7 +4122,6 @@ export class Gateway {
             memory: false,
             target: { chatId: parentChatId, threadId },
             delayNote: '',
-            allowTextMentions: false,
           },
         },
         (taskId) => {
@@ -4439,13 +4438,6 @@ export class Gateway {
             model: action.model,
             target,
             delayNote,
-            allowTextMentions:
-              schedule.operatorDeliveryApproval !== 'approved' &&
-              schedule.deliveryApprovedBy !== null &&
-              this.#auth.isOwner({
-                adapterId,
-                userId: schedule.deliveryApprovedBy,
-              }),
           },
         },
         (taskId) =>

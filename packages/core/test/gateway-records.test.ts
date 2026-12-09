@@ -437,7 +437,6 @@ test(
       ({ text }) => text === 'Agent job delivered',
     );
     assert.equal(scheduled?.format, 'markdown');
-    assert.equal(scheduled.allowTextMentions, false);
     assert.equal(seen.at(-1)?.model, 'scheduled-model');
     const request = seen.at(-1)!;
     assert.ok(request.tools.every(({ name }) => name !== 'schedule.create'));
@@ -927,6 +926,70 @@ test(
       minutes: 45,
     });
     assert.equal(f.store.listSchedules(chat).length, 1);
+  },
+);
+
+test(
+  'schedule.create asks approval for mentions but not for emails, git URLs or message links',
+  { timeout: 5_000 },
+  async (t) => {
+    type Input = { mentions?: string[]; text: string };
+    const inputs = new Map<string, Input>();
+    const results = new Map<string, { status: string }>();
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const command = request.context
+          .filter(({ source }) => source === 'message')
+          .at(-1)?.content;
+        const input = command && inputs.get(command);
+        if (!input) return;
+        const result = (await request.tools
+          .find(({ name }) => name === 'schedule.create')!
+          .run({
+            action: { kind: 'message', text: input.text },
+            ...(input.mentions && { mentions: input.mentions }),
+            trigger: { kind: 'once', at: Date.now() + 60_000 },
+          })) as { status: string };
+        results.set(command, result);
+        yield { type: 'text.final', text: result.status };
+      },
+      true,
+      { platformDeclarations: { mentionSyntax: telegramMentionSyntax } },
+    );
+    const group = {
+      chatKind: 'group' as const,
+      chatTitle: 'Development',
+      mentionsBot: true,
+    };
+    await f.platform.emit(inbound('allow', '/allowlist add', group));
+    const cards = () =>
+      f.platform.sent.filter(({ buttons }) => buttons?.length).length;
+    const cases: [string, Input, boolean][] = [
+      ['email', { text: 'Write to a@b.com' }, false],
+      ['git', { text: 'Clone git@github.com:owner/repo.git' }, false],
+      ['message link', { text: 'See https://t.me/c/5684156122/2784' }, false],
+      ['at name', { text: 'Ping @someone' }, true],
+      ['profile link', { text: 'Ping https://t.me/someone' }, true],
+      ['mentions field', { text: 'Drink water', mentions: ['79'] }, true],
+    ];
+    for (const [name, input, approval] of cases) {
+      const command = `Remind ${name}`;
+      inputs.set(command, input);
+      const before = cards();
+      await f.platform.emit(
+        inbound(command, command, { ...group, userId: 'member' }),
+      );
+      // A turn waiting on its card stays open, so only the others go idle.
+      if (approval) await until(t, () => cards() > before);
+      else await until(t, () => results.has(command));
+      assert.equal(cards() > before, approval, name);
+      assert.equal(
+        results.get(command)?.status,
+        approval ? undefined : 'scheduled',
+        name,
+      );
+    }
   },
 );
 
@@ -2223,53 +2286,65 @@ test('a task stops after three attempts across transient and fresh-session failu
 });
 
 test(
-  'a failed scheduled turn tells the chat why, and an SSH git URL is not a mention',
+  'a scheduled turn delivers mentions, links, emails and git URLs as written, like a turn a person started',
   { timeout: 5_000 },
   async (t) => {
-    const replies = [
-      'Cloned git@github.com:owner/repo.git for a@b.com',
-      'Done, ping @someone',
-    ];
-    const f = await fixture(t, async function* (request) {
-      const prompt = request.context.find(({ content }) =>
-        content.startsWith('[Scheduled task]'),
-      );
-      if (prompt) {
-        yield { type: 'text.final', text: replies.shift()! };
-        return;
-      }
-      for (const delay of [200, 400])
+    const text =
+      'Done, ping @someone and [Ann](tg://user?id=79). See https://t.me/c/5684156122/2784, a@b.com and git@github.com:owner/repo.git';
+    let scheduledContext = '';
+    const f = await fixture(
+      t,
+      async function* (request) {
+        const last = request.context
+          .filter(({ source }) => source === 'message')
+          .at(-1)?.content;
+        if (last?.startsWith('[Scheduled task]')) {
+          scheduledContext = JSON.stringify(request.context);
+          await request.tools
+            .find(({ name }) => name === 'send.message')!
+            .run({ text: `Note: ${text}` });
+          yield { type: 'text.final', text };
+          return;
+        }
+        if (last === 'Ask now') {
+          yield { type: 'text.final', text };
+          return;
+        }
         await request.tools
           .find(({ name }) => name === 'schedule.create')!
           .run({
             action: { kind: 'agent', prompt: 'Report' },
-            trigger: { kind: 'once', at: Date.now() + delay },
+            trigger: { kind: 'once', at: Date.now() + 200 },
           });
-      yield { type: 'text.final', text: 'Scheduled' };
-    });
-    await f.platform.emit(inbound('schedule-twice', 'Schedule two reports'));
-    await until(t, () =>
-      f.platform.sent.some(({ text }) =>
-        text.startsWith('The task could not be completed'),
-      ),
+        yield { type: 'text.final', text: 'Scheduled' };
+      },
+      true,
+      { platformDeclarations: { mentionSyntax: telegramMentionSyntax } },
     );
+    await f.platform.emit(inbound('schedule-report', 'Schedule a report'));
+    await until(t, () =>
+      f.platform.sent.some((message) => message.text === text),
+    );
+    await f.gateway.idle();
+    await f.platform.emit(inbound('ask-now', 'Ask now'));
     await f.gateway.idle();
     assert.deepEqual(
       f.platform.sent.map(({ text }) => text),
-      [
-        'Scheduled',
-        'Cloned git@github.com:owner/repo.git for a@b.com',
-        'The task could not be completed: Error: Scheduled response contains an unapproved mention',
-      ],
+      ['Scheduled', `Note: ${text}`, text, text],
     );
-    assert.equal(f.platform.sent.at(-1)?.parseTextMentions, false);
-    const failed = f.store
-      .listChatTasks(chat)
-      .find(({ status }) => status === 'failed');
-    assert.ok(failed);
-    const error = f.store.getTaskExecution(failed.id)?.outcome.error;
-    assert.equal(error?.stage, 'agent');
-    assert.match(error?.detail ?? '', /unapproved mention\n {4}at /u);
+    assert.ok(
+      f.store.listChatTasks(chat).every(({ status }) => status !== 'failed'),
+    );
+    const [, note, scheduled, person] = f.platform.sent;
+    for (const message of [note, scheduled, person]) {
+      assert.equal(message?.format, 'markdown');
+      assert.equal(message?.parseTextMentions, undefined);
+    }
+    // The scheduled reply goes to the schedule's chat; a person's turn answers their message.
+    assert.equal(scheduled?.replyTo, undefined);
+    assert.equal(person?.replyTo, 'ask-now');
+    assert.match(scheduledContext, /\[Scheduled task\] Report/);
+    assert.doesNotMatch(scheduledContext, /without textual mentions/);
   },
 );
 
