@@ -600,7 +600,9 @@ esac
 # backend's error and fix; the gateway install still succeeds.
 runner_state='skipped (--no-runner)'
 if [ "$no_runner" = no ]; then
-  # A paired runner without its unit stopped mid-setup; runner connect finishes it.
+  # Setup that stopped midway is finished by runner connect: with runner.json
+  # but no unit it resumes; without runner.json the gateway pairs the local
+  # runner again under its ID unless that runner is connected.
   if [ -f "$HOME/tsugimori-runner/runner.json" ] && [ -f "$runner_unit" ]; then
     runner_state="kept ($HOME/tsugimori-runner)"
   elif [ "$service_state" != 'running (systemd user service)' ]; then

@@ -235,13 +235,19 @@ export class RunnerSetup {
   /**
    * A pairing for a runner on this host without a chat, for `install.sh`
    * through the workspace control socket. The runner connects over loopback.
+   * `runner connect --local` asks only when this host has no `runner.json`,
+   * so a paired local runner that is not connected stopped mid-setup after
+   * its code was spent: it is paired again under the same ID. A connected
+   * one is kept. Only a runner that paired over loopback counts as local.
    */
   async pairHere(actor: RunnerSetupContext['actor']) {
     const m = this.#m();
     const runners = this.#deps.store.listRunners();
     const paired = runners.find((runner) => runner.local && runner.pairedAt);
-    if (paired) throw new SetupError(plainSetupText(m.localExists(paired.id)));
+    if (paired && this.#deps.hub.connected(paired.id))
+      throw new SetupError(plainSetupText(m.localExists(paired.id)));
     const id =
+      paired?.id ??
       runners.find((runner) => runner.local)?.id ??
       suggestedRunnerId(new Set(runners.map((runner) => runner.id)));
     const base = this.#deps.localUrl();
@@ -253,7 +259,10 @@ export class RunnerSetup {
       setupChat: null,
     });
     await this.#deps.hub.syncRoutes();
-    this.#deps.trace.record('runner.local_pairing', { runnerId: id });
+    this.#deps.trace.record('runner.local_pairing', {
+      runnerId: id,
+      ...(paired && { repaired: true }),
+    });
     return { id, url: `${base}${runnerPaths.socket}`, code };
   }
 

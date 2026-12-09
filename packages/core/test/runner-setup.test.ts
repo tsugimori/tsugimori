@@ -59,6 +59,8 @@ function setupFixture(
     store.close();
   });
   const calls: { args: unknown[]; name: string }[] = [];
+  /** The IDs of runners with an open connection. */
+  const online = new Set<string>();
   const hub = {
     createPairing: (...args: unknown[]) => {
       calls.push({ name: 'createPairing', args });
@@ -66,6 +68,7 @@ function setupFixture(
     },
     syncRoutes: async () => {},
     capabilities: () => ({ backend: 'docker' }),
+    connected: (id: string) => online.has(id),
     remove: async (id: string) => {
       calls.push({ name: 'remove', args: [id] });
       return { cancelled: 1, runner: undefined };
@@ -109,7 +112,17 @@ function setupFixture(
       replies.push({ text: plainSetupText(text), ...(choices && { choices }) });
     },
   };
-  return { calls, connects, context, posts, replies, secrets, setup, store };
+  return {
+    calls,
+    connects,
+    context,
+    online,
+    posts,
+    replies,
+    secrets,
+    setup,
+    store,
+  };
 }
 
 test('runner IDs are suggested in order', () => {
@@ -365,6 +378,7 @@ test('install.sh pairs the gateway-host runner without a chat', async (t) => {
     { actor: installer, local: true, setupChat: null },
   ]);
   f.store.saveRunner({ ...runner('here'), local: true, pairedAt: 1 });
+  f.online.add('here');
   await assert.rejects(
     f.setup.pairHere(installer),
     /Runner here already runs on this host; it is kept\./u,
@@ -374,6 +388,42 @@ test('install.sh pairs the gateway-host runner without a chat', async (t) => {
     off.setup.pairHere(installer),
     /webhook listener does not run on this host/u,
   );
+});
+
+test('a connected gateway-host runner is kept when runner connect --local runs again', async (t) => {
+  const f = setupFixture(t);
+  const installer = { adapterId: 'cli', userId: 'installer' };
+  f.store.saveRunner({ ...runner('runner'), local: true, pairedAt: 1 });
+  f.online.add('runner');
+  await assert.rejects(
+    f.setup.pairHere(installer),
+    /Runner runner already runs on this host; it is kept\./u,
+  );
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.store.getRunner('runner')?.tokenHash, 'hash');
+});
+
+test('a gateway-host runner whose setup stopped after pairing is paired again under its ID', async (t) => {
+  const f = setupFixture(t);
+  const installer = { adapterId: 'cli', userId: 'installer' };
+  // The code was spent, then setup stopped before runner.json was written:
+  // the record is paired over loopback but nothing connects with its token.
+  f.store.saveRunner({ ...runner('remote'), pairedAt: 1 });
+  f.online.add('remote');
+  f.store.saveRunner({ ...runner('runner-2'), local: true, pairedAt: 1 });
+  assert.deepEqual(await f.setup.pairHere(installer), {
+    id: 'runner-2',
+    url: 'ws://127.0.0.1:8789/runner',
+    code: 'abcdefghijklmnop',
+  });
+  assert.deepEqual(f.calls, [
+    {
+      name: 'createPairing',
+      args: ['runner-2', { actor: installer, local: true, setupChat: null }],
+    },
+  ]);
+  // A remote runner is neither removed nor paired again.
+  assert.ok(f.store.getRunner('remote'));
 });
 
 test('an escalated job question leads with the proposal for the owner', () => {

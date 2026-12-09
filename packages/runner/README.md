@@ -16,8 +16,10 @@ image, asked on the terminal when it is missing (none without a terminal). `--gi
 runner's own git identity, which `/setup add runner` passes when the owner typed one. `--local` is set by the gateway's "this
 host" setup path. The gateway marks
 a runner local only when it paired over loopback. `install.sh` runs `runner connect --local <workspace>` without a
-code: a runner that is not paired yet then gets a code from that workspace's running gateway through its control
-socket (`data/run/gateway.sock`), waiting up to 2 minutes for a gateway that is still starting.
+code: a runner without `runner.json` then gets a code from that workspace's running gateway through its control
+socket (`data/run/gateway.sock`), waiting up to 2 minutes for a gateway that is still starting. When the gateway
+already lists a local runner, it issues the code for the same ID if that runner is not connected (an earlier setup
+stopped after its code was spent) and keeps a connected one.
 
 Pairing steps, printed before they start (Ctrl+C cancels at any step):
 
