@@ -19,31 +19,31 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 
-import { Bitwarden } from '../src/client.ts';
-import bitwarden from '../src/index.ts';
-import { managedBinary, runtimePath } from '../src/install.ts';
+import type { CliRunner } from '../src/client.ts';
 
-const saved = {
-  client_id: 'fixture-client',
-  client_secret: 'fixture-api-secret',
-  password: 'fixture-master-password',
-};
-const session = 'fixture-session-key';
-const selected = {
-  username: 'alice@example.com',
-  password: 'fixture-vault-password',
-};
-const other = { username: 'bob@example.com', password: 'other-vault-password' };
-const itemId = 'selected-item';
-const totp = 'otpauth://totp/fixture?secret=FIXTURETOTPSECRET&period=60';
-const code = 'A2BC3';
-const nextCode = '123456';
-const origin = 'https://example.com';
+import { Bitwarden, runCli } from '../src/client.ts';
+import bitwarden, { createBitwardenPlugin } from '../src/index.ts';
+import { managedBinary, runtimePath } from '../src/install.ts';
+import {
+  code,
+  fakeBitwarden,
+  fakeBitwardenScript,
+  itemId,
+  newPassword,
+  nextCode,
+  origin,
+  other,
+  saved,
+  selected,
+  session,
+  totp,
+} from './fake-cli.ts';
+
 const version = '2026.11.0';
-const newPassword = 'Fixture-Generated-Pw9!+_';
 const newUsername = 'new@example.com';
 
-async function fixture(t: TestContext) {
+/** Pass `spawn` to run the CLI as a real process instead of in this one. */
+async function fixture(t: TestContext, { spawn = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-bitwarden-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = join(directory, 'ws');
@@ -51,105 +51,13 @@ async function fixture(t: TestContext) {
   const runtimeDir = runtimePath(workspace);
   const binary = managedBinary(runtimeDir, version);
   await mkdir(dirname(binary), { recursive: true, mode: 0o700 });
-  await writeFile(
-    binary,
-    `#!/usr/bin/env node
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-const [command] = args;
-const data = process.env.BITWARDENCLI_APPDATA_DIR;
-const at = (name) => path.join(data, name);
-const lock = at('guard');
-fs.closeSync(fs.openSync(lock, 'wx'));
-const recorded = command === 'create' ? [command, args[1], '[encoded]', args[3]] : args;
-fs.appendFileSync(at('commands'), JSON.stringify(recorded) + '\\n');
-setTimeout(() => {
-  try {
-    assert.equal(args.at(-1), '--nointeraction');
-    if (command === 'status') console.log(JSON.stringify({ status: 'unauthenticated' }));
-    if (command === 'login') {
-      assert.equal(args[1], '--apikey');
-      assert.equal(process.env.BW_CLIENTID, ${JSON.stringify(saved.client_id)});
-      assert.equal(process.env.BW_CLIENTSECRET, ${JSON.stringify(saved.client_secret)});
-    }
-    if (command === 'unlock') {
-      assert.deepEqual(args.slice(1, -1), ['--passwordenv', 'BW_PASSWORD', '--raw']);
-      assert.equal(process.env.BW_PASSWORD, ${JSON.stringify(saved.password)});
-      console.log(${JSON.stringify(session)});
-    }
-    if (['sync', 'list', 'get', 'generate', 'encode', 'create'].includes(command)) {
-      assert.equal(process.env.BW_SESSION, ${JSON.stringify(session)});
-    }
-    if (command === 'sync' && fs.existsSync(at('sync-fail'))) {
-      console.error('Sync failed');
-      process.exitCode = 1;
-    }
-    if (command === 'list') {
-      assert.deepEqual(args.slice(1, -1), ['items', '--url', ${JSON.stringify(origin)}]);
-      if (fs.existsSync(at('fail'))) {
-        console.error(${JSON.stringify([...Object.values(saved), session, selected.password].join(' '))});
-        process.exitCode = 1;
-      } else if (fs.existsSync(at('locked'))) {
-        fs.unlinkSync(at('locked'));
-        console.error('Vault is locked');
-        process.exitCode = 1;
-      } else {
-        const items = ${JSON.stringify([
-          { id: itemId, login: { ...selected, totp } },
-          { id: 'other-item', login: other },
-        ])};
-        if (fs.existsSync(at('secret-username'))) {
-          items[1].login.username = items[0].login.totp;
-        }
-        if (fs.existsSync(at('created'))) items.push(JSON.parse(fs.readFileSync(at('created'), 'utf8')));
-        console.log(JSON.stringify(items));
-      }
-    }
-    if (command === 'get') {
-      assert.deepEqual(args.slice(1, -1), ['totp', ${JSON.stringify(itemId)}]);
-      if (fs.existsSync(at('totp-fail'))) {
-        console.log(${JSON.stringify(code)});
-        console.error(${JSON.stringify(totp)});
-        process.exitCode = 1;
-      } else if (fs.existsSync(at('totp-invalid'))) {
-        console.log(${JSON.stringify(totp)});
-      } else {
-        console.log(fs.existsSync(at('totp-read')) ? ${JSON.stringify(nextCode)} : '  ' + ${JSON.stringify(code)} + '  ');
-        fs.writeFileSync(at('totp-read'), '');
-      }
-    }
-    if (command === 'generate') {
-      assert.deepEqual(args.slice(1, -1), ['-ulns', '--length', '24']);
-      console.log(${JSON.stringify(newPassword)});
-    }
-    if (command === 'encode') {
-      assert.equal(args.length, 2);
-      const input = fs.readFileSync(0, 'utf8');
-      assert.equal(JSON.parse(input).login.password, ${JSON.stringify(newPassword)});
-      console.log(Buffer.from(input).toString('base64'));
-    }
-    if (command === 'create') {
-      assert.equal(args.length, 4);
-      assert.equal(args[1], 'item');
-      const input = Buffer.from(args[2], 'base64').toString('utf8');
-      if (fs.existsSync(at('create-fail'))) {
-        console.error(args[2]);
-        console.log(input);
-        process.exitCode = 1;
-      } else {
-        fs.writeFileSync(at('created'), input, { flag: 'wx' });
-        console.log(input);
-      }
-    }
-  } finally {
-    fs.unlinkSync(lock);
-  }
-}, 15);
-`,
-    { mode: 0o700 },
-  );
+  await writeFile(binary, fakeBitwardenScript, { mode: 0o700 });
+  // Most tests run the fake CLI in this process; spawning one costs a Node start.
+  const runCommand: CliRunner = (command) => {
+    assert.equal(command.binary, binary);
+    return fakeBitwarden(command);
+  };
+  const plugin = spawn ? bitwarden : createBitwardenPlugin({ runCommand });
   const credentials = namedCredentialStore(workspace, 'plugin', 'bitwarden');
   const warnings: string[] = [];
   const data = join(runtimeDir, 'data');
@@ -160,9 +68,12 @@ setTimeout(() => {
   const logError = (step: string, error: unknown) =>
     errors.push({ step, error });
   return {
+    binary,
     credentials,
+    data,
     errors,
     options: { ...options, logError, runtimeDir, warn },
+    runCommand,
     warnings,
     workspace,
     async moveBinaryToPath() {
@@ -188,7 +99,7 @@ setTimeout(() => {
       provider = true,
       isOwner: (principal: ToolContext['principal']) => boolean = () => true,
     ) {
-      return bitwarden.createTools!({
+      return plugin.createTools!({
         hasService: (name) => provider && name === 'browser.credentials',
         isOwner,
         logError,
@@ -571,17 +482,20 @@ test('Bitwarden waits for the next TOTP period and honors cancellation', async (
       let now = started;
       const waits: number[] = [];
       const client = new Bitwarden(f.workspace, {
-        now: () => now,
-        async wait(ms, active) {
-          assert.equal(active, signal);
-          waits.push(ms);
-          assert.equal(
-            (await f.commands()).filter(([command]) => command === 'get')
-              .length,
-            1,
-          );
-          if (cancel) controller.abort();
-          now += ms;
+        runCommand: f.runCommand,
+        clock: {
+          now: () => now,
+          async wait(ms, active) {
+            assert.equal(active, signal);
+            waits.push(ms);
+            assert.equal(
+              (await f.commands()).filter(([command]) => command === 'get')
+                .length,
+              1,
+            );
+            if (cancel) controller.abort();
+            now += ms;
+          },
         },
       });
       const [login] = await client.list(origin, f.options, signal);
@@ -611,7 +525,7 @@ test('Bitwarden waits for the next TOTP period and honors cancellation', async (
 });
 
 test('web.login falls back to bw on PATH when the pinned binary is missing', async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { spawn: true });
   await f.credentials.save(saved);
   const priorPath = process.env.PATH;
   const bin = await f.moveBinaryToPath();
@@ -638,6 +552,42 @@ test('web.login falls back to bw on PATH when the pinned binary is missing', asy
       },
     ),
     { usernames: [selected.username, other.username] },
+  );
+});
+
+test('the CLI runner passes input on stdin and reports a failed exit with its stderr', async (t) => {
+  const f = await fixture(t);
+  await mkdir(f.data, { recursive: true });
+  const env = {
+    BITWARDENCLI_APPDATA_DIR: f.data,
+    BW_SESSION: session,
+    PATH: process.env.PATH,
+  };
+  const signal = AbortSignal.timeout(10_000);
+  const item = JSON.stringify({ login: { password: newPassword } });
+  assert.deepEqual(
+    await runCli({
+      args: ['encode', '--nointeraction'],
+      binary: f.binary,
+      env,
+      input: item,
+      signal,
+    }),
+    {
+      failed: false,
+      stderr: '',
+      stdout: Buffer.from(item).toString('base64') + '\n',
+    },
+  );
+  await f.set('sync-fail');
+  assert.deepEqual(
+    await runCli({
+      args: ['sync', '--nointeraction'],
+      binary: f.binary,
+      env,
+      signal,
+    }),
+    { failed: true, stderr: 'Sync failed\n', stdout: '' },
   );
 });
 

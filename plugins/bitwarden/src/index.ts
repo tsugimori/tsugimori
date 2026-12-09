@@ -7,7 +7,7 @@ import type {
 
 import { definePlugin, SetupError, ToolFailure } from '@tsugimori/plugin-sdk';
 
-import type { VaultOptions } from './client.ts';
+import type { BitwardenOptions, VaultOptions } from './client.ts';
 
 import { Bitwarden, credentialNames, validCredential } from './client.ts';
 import {
@@ -17,8 +17,6 @@ import {
   versionPattern,
 } from './install.ts';
 
-const clients = new Map<string, Bitwarden>();
-const missingProvider = new WeakSet<Bitwarden>();
 const messages = {
   en: {
     invalid: 'Bitwarden credentials must be non-empty text.',
@@ -237,65 +235,72 @@ function signupTool(
   };
 }
 
-export default definePlugin({
-  name: 'bitwarden',
-  workspaceSetup: { label: 'Bitwarden' },
-  configSchema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      server: { type: 'string', format: 'https-server-url' },
-      version: { type: 'string', pattern: versionPattern.source },
+/** Tests pass a fake CLI runner or clock; the default plugin uses the real ones. */
+export function createBitwardenPlugin(clientOptions: BitwardenOptions = {}) {
+  const clients = new Map<string, Bitwarden>();
+  const missingProvider = new WeakSet<Bitwarden>();
+  return definePlugin({
+    name: 'bitwarden',
+    workspaceSetup: { label: 'Bitwarden' },
+    configSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        server: { type: 'string', format: 'https-server-url' },
+        version: { type: 'string', pattern: versionPattern.source },
+      },
     },
-  },
-  credentialNames: () => credentialNames,
-  install: installBitwarden,
-  managedRuntimePaths: (workspace) => [runtimePath(workspace)],
-  setupSteps,
-  setupComplete: {
-    title: 'Finish Bitwarden setup',
-    localized: { 'zh-TW': '完成 Bitwarden 設定' },
-    asks: [],
-    run: ({ locale }) => messages[locale ?? 'en'].saved,
-  },
-  async createTools({
-    hasService,
-    isOwner,
-    logError,
-    options,
-    runtimeDir,
-    warn,
-    webAllowed,
-    workspace,
-  }) {
-    if (!webAllowed) return [];
-    let client = clients.get(workspace);
-    if (!client) {
-      client = new Bitwarden(workspace);
-      clients.set(workspace, client);
-    }
-    if (!(await client.configured())) return [];
-    if (!hasService('browser.credentials')) {
-      if (!missingProvider.has(client)) {
-        missingProvider.add(client);
-        warn(
-          'browser.credentials',
-          'Bitwarden tools require the browser.credentials service',
-        );
-      }
-      return [];
-    }
-    missingProvider.delete(client);
-    const vault = {
-      runtimeDir,
-      server: typeof options.server === 'string' ? options.server : undefined,
-      version: pinnedVersion(options.version),
+    credentialNames: () => credentialNames,
+    install: installBitwarden,
+    managedRuntimePaths: (workspace) => [runtimePath(workspace)],
+    setupSteps,
+    setupComplete: {
+      title: 'Finish Bitwarden setup',
+      localized: { 'zh-TW': '完成 Bitwarden 設定' },
+      asks: [],
+      run: ({ locale }) => messages[locale ?? 'en'].saved,
+    },
+    async createTools({
+      hasService,
+      isOwner,
       logError,
+      options,
+      runtimeDir,
       warn,
-    };
-    return [
-      loginTool(client, vault, isOwner),
-      signupTool(client, vault, isOwner),
-    ];
-  },
-});
+      webAllowed,
+      workspace,
+    }) {
+      if (!webAllowed) return [];
+      let client = clients.get(workspace);
+      if (!client) {
+        client = new Bitwarden(workspace, clientOptions);
+        clients.set(workspace, client);
+      }
+      if (!(await client.configured())) return [];
+      if (!hasService('browser.credentials')) {
+        if (!missingProvider.has(client)) {
+          missingProvider.add(client);
+          warn(
+            'browser.credentials',
+            'Bitwarden tools require the browser.credentials service',
+          );
+        }
+        return [];
+      }
+      missingProvider.delete(client);
+      const vault = {
+        runtimeDir,
+        server: typeof options.server === 'string' ? options.server : undefined,
+        version: pinnedVersion(options.version),
+        logError,
+        warn,
+      };
+      return [
+        loginTool(client, vault, isOwner),
+        signupTool(client, vault, isOwner),
+      ];
+    },
+  });
+}
+
+export default createBitwardenPlugin();
