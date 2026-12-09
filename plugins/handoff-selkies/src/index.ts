@@ -7,6 +7,8 @@ import { definePlugin, untilAborted } from '@tsugimori/plugin-sdk';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
+import type { RestartBackoff } from './supervisor.ts';
+
 import {
   configSchema,
   defaultDisplay,
@@ -15,9 +17,15 @@ import {
   validateConfig,
 } from './config.ts';
 import { handoffChecks, installHandoff } from './install.ts';
-import { Supervisor } from './supervisor.ts';
+import { defaultRestartBackoff, Supervisor } from './supervisor.ts';
 
-export default function handoffSelkies() {
+export interface HandoffPluginDependencies {
+  restartBackoff?: RestartBackoff;
+}
+
+export default function handoffSelkies({
+  restartBackoff = defaultRestartBackoff,
+}: HandoffPluginDependencies = {}) {
   let current: Supervisor | undefined;
   let queue = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -54,7 +62,7 @@ export default function handoffSelkies() {
       if (!current || !isDeepStrictEqual(current.options, options)) {
         await current?.stop();
         signal.throwIfAborted();
-        current = new Supervisor(ctx, options, changed);
+        current = new Supervisor(ctx, options, changed, restartBackoff);
       }
       return current;
     });

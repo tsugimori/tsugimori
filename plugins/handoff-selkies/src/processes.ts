@@ -103,10 +103,13 @@ function isRecord(value: unknown): value is ProcessRecord {
 export class ProcessRegistry {
   readonly #path: string;
   readonly #log: ProcessLog;
+  readonly #leftoverGraceMs: number;
 
-  constructor(runtimeDir: string, log: ProcessLog) {
+  /** `leftoverGraceMs` is how long a leftover group gets to exit after SIGTERM before SIGKILL. */
+  constructor(runtimeDir: string, log: ProcessLog, leftoverGraceMs = 2_000) {
     this.#path = join(runtimeDir, 'processes.json');
     this.#log = log;
+    this.#leftoverGraceMs = leftoverGraceMs;
   }
 
   #read(): ProcessRecord[] {
@@ -170,7 +173,7 @@ export class ProcessRegistry {
           );
           continue;
         }
-        const killed = await stopGroup(pid, 2_000);
+        const killed = await stopGroup(pid, this.#leftoverGraceMs);
         this.#log.warn(
           'selkies.leftover_stopped',
           `Stopped a process group left by an earlier gateway (${detail}) with ${killed ? 'SIGKILL after SIGTERM' : 'SIGTERM'}: ${reason}.`,
