@@ -132,6 +132,24 @@ async function* fixedRerunSummary(): ReturnType<AgentConnector['run']> {
   yield { type: 'text.final', text: testRerunSummary };
 }
 
+let migratedSnapshot: Uint8Array | undefined;
+
+/**
+ * Opens a store that starts from a database migrated once per process, which
+ * is much faster than migrating a new database for every test.
+ */
+export async function migratedStore(path = ':memory:') {
+  if (!migratedSnapshot) {
+    const template = new SqliteStore(':memory:');
+    migratedSnapshot = template.snapshot();
+    template.close();
+  }
+  const snapshot = migratedSnapshot;
+  if (path === ':memory:') return new SqliteStore(path, { snapshot });
+  await writeFile(path, snapshot, { mode: 0o600 });
+  return new SqliteStore(path);
+}
+
 export async function fixture(
   t: TestContext,
   run: AgentConnector['run'],
@@ -142,6 +160,8 @@ export async function fixture(
     agentOptions?: Config['agents'][number]['options'];
     agentSettings?(id: string): AgentConnector['settings'];
     approvals?: Config['approvals'];
+    /** How long a turn waits for an approval before it goes on with the approval pending. */
+    approvalWaitMs?: number;
     beforeStart?(store: SqliteStore): void;
     /** Answers task classifier requests; by default every message runs in parallel. */
     classifier?: AgentConnector['run'];
@@ -195,6 +215,8 @@ export async function fixture(
     /** Timers of a turn's status; by default they never fire. */
     schedule?: (ms: number, run: () => void) => () => void;
     setup?: SetupDependencies;
+    /** How long a source edit settles before its task reruns. */
+    sourceEditDelayMs?: number;
     stickers?: Config['stickers'];
     supportsResumeAt?: boolean;
     supportsSessionFork?: boolean;
@@ -209,7 +231,7 @@ export async function fixture(
   if (options.isolatedRuntime) await mkdir(workspace);
   const path = join(workspace, 'tsugimori.json');
   const dbPath = options.durable ? join(workspace, 'gateway.db') : ':memory:';
-  const store = new SqliteStore(dbPath);
+  const store = await migratedStore(dbPath);
   const trace = new Tracer(store, { ringSize: 500 });
   const platform = createPlatform(
     undefined,
@@ -306,6 +328,7 @@ export async function fixture(
   ]);
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
+    approvalWaitMs: options.approvalWaitMs,
     classifierTimeoutMs: options.classifierTimeoutMs,
     git: options.git,
     now: options.now,
@@ -315,6 +338,7 @@ export async function fixture(
     registry,
     trace,
     setup: options.setup,
+    sourceEditDelayMs: options.sourceEditDelayMs,
     webImageNetwork: options.webImageNetwork,
     log: (entry) => logs.push(entry),
   });

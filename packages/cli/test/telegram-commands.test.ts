@@ -475,6 +475,12 @@ test(
       seenAfter: [],
       throughSeq: history.seq,
     });
+    // The reminders fall due once the test moves the clock past them, after
+    // the chats have migrated.
+    const realNow = Date.now;
+    let skipped = 0;
+    t.mock.method(Date, 'now', () => realNow() + skipped);
+    t.mock.timers.enable({ apis: ['setInterval'] });
     const at = Date.now() + 2_000;
     const reminder: ScheduleRecord = {
       ...old,
@@ -721,6 +727,8 @@ test(
       ),
     );
 
+    skipped = 2_000;
+    t.mock.timers.tick(1_000);
     while (
       store.getSchedule(apiReminder.id)?.target.chatId !== apiNext.chatId ||
       !sends.some(({ text }) => text.endsWith('Migrated reminder')) ||

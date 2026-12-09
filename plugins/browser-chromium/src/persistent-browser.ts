@@ -13,6 +13,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { BrowserEgressTab, BrowserEgressTask } from './browser-egress.ts';
+import type { BrowserTiming } from './browser-timing.ts';
 
 import { BrowserEgress, trackBrowserSecret } from './browser-egress.ts';
 import {
@@ -20,6 +21,7 @@ import {
   withBrowserRouteFailures,
 } from './browser-network.ts';
 import { BrowserPopups, mainPageId } from './browser-popups.ts';
+import { defaultBrowserTiming } from './browser-timing.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -171,6 +173,7 @@ export class PersistentBrowser {
   readonly #leases = new Map<string, AbortSignal>();
   readonly #leaseWatches = new WeakSet<AbortSignal>();
   readonly #routing?: PersistentBrowserRouting;
+  readonly timing: BrowserTiming;
   #changed = Promise.withResolvers<void>();
   #handoff?: DisplayHandoffService;
   #handoffActive = false;
@@ -185,8 +188,10 @@ export class PersistentBrowser {
     launch = launchHeadedBrowser,
     routing?: PersistentBrowserRouting,
     handoff?: DisplayHandoffService,
+    timing: BrowserTiming = defaultBrowserTiming,
   ) {
     this.display = display;
+    this.timing = timing;
     this.#directory = directory;
     this.#launch = launch;
     this.#routing = routing;

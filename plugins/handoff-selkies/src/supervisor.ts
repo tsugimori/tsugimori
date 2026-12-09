@@ -18,8 +18,18 @@ import { ProcessRegistry } from './processes.ts';
 import { startViewProxy, viewerUser } from './view-proxy.ts';
 import { randomPassword, viewerSecret } from './viewer-secret.ts';
 
-const initialBackoff = 250;
-const maxBackoff = 5_000;
+/** How long the supervisor waits before restarting a stopped process. */
+export interface RestartBackoff {
+  /** The first wait, which doubles after each failed restart. */
+  readonly initialMs: number;
+  /** The longest wait. */
+  readonly maxMs: number;
+}
+
+export const defaultRestartBackoff: RestartBackoff = Object.freeze({
+  initialMs: 250,
+  maxMs: 5_000,
+});
 
 function shellQuote(path: string) {
   return "'" + path.replaceAll("'", "'\\''") + "'";
@@ -75,13 +85,16 @@ export class Supervisor {
   #controlReady = false;
   #viewerSignal?: AbortSignal;
   #session?: HandoffSession;
+  readonly #backoff: RestartBackoff;
   readonly options: HandoffOptions;
 
   constructor(
     ctx: PluginLifecycleContext,
     options: HandoffOptions,
     ownerChanged: () => void,
+    backoff = defaultRestartBackoff,
   ) {
+    this.#backoff = backoff;
     this.#ctx = ctx;
     this.options = options;
     this.#ownerChanged = ownerChanged;
@@ -250,7 +263,8 @@ export class Supervisor {
     run: (ready: () => void) => Promise<void>,
   ) {
     let state: 'ready' | 'unavailable' | undefined;
-    let backoff = initialBackoff;
+    const { initialMs, maxMs } = this.#backoff;
+    let backoff = initialMs;
     while (!signal.aborted) {
       let started: number | undefined;
       try {
@@ -273,9 +287,9 @@ export class Supervisor {
       state = 'unavailable';
       this.#initial.resolve();
       if (started !== undefined && performance.now() - started >= 30_000)
-        backoff = initialBackoff;
+        backoff = initialMs;
       await delay(backoff, undefined, { signal, ref: false }).catch(() => {});
-      backoff = Math.min(backoff * 2, maxBackoff);
+      backoff = Math.min(backoff * 2, maxMs);
     }
     if (state === 'ready')
       this.#ctx.warn('selkies.stopped', name + ' stopped.');

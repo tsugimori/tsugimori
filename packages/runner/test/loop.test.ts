@@ -9,16 +9,28 @@ import { once } from 'node:events';
 import { appendFile, chmod, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
 import { readRunnerConfig, writeRunnerConfig } from '../src/config.ts';
+import { driverLimits } from '../src/driver-claude.ts';
+import { directRunMinTimeoutMs } from '../src/exec.ts';
 import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
 import { hostIdentity, identity, runnerFixture, until } from './helpers.ts';
+
+// A cancelled fake lead ends at once; check for that often instead of twice a
+// second.
+const { killCheckMs } = driverLimits;
+before(() => {
+  driverLimits.killCheckMs = 20;
+});
+after(() => {
+  driverLimits.killCheckMs = killCheckMs;
+});
 
 async function gateway(onUpgrade?: 'reject') {
   const server = createServer();
@@ -100,6 +112,9 @@ async function loopFixture(
     loggedInTools: async () => ['gh'],
     version: '0.0.0',
     ...extra,
+    // Jobs are followed and the socket reconnects without the production
+    // pauses of about a second.
+    limits: { backoffStartMs: 50, pollMs: 50, ...extra.limits },
   });
   return { config, fixture, loop };
 }
@@ -404,11 +419,13 @@ function heldUpdate() {
 test('a pending update lets new jobs start beside a running one until the drain limit', async () => {
   const gw = await gateway();
   const held = heldUpdate();
+  // The clock jumps past the drain limit instead of waiting for it.
+  let skew = 0;
   const { fixture, loop } = await loopFixture(gw.url, {
     onUpdate: held.onUpdate,
+    limits: { updateDrainAfterMs: 10_000 },
+    now: () => Date.now() + skew,
   });
-  const drainAfter = loopLimits.updateDrainAfterMs;
-  loopLimits.updateDrainAfterMs = 2_000;
   const exit = loop.run(() => {}, 'cleanup');
   try {
     await until(() => gw.sockets.length === 1);
@@ -417,16 +434,13 @@ test('a pending update lets new jobs start beside a running one until the drain 
     gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
     await until(() => jobEvent(gw.received, 'long', 'job.started'));
     gw.send(welcome({ required: false, sha: 'def456' }));
-    const updateSeenAt = Date.now();
     // A new job starts on the current revision while another runs.
     gw.send(dispatch(fixture.repo, 'quick', 'Add the feature'));
     await until(() => jobEvent(gw.received, 'quick', 'job.result'));
     assert.equal(queuedUpdating(gw.received, 'quick'), false);
     assert.deepEqual(held.calls, []);
     // Past the drain limit new jobs wait until the runner drained and updated.
-    await new Promise((resolve) =>
-      setTimeout(resolve, updateSeenAt + 2_100 - Date.now()),
-    );
+    skew = 10_000;
     gw.send(dispatch(fixture.repo, 'late', 'Add the feature'));
     await until(() => queuedUpdating(gw.received, 'late'));
     assert.equal(jobEvent(gw.received, 'late', 'job.started'), false);
@@ -442,7 +456,6 @@ test('a pending update lets new jobs start beside a running one until the drain 
     await until(() => jobEvent(gw.received, 'late', 'job.result'));
     assert.deepEqual(held.calls, ['def456']);
   } finally {
-    loopLimits.updateDrainAfterMs = drainAfter;
     held.release();
     loop.stop();
     await exit;
@@ -607,29 +620,36 @@ test('jobs continue their event numbers after the runner restarts for an update'
     await until(() => gw.received.some((m) => m.type === 'capacity'));
     // One job runs and one waits for the update, as when a runner updates.
     gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
-    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    // The long job's last event before the restart is its first progress.
+    await until(() => jobEvent(gw.received, 'long', 'job.progress'));
     gw.send(welcome({ required: true, sha: 'def456' }));
     await until(() => held.calls.length === 1);
     gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
     await until(() => queuedUpdating(gw.received, 'next'));
-    // The gateway acknowledged everything before the restart.
-    ackAll();
-    await until(async () => {
-      const { Outbox } = await import('../src/outbox.ts');
-      return (await new Outbox(fixture.paths.outbox).pending()).length === 0;
-    });
+    // The gateway acknowledged everything before the restart, also what the
+    // running job sends meanwhile.
+    await until(
+      async () => {
+        const { Outbox } = await import('../src/outbox.ts');
+        return (await new Outbox(fixture.paths.outbox).pending()).length === 0;
+      },
+      async () => ackAll(),
+    );
     const before = events().length;
     held.release();
     assert.equal(await firstExit, 75);
     // A new runner process on the same directories.
+    const hellos = () => gw.received.filter((m) => m.type === 'hello');
+    const firstHellos = hellos().length;
     second = (await loopFixture(gw.url, {}, fixture)).loop;
     secondExit = second.run(() => {}, 'cleanup');
+    // The socket opens before its hello arrives.
     await until(
-      () => gw.sockets.length === 2,
+      () => gw.sockets.length === 2 && hellos().length > firstHellos,
       async () => {},
       10_000,
     );
-    const hello = gw.received.filter((m) => m.type === 'hello').at(-1);
+    const hello = hellos().at(-1);
     assert.ok(hello?.type === 'hello');
     gw.send({
       type: 'welcome',
@@ -680,14 +700,23 @@ test('jobs continue their event numbers after the runner restarts for an update'
         .slice(before)
         .some((e) => e.jobId === 'next' && e.type === 'job.started'),
     );
-    // The hello reports the numbers used before the restart.
+    // The hello reports the numbers used before the restart: everything
+    // received before it came from the first runner, which may have sent the
+    // long job's progress after the acknowledgement.
+    const fromFirst = gw.received
+      .slice(0, gw.received.indexOf(hello))
+      .filter(
+        (
+          message,
+        ): message is Extract<RunnerMessage, { jobId: string; seq: number }> =>
+          'seq' in message && message.type.startsWith('job.'),
+      );
     assert.deepEqual(
       hello.jobs.map((job) => [job.jobId, job.seq]).sort(),
       ['long', 'next'].map((jobId) => [
         jobId,
         Math.max(
-          ...events()
-            .slice(0, before)
+          ...fromFirst
             .filter((event) => event.jobId === jobId)
             .map((event) => event.seq),
         ),
@@ -897,4 +926,19 @@ test('a direct run answers with exec.result, does not hold an update back and en
     loop.stop();
     gw.close();
   }
+});
+
+test('the runner keeps its production loop, kill-check and run limits', () => {
+  assert.deepEqual(loopLimits, {
+    backoffStartMs: 1_000,
+    backoffMaxMs: 60_000,
+    backoffResetAfterMs: 10 * 60_000,
+    pollMs: 1_000,
+    resourceCheckMs: 60_000,
+    idleStopMs: 30 * 60_000,
+    keepFinishedMs: 14 * 24 * 60 * 60_000,
+    updateDrainAfterMs: 30 * 60_000,
+  });
+  assert.equal(killCheckMs, 500);
+  assert.equal(directRunMinTimeoutMs, 1_000);
 });

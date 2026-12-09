@@ -305,6 +305,7 @@ async function readPage(
   page: Page,
   url: URL,
   signal: AbortSignal,
+  settleMs: number,
   checkNavigation?: () => void,
 ): Promise<
   ReturnType<typeof browserMedia> & {
@@ -334,7 +335,7 @@ async function readPage(
       if (!network.length && !directExtension.test(url.href)) throw error;
     }
     checkNavigation?.();
-    await delay(500, undefined, { signal });
+    await delay(settleMs, undefined, { signal });
     const snapshot = await untilAborted(signal, () =>
       page.evaluate(pageMediaSnapshot),
     ).catch((error: unknown) => {
@@ -372,7 +373,13 @@ async function visitMediaPage(task: BrowseTask, url: URL, signal: AbortSignal) {
       site,
       signal,
       async (page, _errors, operation, _adopted, checkNavigation) => {
-        const media = await readPage(page, url, operation, checkNavigation);
+        const media = await readPage(
+          page,
+          url,
+          operation,
+          browser.timing.mediaSettleMs,
+          checkNavigation,
+        );
         const headers: DownloadHeaders = async (target, signal) => {
           if (siteFor(target, persistent.sites())?.match !== site.match) return;
           browser.checkOwnerLock(signal);
@@ -417,7 +424,12 @@ async function visitMediaPage(task: BrowseTask, url: URL, signal: AbortSignal) {
       await context.routeWebSocket('**/*', (socket) =>
         routeBrowserSocket(socket, operation),
       );
-      return await readPage(await session.newPage(), url, operation);
+      return await readPage(
+        await session.newPage(),
+        url,
+        operation,
+        task.browser.timing.mediaSettleMs,
+      );
     } finally {
       operation.removeEventListener('abort', close);
       proxy.close();

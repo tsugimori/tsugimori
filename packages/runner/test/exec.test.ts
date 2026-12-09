@@ -43,6 +43,9 @@ async function setup(t: TestContext) {
   const runs = new DirectRuns({
     backend: createBackend('host', { config, paths, binDir: '' }),
     env: async () => ({ FAKE_PID: pidFile }),
+    // A run that times out ends sooner than after the protocol's 1 s, still
+    // long enough for the fake ssh to start under load.
+    minTimeoutMs: 500,
     pidDir: root,
     redact: redactor.redact,
     sshCommand: () =>
@@ -126,7 +129,7 @@ test('a direct run cuts each stream at 64 KiB and redacts secrets and private ke
 test('a direct run past its timeout is killed and marked timed out', async (t) => {
   const f = await setup(t);
   const started = Date.now();
-  const result = await f.runs.run(f.request('sleep', { timeoutMs: 1_000 }));
+  const result = await f.runs.run(f.request('sleep', { timeoutMs: 500 }));
   assert.equal(result.timedOut, true);
   assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
   const pid = Number(await readFile(f.pidFile, 'utf8'));

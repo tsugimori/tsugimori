@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { BrowserEgressTask } from './browser-egress.ts';
 import type { BrowserMedia, BrowserPost } from './browser-posts.ts';
+import type { BrowserTiming } from './browser-timing.ts';
 import type { PersistentBrowser } from './persistent-browser.ts';
 import type { BrowseTask } from './web-browse.ts';
 
@@ -33,6 +34,7 @@ import {
 } from './browser-posts.ts';
 import { anonymousBrowserProfile } from './browser-profile.ts';
 import { chromiumUnavailable } from './browser-session.ts';
+import { defaultBrowserTiming } from './browser-timing.ts';
 import { browserRedactor } from './web-browse.ts';
 
 /** One X or Threads page that web.read_posts reads. */
@@ -264,6 +266,7 @@ export async function readPostsOnPage(
   target: PostsTarget,
   signal: AbortSignal,
   checkNavigation: () => void = () => {},
+  timing: BrowserTiming = defaultBrowserTiming,
 ): Promise<PageRead> {
   const read: PageRead = {
     ancestors: new Set(),
@@ -347,7 +350,11 @@ export async function readPostsOnPage(
           return scrollY !== before;
         }),
       );
-      await delay(clicked ? 1_000 : 500, undefined, { signal });
+      await delay(
+        clicked ? timing.postsExpandMs : timing.postsScrollMs,
+        undefined,
+        { signal },
+      );
       await settle(2_000);
       checkNavigation();
       quiet =
@@ -355,7 +362,7 @@ export async function readPostsOnPage(
       if (quiet === 2) break;
     }
     await untilAborted(signal, () =>
-      Promise.race([Promise.all(pending), delay(1_000)]),
+      Promise.race([Promise.all(pending), delay(timing.postsResponseMs)]),
     );
     if (loginPage(target, page.url())) read.login = true;
     return read;
@@ -593,7 +600,13 @@ async function readAnonymously(
       await context.routeWebSocket('**/*', (socket) =>
         routeBrowserSocket(socket, operation),
       );
-      return await readPostsOnPage(await session.newPage(), target, operation);
+      return await readPostsOnPage(
+        await session.newPage(),
+        target,
+        operation,
+        undefined,
+        task.browser.timing,
+      );
     } finally {
       operation.removeEventListener('abort', close);
       proxy.close();
@@ -643,7 +656,13 @@ export async function readPosts(
           configured.site,
           signal,
           (page, _errors, operation, _adopted, checkNavigation) =>
-            readPostsOnPage(page, target, operation, checkNavigation),
+            readPostsOnPage(
+              page,
+              target,
+              operation,
+              checkNavigation,
+              browser.timing,
+            ),
           undefined,
           reader.sites,
         );

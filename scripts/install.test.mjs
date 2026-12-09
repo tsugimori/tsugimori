@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 
 const install = new URL('../install.sh', import.meta.url);
 const cliSource = new URL('../packages/cli/src/index.ts', import.meta.url);
@@ -26,64 +26,56 @@ const plannerSource = new URL(
 const coreSource = new URL('../packages/core/src/index.ts', import.meta.url);
 const fakeToken = '12345:fake-telegram-token';
 const quote = (arg) => "'" + arg.replaceAll("'", "'\\''") + "'";
+const commandPaths = new Map();
 const commandPath = (name) => {
-  const result = spawnSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', name], {
-    encoding: 'utf8',
-  });
-  assert.equal(result.status, 0, name);
-  return result.stdout.trim();
+  if (!commandPaths.has(name)) {
+    const result = spawnSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', name], {
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, name);
+    commandPaths.set(name, result.stdout.trim());
+  }
+  return commandPaths.get(name);
 };
 const git = (cwd, ...args) => {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
 };
+const corepack = `
+    if [ "$1" = --version ]; then exit 0; fi
+    printf "corepack %s (%s)\\n" "$*" "$(command -v node)" >>"$INSTALL_LOG"
+    if [ "$*" = 'pnpm -s build' ]; then
+      mkdir -p packages/cli/dist
+      cp cli.mjs packages/cli/dist/index.js
+    fi
+  `;
+const node = `
+    if [ "\${1:-}" = --conditions=production ]; then
+      printf 'node setup %s\\n' "$*" >>"$INSTALL_LOG"
+      case "$*" in
+        *'runner connect --local'*)
+          echo 'podman: not installed. Fix: install podman' >&2
+          exit 1 ;;
+      esac
+      shift
+    fi
+    exec ${quote(process.execPath)} "$@"
+  `;
 
-async function fixture(
-  t,
-  {
-    chromiumMissing = false,
-    dnf = false,
-    badChecksum = false,
-    arch = 'x64',
-    gitMissing = false,
-    bubblewrapMissing = false,
-    podmanMissing = false,
-    subidsMissing = [],
-    platform = 'Linux',
-  } = {},
-) {
-  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const home = join(dir, 'home');
-  const bin = join(dir, 'bin');
-  const log = join(dir, 'commands');
-  const root = join(home, 'Tsugimori test');
-  const unit = join(home, '.config/systemd/user/tsugimori.service');
+// Built once per file and only read by the tests: the source repository with
+// its bare clone, the fake Node release archives, and the Node compile cache
+// that keeps each installer run from compiling the CLI sources again.
+const shared = {};
+before(async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-shared-'));
   const project = join(dir, 'source');
   const bare = join(dir, 'origin.git');
-  await mkdir(home);
-  await mkdir(bin);
-  for (const tool of [
-    'cat',
-    'chmod',
-    'cp',
-    'dirname',
-    'env',
-    'flock',
-    'gzip',
-    'ln',
-    'mkdir',
-    'mktemp',
-    'mv',
-    'readlink',
-    'rm',
-    'sed',
-    'sh',
-    'sha256sum',
-    ...(!gitMissing ? ['git'] : []),
-  ])
-    await symlink(commandPath(tool), join(bin, tool));
+  Object.assign(shared, {
+    dir,
+    bare,
+    compileCache: join(dir, 'compile-cache'),
+  });
   await mkdir(join(project, 'packages/launcher'), { recursive: true });
   await writeFile(
     join(project, 'packages/launcher/bootloader.mjs'),
@@ -150,7 +142,7 @@ try {
     '-m',
     'fixture',
   );
-  const tagged = git(project, 'rev-parse', 'HEAD');
+  shared.tagged = git(project, 'rev-parse', 'HEAD');
   git(project, 'tag', 'v1.0');
   git(
     project,
@@ -163,8 +155,77 @@ try {
     '-m',
     'release',
   );
-  const sha = git(project, 'rev-parse', 'HEAD');
+  shared.sha = git(project, 'rev-parse', 'HEAD');
   git(dir, 'clone', '--bare', project, bare);
+  shared.checksums = {};
+  for (const arch of ['x64', 'arm64']) {
+    const version = 'node-v24.99.0-linux-' + arch;
+    const release = join(dir, version);
+    await mkdir(join(release, 'bin'), { recursive: true });
+    await mkdir(join(release, 'lib'));
+    for (const [name, source] of [
+      ['bin/node', node],
+      ['lib/corepack', corepack],
+    ]) {
+      await writeFile(join(release, name), '#!/bin/sh\n' + source, {
+        mode: 0o755,
+      });
+    }
+    await symlink('../lib/corepack', join(release, 'bin/corepack'));
+    const result = spawnSync('tar', ['-czf', version + '.tar.gz', version], {
+      cwd: dir,
+    });
+    assert.equal(result.status, 0, result.stderr?.toString());
+    const bytes = await readFile(join(dir, version + '.tar.gz'));
+    shared.checksums[arch] = createHash('sha256').update(bytes).digest('hex');
+  }
+});
+after(() => rm(shared.dir, { recursive: true, force: true }));
+
+async function fixture(
+  t,
+  {
+    chromiumMissing = false,
+    dnf = false,
+    badChecksum = false,
+    arch = 'x64',
+    gitMissing = false,
+    bubblewrapMissing = false,
+    podmanMissing = false,
+    subidsMissing = [],
+    platform = 'Linux',
+  } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const home = join(dir, 'home');
+  const bin = join(dir, 'bin');
+  const log = join(dir, 'commands');
+  const root = join(home, 'Tsugimori test');
+  const unit = join(home, '.config/systemd/user/tsugimori.service');
+  const { bare, sha, tagged } = shared;
+  await mkdir(home);
+  await mkdir(bin);
+  for (const tool of [
+    'cat',
+    'chmod',
+    'cp',
+    'dirname',
+    'env',
+    'flock',
+    'gzip',
+    'ln',
+    'mkdir',
+    'mktemp',
+    'mv',
+    'readlink',
+    'rm',
+    'sed',
+    'sh',
+    'sha256sum',
+    ...(!gitMissing ? ['git'] : []),
+  ])
+    await symlink(commandPath(tool), join(bin, tool));
   const executable = async (name, source) => {
     await writeFile(join(bin, name), '#!/bin/sh\n' + source);
     await chmod(join(bin, name), 0o755);
@@ -187,48 +248,9 @@ try {
     exec ${quote(commandPath('awk'))} "$@"
   `,
   );
-  const corepack = `
-    if [ "$1" = --version ]; then exit 0; fi
-    printf "corepack %s (%s)\\n" "$*" "$(command -v node)" >>"$INSTALL_LOG"
-    if [ "$*" = 'pnpm -s build' ]; then
-      mkdir -p packages/cli/dist
-      cp cli.mjs packages/cli/dist/index.js
-    fi
-  `;
-  const node = `
-    if [ "\${1:-}" = --conditions=production ]; then
-      printf 'node setup %s\\n' "$*" >>"$INSTALL_LOG"
-      case "$*" in
-        *'runner connect --local'*)
-          echo 'podman: not installed. Fix: install podman' >&2
-          exit 1 ;;
-      esac
-      shift
-    fi
-    exec ${quote(process.execPath)} "$@"
-  `;
   {
     const version = 'node-v24.99.0-linux-' + arch;
-    const release = join(dir, version);
-    await mkdir(join(release, 'bin'), { recursive: true });
-    await mkdir(join(release, 'lib'));
-    for (const [name, source] of [
-      ['bin/node', node],
-      ['lib/corepack', corepack],
-    ]) {
-      await writeFile(join(release, name), '#!/bin/sh\n' + source, {
-        mode: 0o755,
-      });
-    }
-    await symlink('../lib/corepack', join(release, 'bin/corepack'));
-    const result = spawnSync('tar', ['-czf', version + '.tar.gz', version], {
-      cwd: dir,
-    });
-    assert.equal(result.status, 0, result.stderr?.toString());
-    const bytes = await readFile(join(dir, version + '.tar.gz'));
-    const checksum = badChecksum
-      ? '0'.repeat(64)
-      : createHash('sha256').update(bytes).digest('hex');
+    const checksum = badChecksum ? '0'.repeat(64) : shared.checksums[arch];
     await writeFile(
       join(dir, 'SHASUMS256.txt'),
       `${'f'.repeat(64)}  node-v24.99.0-unsupported.tar.gz\n${checksum}  ${version}.tar.gz\n`,
@@ -257,8 +279,10 @@ try {
     case "$2" in
       https://raw.githubusercontent.com/tsugimori/tsugimori/main/packages/core/src/system-setup.ts)
         cp ${quote(decodeURIComponent(plannerSource.pathname))} "$4" ;;
-      https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt|https://nodejs.org/dist/v24.99.0/node-v24.99.0-linux-${arch}.tar.gz)
-        cp "$INSTALL_FIXTURE/\${2##*/}" "$4" ;;
+      https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt)
+        cp "$INSTALL_FIXTURE/SHASUMS256.txt" "$4" ;;
+      https://nodejs.org/dist/v24.99.0/node-v24.99.0-linux-${arch}.tar.gz)
+        cp ${quote(shared.dir)}/\${2##*/} "$4" ;;
       *) exit 1 ;;
     esac
   `,
@@ -378,6 +402,7 @@ try {
     INSTALL_LINGER: join(dir, 'linger'),
     INSTALL_LOG: log,
     INSTALL_ACTIVE: join(dir, 'active'),
+    NODE_COMPILE_CACHE: shared.compileCache,
     TSUGIMORI_NO_RUNNER: 'yes',
   };
   const script = await readFile(install, 'utf8');

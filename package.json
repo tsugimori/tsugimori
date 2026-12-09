@@ -14,7 +14,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint:commits": "commitlint --from origin/main --to HEAD --verbose",
-    "test": "node --test --test-concurrency=2",
+    "test": "node --test --test-concurrency=4 '**/*.test.ts' '**/*.test.mjs'",
     "test:related": "node scripts/related.mjs",
     "build": "tsc -b tsconfig.build.json && corepack pnpm --filter @tsugimori/web build",
     "check": "node scripts/check.mjs",

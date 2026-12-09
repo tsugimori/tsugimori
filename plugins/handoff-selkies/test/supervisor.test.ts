@@ -29,7 +29,8 @@ import { promisify } from 'node:util';
 import { withChild } from '../src/child.ts';
 import handoffSelkies from '../src/index.ts';
 import { installHandoff, selkiesExecutable } from '../src/install.ts';
-import { ProcessRegistry } from '../src/processes.ts';
+import { defaultLeftoverGraceMs, ProcessRegistry } from '../src/processes.ts';
+import { defaultRestartBackoff } from '../src/supervisor.ts';
 
 interface ChildEvent {
   args: string[];
@@ -45,6 +46,7 @@ interface ChildEvent {
 }
 
 const source = new URL('./fixtures/child.mjs.txt', import.meta.url);
+const restartBackoff = { initialMs: 25, maxMs: 200 };
 
 async function occupiedPort() {
   const server = createServer();
@@ -90,7 +92,7 @@ async function fixture(t: TestContext, expose = true) {
   const originalPath = process.env.PATH;
   process.env.PATH = bin + ':' + (originalPath ?? '');
   process.env.GATEWAY_FIXTURE_SECRET = 'fixture-only';
-  const plugin = handoffSelkies();
+  const plugin = handoffSelkies({ restartBackoff });
   const hooks = plugin.hooks!;
   const warnings: { event: string; reason: string }[] = [];
   const errors: { error: unknown; event: string }[] = [];
@@ -348,7 +350,10 @@ test(
       failed.map(({ kind }) => kind),
       ['control', 'control', 'control'],
     );
-    assert.ok(failed[2]!.time - failed[1]!.time >= 450);
+    // The second restart waits twice the first backoff.
+    assert.ok(
+      failed[2]!.time - failed[1]!.time >= restartBackoff.initialMs * 2 - 5,
+    );
     assert.equal(
       f.warnings.filter(({ event }) => event === 'selkies.unavailable').length,
       1,
@@ -551,4 +556,9 @@ test('the handoff service has no URL or tool availability without ingress', asyn
   assert.equal(f.service.controlUrl(), undefined);
   assert.equal(f.service.available(), false);
   assert.equal(await f.service.begin(new AbortController().signal), undefined);
+});
+
+test('handoff keeps its production restart backoff and leftover grace', () => {
+  assert.deepEqual(defaultRestartBackoff, { initialMs: 250, maxMs: 5_000 });
+  assert.equal(defaultLeftoverGraceMs, 2_000);
 });

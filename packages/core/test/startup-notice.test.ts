@@ -74,6 +74,7 @@ async function fixture(
     kind,
     capabilities: {
       outboundPush: kind === 'fake' ? 'metered' : 'free',
+      outboundRate: { minIntervalMs: 0 },
       inlineButtons,
     },
     async start(context) {

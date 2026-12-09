@@ -7,9 +7,11 @@ import { coAuthorMissing } from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import {
   access,
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -140,6 +142,67 @@ test('the default falls back to the framework identity with a note when the host
 
 // The hooks, in a plain repository with its own hooks.
 
+/** Runs git and returns its trimmed output; fails the test on an error. */
+function gitIn(cwd: string, args: string[], env: NodeJS.ProcessEnv) {
+  const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+  if (result.error) throw result.error;
+  assert.equal(
+    result.status,
+    0,
+    `git ${args.join(' ')}: ${result.stderr}${result.stdout}`,
+  );
+  return result.stdout.trim();
+}
+
+const plainEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  GIT_AUTHOR_NAME: framework.name,
+  GIT_AUTHOR_EMAIL: framework.email,
+  GIT_COMMITTER_NAME: framework.name,
+  GIT_COMMITTER_EMAIL: framework.email,
+  GIT_EDITOR: 'true',
+};
+
+let hookTemplate: Promise<string> | undefined;
+
+/**
+ * `origin.git` and `repo` with one pushed commit and the repository's own
+ * hooks, built once and copied by each `hookRepo`. git runs the hooks in the
+ * repository, so they write to `..`: the directory of each copy.
+ */
+function hookTemplateDir() {
+  hookTemplate ??= (async () => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-hooks-template-'));
+    process.once('exit', () => rmSync(root, { recursive: true, force: true }));
+    const origin = join(root, 'origin.git');
+    const repo = join(root, 'repo');
+    const git = (args: string[], cwd = repo) => gitIn(cwd, args, plainEnv);
+    git(['init', '-q', '--bare', '-b', 'main', origin], root);
+    git(['init', '-q', '-b', 'main', repo], root);
+    // The repository's own hooks, tracked in .githooks: they log what they get.
+    await mkdir(join(repo, '.githooks'));
+    await writeFile(
+      join(repo, '.githooks', 'commit-msg'),
+      `#!/bin/sh\necho ran >> ../commit-msg.log\n[ ! -f ../reject ]\n`,
+    );
+    await writeFile(
+      join(repo, '.githooks', 'pre-push'),
+      `#!/bin/sh\necho "$@" > ../pre-push.args\ncat > ../pre-push.stdin\n[ ! -f ../reject-push ]\n`,
+    );
+    await chmod(join(repo, '.githooks', 'commit-msg'), 0o755);
+    await chmod(join(repo, '.githooks', 'pre-push'), 0o755);
+    await writeFile(join(repo, 'README.md'), '# test\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'chore: start']);
+    git(['remote', 'add', 'origin', origin]);
+    git(['push', '-q', 'origin', 'main']);
+    git(['fetch', '-q', 'origin']);
+    git(['config', 'core.hooksPath', '.githooks']);
+    return root;
+  })();
+  return hookTemplate;
+}
+
 /** git with the job's environment as the driver sets it, else without it. */
 async function hookRepo() {
   const root = await mkdtemp(join(tmpdir(), 'tsugimori-hooks-'));
@@ -147,14 +210,10 @@ async function hookRepo() {
   await writeJobHooks(hooks);
   const origin = join(root, 'origin.git');
   const repo = join(root, 'repo');
-  const plainEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_AUTHOR_NAME: framework.name,
-    GIT_AUTHOR_EMAIL: framework.email,
-    GIT_COMMITTER_NAME: framework.name,
-    GIT_COMMITTER_EMAIL: framework.email,
-    GIT_EDITOR: 'true',
-  };
+  const template = await hookTemplateDir();
+  await cp(join(template, 'origin.git'), origin, { recursive: true });
+  await cp(join(template, 'repo'), repo, { recursive: true });
+  gitIn(repo, ['remote', 'set-url', 'origin', origin], plainEnv);
   const jobEnv: NodeJS.ProcessEnv = {
     ...plainEnv,
     GIT_CONFIG_COUNT: '1',
@@ -174,36 +233,8 @@ async function hookRepo() {
     if (result.error) throw result.error;
     return result;
   };
-  const git = (args: string[], options?: Parameters<typeof run>[1]) => {
-    const result = run(args, options);
-    assert.equal(
-      result.status,
-      0,
-      `git ${args.join(' ')}: ${result.stderr}${result.stdout}`,
-    );
-    return result.stdout.trim();
-  };
-  git(['init', '-q', '--bare', '-b', 'main', origin], { cwd: root });
-  git(['init', '-q', '-b', 'main', repo], { cwd: root });
-  // The repository's own hooks, tracked in .githooks: they log what they get.
-  await mkdir(join(repo, '.githooks'));
-  await writeFile(
-    join(repo, '.githooks', 'commit-msg'),
-    `#!/bin/sh\necho ran >> '${root}/commit-msg.log'\n[ ! -f '${root}/reject' ]\n`,
-  );
-  await writeFile(
-    join(repo, '.githooks', 'pre-push'),
-    `#!/bin/sh\necho "$@" > '${root}/pre-push.args'\ncat > '${root}/pre-push.stdin'\n[ ! -f '${root}/reject-push' ]\n`,
-  );
-  await chmod(join(repo, '.githooks', 'commit-msg'), 0o755);
-  await chmod(join(repo, '.githooks', 'pre-push'), 0o755);
-  await writeFile(join(repo, 'README.md'), '# test\n');
-  git(['add', '.'], { env: plainEnv });
-  git(['commit', '-q', '-m', 'chore: start'], { env: plainEnv });
-  git(['remote', 'add', 'origin', origin], { env: plainEnv });
-  git(['push', '-q', 'origin', 'main'], { env: plainEnv });
-  git(['fetch', '-q', 'origin'], { env: plainEnv });
-  git(['config', 'core.hooksPath', '.githooks'], { env: plainEnv });
+  const git = (args: string[], options?: Parameters<typeof run>[1]) =>
+    gitIn(options?.cwd ?? repo, args, options?.env ?? jobEnv);
   let files = 0;
   /** Commits a new file with `message`. */
   const commit = async (

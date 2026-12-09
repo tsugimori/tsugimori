@@ -7,7 +7,10 @@ import { access } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { isAbsolute, join, relative } from 'node:path';
 
+import type { BrowserTiming } from './browser-timing.ts';
+
 import { browserPageKind } from './browser-network.ts';
+import { defaultBrowserTiming } from './browser-timing.ts';
 
 const maxBrowsers = 2;
 const browserLifetimeMs = 10 * 60_000;
@@ -206,9 +209,15 @@ export class TaskBrowserSession {
   readonly #task: AbortSignal;
   readonly #controller = new AbortController();
   readonly #launch: BrowserLauncher;
+  readonly timing: BrowserTiming;
   #slot?: BrowserSlot;
 
-  constructor(task: AbortSignal, launch = launchBrowser) {
+  constructor(
+    task: AbortSignal,
+    launch = launchBrowser,
+    timing: BrowserTiming = defaultBrowserTiming,
+  ) {
+    this.timing = timing;
     this.#task = AbortSignal.any([task, this.#controller.signal]);
     this.#launch = launch;
   }

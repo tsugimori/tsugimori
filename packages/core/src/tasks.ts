@@ -168,6 +168,7 @@ import {
   devTicketGuidance,
   ticketWorkGuidance,
 } from './tickets.ts';
+import { gatewayTimingDefaults } from './timing-defaults.ts';
 import { canTrigger } from './trigger.ts';
 import { StatusEdits, statusIntervalMs, TurnStatus } from './turn-status.ts';
 import { webDownloadTool } from './web-download.ts';
@@ -187,6 +188,8 @@ import {
 import { prepareWorkspace } from './workspace-files.ts';
 
 interface TaskDependencies {
+  /** How long a turn waits for an approval before it goes on with the approval pending; tests shorten it. */
+  approvalWaitMs?: number;
   /** Close the card of an approval that was cancelled before anyone answered. */
   approvalWithdrawn(id: string): void;
   auth: Auth;
@@ -255,6 +258,8 @@ interface TaskDependencies {
   schedule(ms: number, run: () => void): () => void;
   scope(workdir: string): SandboxSpec;
   services(webAllowed: boolean): Map<string, ServiceFactory>;
+  /** How long a source edit settles before its task reruns; tests shorten it. */
+  sourceEditDelayMs?: number;
   stickers: StickerIndex;
   stopExec(chat: ChatRef, taskId: string, taskOnly: boolean): Promise<void>;
   store: Store;
@@ -422,7 +427,6 @@ type ApprovalAnswer =
   | 'pending';
 
 const contextWindowMs = 60_000;
-const sourceEditDelayMs = 1_500;
 const sourceRerunLimit = 2;
 const maxQueuedText = 4_000;
 const intermediateSendTimeoutMs = 10_000;
@@ -1380,7 +1384,10 @@ export class Tasks {
         return;
       work.sourceEdit = {
         revision,
-        retryAt: performance.now() + sourceEditDelayMs,
+        retryAt:
+          performance.now() +
+          (this.#deps.sourceEditDelayMs ??
+            gatewayTimingDefaults.sourceEditDelayMs),
       };
       this.#scheduleSourceCheck(work);
     }
@@ -5333,7 +5340,12 @@ export class Tasks {
       const answer = Promise.withResolvers<ApprovalAnswer | undefined>();
       const wait = AbortSignal.any([
         signal,
-        AbortSignal.timeout(sandbox ? sandboxApprovalTtlMs : 120_000),
+        AbortSignal.timeout(
+          sandbox
+            ? sandboxApprovalTtlMs
+            : (this.#deps.approvalWaitMs ??
+                gatewayTimingDefaults.approvalWaitMs),
+        ),
       ]);
       const cleanup = () => {
         wait.removeEventListener('abort', cancel);

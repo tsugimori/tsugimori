@@ -38,7 +38,7 @@ export interface VaultOptions {
 
 type VaultCommand = (args: string[], input?: string) => Promise<string>;
 
-interface TotpClock {
+export interface TotpClock {
   now(): number;
   wait(ms: number, signal: AbortSignal): Promise<void>;
 }
@@ -47,6 +47,54 @@ const systemClock: TotpClock = {
   now: () => Date.now(),
   wait: (ms, signal) => delay(ms, undefined, { signal }),
 };
+
+export interface CliCommand {
+  args: string[];
+  binary: string;
+  env: Record<string, string | undefined>;
+  input?: string;
+  signal: AbortSignal;
+}
+
+export interface CliResult {
+  failed: boolean;
+  stderr: string;
+  stdout: string;
+}
+
+/** Runs one Bitwarden CLI command. The client handles failures and aborts. */
+export type CliRunner = (command: CliCommand) => Promise<CliResult>;
+
+/** How long one Bitwarden CLI command may run before it is killed. */
+export const cliTimeoutMs = 15_000;
+
+export const runCli: CliRunner = ({ args, binary, env, input, signal }) =>
+  new Promise((resolve) => {
+    const child = execFile(
+      binary,
+      args,
+      {
+        env,
+        killSignal: 'SIGKILL',
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: cliTimeoutMs,
+      },
+      (error, stdout, stderr) => {
+        signal.removeEventListener('abort', stop);
+        resolve({ failed: Boolean(error), stderr, stdout });
+      },
+    );
+    const stop = () => child.kill('SIGKILL');
+    // The execFile callback reports command failures if the CLI exits early.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+
+export interface BitwardenOptions {
+  clock?: TotpClock;
+  runCommand?: CliRunner;
+}
 
 function totpPeriod(secret: string) {
   const uri = /^otpauth:\/\//iu.test(secret) ? URL.parse(secret) : null;
@@ -117,16 +165,21 @@ export class Bitwarden {
   readonly #workspace: string;
   readonly #store;
   readonly #clock: TotpClock;
+  readonly #runCommand: CliRunner;
   readonly #serialize = serialized();
   readonly #serializeSignup = serialized();
   #account?: { server?: string; version: string };
   #session?: string;
   #lastSync = -Infinity;
 
-  constructor(workspace: string, clock = systemClock) {
+  constructor(
+    workspace: string,
+    { clock = systemClock, runCommand = runCli }: BitwardenOptions = {},
+  ) {
     this.#workspace = workspace;
     this.#store = namedCredentialStore(workspace, 'plugin', 'bitwarden');
     this.#clock = clock;
+    this.#runCommand = runCommand;
   }
 
   async configured() {
@@ -134,7 +187,7 @@ export class Bitwarden {
     return credentialNames.every((name) => validCredential(saved?.[name]));
   }
 
-  #run(
+  async #run(
     binary: string,
     data: string,
     args: string[],
@@ -144,48 +197,29 @@ export class Bitwarden {
     input?: string,
   ) {
     signal.throwIfAborted();
-    return new Promise<string>((resolve, reject) => {
-      const child = execFile(
-        binary,
-        [...args, '--nointeraction'],
-        {
-          env: {
-            BITWARDENCLI_APPDATA_DIR: data,
-            HOME: process.env.HOME,
-            LANG: 'C.UTF-8',
-            PATH: process.env.PATH,
-            ...env,
-          },
-          killSignal: 'SIGKILL',
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 15_000,
-        },
-        (error, stdout, stderr) => {
-          signal.removeEventListener('abort', stop);
-          if (signal.aborted) {
-            reject(signal.reason);
-            return;
-          }
-          if (!error) {
-            resolve(stdout);
-            return;
-          }
-          const failure = new BitwardenCommandError(stderr);
-          // A failed CLI command can print vault data or a newly issued session.
-          if (!failure.locked)
-            warn(
-              args[0]!,
-              failure.loggedOut ? 'CLI is signed out' : 'CLI command failed',
-            );
-          reject(failure);
-        },
-      );
-      const stop = () => child.kill('SIGKILL');
-      // The execFile callback reports command failures if the CLI exits early.
-      child.stdin?.on('error', () => {});
-      child.stdin?.end(input);
-      signal.addEventListener('abort', stop, { once: true });
+    const result = await this.#runCommand({
+      args: [...args, '--nointeraction'],
+      binary,
+      env: {
+        BITWARDENCLI_APPDATA_DIR: data,
+        HOME: process.env.HOME,
+        LANG: 'C.UTF-8',
+        PATH: process.env.PATH,
+        ...env,
+      },
+      input,
+      signal,
     });
+    signal.throwIfAborted();
+    if (!result.failed) return result.stdout;
+    const failure = new BitwardenCommandError(result.stderr);
+    // A failed CLI command can print vault data or a newly issued session.
+    if (!failure.locked)
+      warn(
+        args[0]!,
+        failure.loggedOut ? 'CLI is signed out' : 'CLI command failed',
+      );
+    throw failure;
   }
 
   #withSession<T>(

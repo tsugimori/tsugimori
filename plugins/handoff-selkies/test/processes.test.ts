@@ -106,7 +106,7 @@ test(
       [polite.pid, stubborn.pid],
     );
 
-    await new ProcessRegistry(f.runtimeDir, f.log).stopLeftovers();
+    await new ProcessRegistry(f.runtimeDir, f.log, 300).stopLeftovers();
 
     // The orphaned helper calls now see their child exit and finish, which also reaps it.
     for (const { pid, settled } of [polite, stubborn]) {

@@ -175,7 +175,10 @@ test(
           test: ({ id }) => ({
             id,
             kind: 'test',
-            capabilities: { outboundPush: 'free' },
+            capabilities: {
+              outboundPush: 'free',
+              outboundRate: { minIntervalMs: 0 },
+            },
             async start(ctx) {
               adapter = ctx;
             },

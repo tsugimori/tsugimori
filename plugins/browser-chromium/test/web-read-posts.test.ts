@@ -22,6 +22,7 @@ import {
   webReadPostsTool,
 } from '../src/web-read-posts.ts';
 import { clicked, FakePostsPage, h } from './fixtures/fake-dom.ts';
+import { testBrowserTiming } from './fixtures/timing.ts';
 
 const time = (id: number) =>
   new Date(1_700_000_000_000 + id * 1000).toISOString();
@@ -115,6 +116,8 @@ function read(page: FakePostsPage, source: string) {
     page as unknown as Page,
     readPostsTarget(source),
     AbortSignal.timeout(20_000),
+    undefined,
+    testBrowserTiming,
   );
 }
 
@@ -563,8 +566,13 @@ function readerTask(sites: BrowserSite[]) {
       assert.ok(signal.aborted);
       calls.push('close');
     },
+    timing: testBrowserTiming,
   } as unknown as PersistentBrowser;
-  const anonymous = new TaskBrowserSession(scope.signal);
+  const anonymous = new TaskBrowserSession(
+    scope.signal,
+    undefined,
+    testBrowserTiming,
+  );
   const anonymousUse = (reason: string) => {
     calls.push(`anonymous:${reason}`);
     throw new ToolFailure('anonymous read');

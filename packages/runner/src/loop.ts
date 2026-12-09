@@ -51,7 +51,18 @@ function clipBackgroundCommand(chars: string[]) {
     : chars.join('');
 }
 
-export const loopLimits = {
+export interface LoopLimits {
+  backoffMaxMs: number;
+  backoffResetAfterMs: number;
+  backoffStartMs: number;
+  idleStopMs: number;
+  keepFinishedMs: number;
+  pollMs: number;
+  resourceCheckMs: number;
+  updateDrainAfterMs: number;
+}
+
+export const loopLimits: Readonly<LoopLimits> = {
   backoffStartMs: 1_000,
   backoffMaxMs: 60_000,
   backoffResetAfterMs: 10 * 60_000,
@@ -88,6 +99,8 @@ export interface LoopDeps {
   jobEnv(): Promise<Record<string, string>>;
   /** The lead's git environment for a job's repository (`gitEnv`). */
   leadGitEnv: DriverDeps['leadGitEnv'];
+  /** Overrides of `loopLimits`, which apply where a value is not given. */
+  limits?: Partial<LoopLimits>;
   /** The tools that are logged in, checked for each `hello`. */
   loggedInTools(): Promise<RunnerCapabilities['loggedInTools']>;
   /** Handles `login.start` and `login.answer` (§11.2). */
@@ -123,10 +136,14 @@ export interface LoopDeps {
 type Outgoing = RunnerMessage;
 
 /** Jittered exponential backoff: 1 s doubling to 60 s, ±20 %. */
-export function backoffDelay(attempt: number, random = Math.random) {
+export function backoffDelay(
+  attempt: number,
+  random = Math.random,
+  limits: Pick<LoopLimits, 'backoffMaxMs' | 'backoffStartMs'> = loopLimits,
+) {
   const base = Math.min(
-    loopLimits.backoffMaxMs,
-    loopLimits.backoffStartMs * 2 ** attempt,
+    limits.backoffMaxMs,
+    limits.backoffStartMs * 2 ** attempt,
   );
   return Math.round(base * (0.8 + random() * 0.4));
 }
@@ -156,6 +173,7 @@ async function memAvailableBytes() {
  */
 export class RunnerLoop {
   readonly #deps: LoopDeps;
+  readonly #limits: LoopLimits;
   readonly #outbox: Outbox;
   readonly #jobs = new Map<string, ClaudeJob>();
   readonly #handled = new Map<string, Promise<void>>();
@@ -179,6 +197,7 @@ export class RunnerLoop {
 
   constructor(deps: LoopDeps) {
     this.#deps = deps;
+    this.#limits = { ...loopLimits, ...deps.limits };
     this.#outbox = new Outbox(deps.paths.outbox);
     this.#lastActiveAt = this.#now();
     // A direct run uses a query job's environment: the image, `runner.env`
@@ -434,7 +453,7 @@ export class RunnerLoop {
     const seen = this.#updateSeen;
     return (
       seen?.sha === update.sha &&
-      this.#now() - seen.at >= loopLimits.updateDrainAfterMs
+      this.#now() - seen.at >= this.#limits.updateDrainAfterMs
     );
   }
 
@@ -792,7 +811,7 @@ export class RunnerLoop {
     if (this.#activeJobs().length) this.#lastActiveAt = now;
     else if (
       !this.#containerStopped &&
-      now - this.#lastActiveAt > loopLimits.idleStopMs
+      now - this.#lastActiveAt > this.#limits.idleStopMs
     ) {
       this.#containerStopped = true;
       await this.#deps.backend.stop();
@@ -806,7 +825,7 @@ export class RunnerLoop {
       if (
         isFinalState(job.meta.state) &&
         !pending.has(job.id) &&
-        (await job.age()) > loopLimits.keepFinishedMs
+        (await job.age()) > this.#limits.keepFinishedMs
       ) {
         await rm(job.dir, { recursive: true, force: true });
         await this.#outbox.forget(job.id);
@@ -816,7 +835,7 @@ export class RunnerLoop {
     await pruneSalvage(
       this.#deps.git,
       [...mirrors],
-      loopLimits.keepFinishedMs,
+      this.#limits.keepFinishedMs,
       now,
     );
   }
@@ -827,10 +846,10 @@ export class RunnerLoop {
    */
   async run(print: (text: string) => void, cleanup: string) {
     await this.load();
-    this.#every(loopLimits.pollMs, async () => {
+    this.#every(this.#limits.pollMs, async () => {
       await Promise.all(this.#activeJobs().map((job) => job.poll()));
     });
-    this.#every(loopLimits.resourceCheckMs, async () => {
+    this.#every(this.#limits.resourceCheckMs, async () => {
       this.reportActivity();
       await this.#capacity();
       await this.#maybeUpdate();
@@ -856,8 +875,8 @@ export class RunnerLoop {
           this.#log('warn', 'runner.revoked', { reason: closed.reason });
           return this.stop(0);
         }
-        if (closed.connectedMs > loopLimits.backoffResetAfterMs) attempt = 0;
-        const delay = backoffDelay(attempt);
+        if (closed.connectedMs > this.#limits.backoffResetAfterMs) attempt = 0;
+        const delay = backoffDelay(attempt, Math.random, this.#limits);
         attempt += 1;
         print(
           runnerMessages(this.locale).reconnecting(

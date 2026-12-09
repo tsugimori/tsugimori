@@ -4,17 +4,20 @@ import { ToolFailure, untilAborted } from '@tsugimori/plugin-sdk';
 import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const browserTypingMaxDelay = 140;
+import type { BrowserTiming } from './browser-timing.ts';
+
+import { browserDelay } from './browser-timing.ts';
 
 export async function typeBrowserCharacters(
   page: Page,
   value: string,
   beforeKey: () => Promise<void>,
+  timing: BrowserTiming,
 ) {
   for (const key of value) {
     await beforeKey();
     await page.keyboard.type(key, {
-      delay: randomInt(40, browserTypingMaxDelay + 1),
+      delay: browserDelay(timing.typingDelayMs),
     });
   }
 }
@@ -76,6 +79,7 @@ export async function moveBrowserMouse(
   { width, height }: { height: number; width: number },
   signal: AbortSignal,
   humanize: boolean | undefined,
+  timing: BrowserTiming,
 ) {
   const move = async (point: BrowserPoint) => {
     signal.throwIfAborted();
@@ -96,7 +100,7 @@ export async function moveBrowserMouse(
   };
   const steps = randomInt(18, 36);
   for (let step = 1; step <= steps; step++) {
-    await delay(randomInt(6, 19), undefined, { signal });
+    await delay(browserDelay(timing.mouseStepMs), undefined, { signal });
     const time = step / steps;
     const t = time * time * (3 - 2 * time);
     const remaining = 1 - t;
@@ -112,7 +116,7 @@ export async function moveBrowserMouse(
     };
     await move(point);
   }
-  await delay(randomInt(60, 181), undefined, { signal });
+  await delay(browserDelay(timing.mousePauseMs), undefined, { signal });
 }
 
 export async function clickBrowserMouse(
@@ -120,11 +124,13 @@ export async function clickBrowserMouse(
   options: { button?: 'left' | 'right'; clickCount?: number },
   signal: AbortSignal,
   humanize: boolean | undefined,
+  timing: BrowserTiming,
 ) {
   signal.throwIfAborted();
   await page.mouse.down(options);
   try {
-    if (humanize) await delay(randomInt(40, 111), undefined, { signal });
+    if (humanize)
+      await delay(browserDelay(timing.clickHoldMs), undefined, { signal });
   } finally {
     await page.mouse.up(options);
   }
@@ -134,6 +140,7 @@ export async function humanBrowserClick(
   page: Page,
   handle: ElementHandle<Element>,
   signal: AbortSignal,
+  timing: BrowserTiming,
 ) {
   await handle.scrollIntoViewIfNeeded({ signal });
   const box = await untilAborted(signal, () => handle.boundingBox());
@@ -149,14 +156,14 @@ export async function humanBrowserClick(
   const bottom = Math.min(height, box.y + box.height * 0.65);
   if (left >= right || top >= bottom) throw outside;
   const target = { x: between(left, right), y: between(top, bottom) };
-  await moveBrowserMouse(page, target, viewport, signal, true);
+  await moveBrowserMouse(page, target, viewport, signal, true, timing);
   if (
     !(await untilAborted(signal, () =>
       handle.evaluate(pointHitsControl, target),
     ))
   )
     throw outside;
-  await clickBrowserMouse(page, {}, signal, true);
+  await clickBrowserMouse(page, {}, signal, true, timing);
 }
 
 export async function humanBrowserFill(
@@ -164,8 +171,9 @@ export async function humanBrowserFill(
   handle: ElementHandle<Element>,
   value: string,
   signal: AbortSignal,
+  timing: BrowserTiming,
 ) {
-  await humanBrowserClick(page, handle, signal);
+  await humanBrowserClick(page, handle, signal, timing);
   const focused = async () => {
     const matches = await untilAborted(signal, () =>
       handle.evaluate((element) => {
@@ -183,5 +191,10 @@ export async function humanBrowserFill(
   await page.keyboard.press('ControlOrMeta+A');
   await focused();
   await page.keyboard.press('Delete');
-  await typeBrowserCharacters(page, value.replace(/\r\n?/gu, '\n'), focused);
+  await typeBrowserCharacters(
+    page,
+    value.replace(/\r\n?/gu, '\n'),
+    focused,
+    timing,
+  );
 }

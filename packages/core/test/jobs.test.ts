@@ -252,7 +252,9 @@ test('external providers complete jobs later and can be cancelled through a hook
   assert.equal(await other.cancel(hookedJob.id), false);
   assert.equal(await task.cancel(hookedJob.id), true);
   assert.equal(hooked, 1);
-  await settled(f, 2);
+  // A job the task cancels itself wakes nobody.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(f.woken.length, 1);
   assert.equal(f.store.getJob(hookedJob.id)?.status, 'cancelled');
 });
 

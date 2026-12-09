@@ -248,16 +248,24 @@ interface TicketRouting {
 }
 
 interface GatewayDependencies {
+  /** How long a turn waits for an approval before it goes on with the approval pending; tests shorten it. */
+  approvalWaitMs?: number;
   /** How long the classifier for mentions during a running task may take; tests shorten it. */
   classifierTimeoutMs?: number;
+  /** How often a delegated setup rechecks its operator's grant; tests shorten it. */
+  delegatedSetupCheckMs?: number;
   /** Runs git for project checks; tests replace it. */
   git?: GitRunner;
   log?: Logger;
+  /** How long a provider's model list may take for a model picker; tests shorten it. */
+  modelCatalogTimeoutMs?: number;
   now?: () => number;
   registry?: PluginRegistry;
   /** Runs a callback once after a delay, for a turn's status; tests drive it by hand. */
   schedule?: StatusClock['schedule'];
   setup?: SetupDependencies;
+  /** How long a source edit settles before its task reruns; tests shorten it. */
+  sourceEditDelayMs?: number;
   store: Store;
   summary?: SummaryProvider;
   trace?: Tracer;
@@ -370,6 +378,7 @@ export class Gateway {
   readonly #outbound: Outbound;
   readonly #pushApprovals: PushApprovals;
   readonly #now: () => number;
+  readonly #modelCatalogTimeoutMs: number;
   readonly #tasks: Tasks;
   readonly #context: ContextAssembler;
   readonly #stickers: StickerIndex;
@@ -454,8 +463,13 @@ export class Gateway {
     log = logToStderr,
     git = runGit,
     classifierTimeoutMs,
+    delegatedSetupCheckMs,
+    modelCatalogTimeoutMs = gatewayTimingDefaults.modelCatalogTimeoutMs,
+    approvalWaitMs,
+    sourceEditDelayMs,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
+    this.#modelCatalogTimeoutMs = modelCatalogTimeoutMs;
     this.#updateStartupHold = Boolean(updates?.connection.connected);
     this.#routes = new RouteTunnels(log);
     this.#now = now;
@@ -864,6 +878,7 @@ export class Gateway {
       activateLogin: (target, signal, write) =>
         this.activateLogin(target, signal, write),
       auth: this.#auth,
+      authorizationCheckMs: delegatedSetupCheckMs,
       canCancel: (chat, userId) =>
         this.#operators.has(chat, userId, '/cancel') ||
         this.#operators.has(chat, userId, 'setup'),
@@ -1203,7 +1218,9 @@ export class Gateway {
       backend,
       canCompact: (chat, userId) =>
         this.#operators.has(chat, userId, '/compact'),
+      approvalWaitMs,
       classifierTimeoutMs,
+      sourceEditDelayMs,
       hasSystemGrant: ({ adapterId, userId }, item) =>
         this.#operators.hasSystem(adapterId, userId, item),
       operatorGrants: (chat, userId) =>
@@ -5227,7 +5244,7 @@ export class Gateway {
     try {
       models = agent.listModels
         ? await untilAborted(
-            AbortSignal.timeout(2_000),
+            AbortSignal.timeout(this.#modelCatalogTimeoutMs),
             async () => agent.listModels?.() ?? [],
           )
         : [];
@@ -7093,6 +7110,7 @@ export {
   requireCurrentWorkspaceLayout,
   workspaceLayoutMigration,
 } from './workspace-layout-migration.ts';
+import { gatewayTimingDefaults } from './timing-defaults.ts';
 export { platformGuidesDirectory } from '@tsugimori/context';
 export { Removal } from './removal.ts';
 export { formatRemovalPlan, removalMessages } from './removal-messages.ts';

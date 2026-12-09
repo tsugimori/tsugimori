@@ -100,13 +100,23 @@ function isRecord(value: unknown): value is ProcessRecord {
  * Records the process groups this plugin starts, so a gateway that starts
  * after one that exited without its normal stop can stop the groups left behind.
  */
+/** How long a leftover process group gets to exit after SIGTERM before SIGKILL. */
+export const defaultLeftoverGraceMs = 2_000;
+
 export class ProcessRegistry {
   readonly #path: string;
   readonly #log: ProcessLog;
+  readonly #leftoverGraceMs: number;
 
-  constructor(runtimeDir: string, log: ProcessLog) {
+  /** `leftoverGraceMs` is how long a leftover group gets to exit after SIGTERM before SIGKILL. */
+  constructor(
+    runtimeDir: string,
+    log: ProcessLog,
+    leftoverGraceMs = defaultLeftoverGraceMs,
+  ) {
     this.#path = join(runtimeDir, 'processes.json');
     this.#log = log;
+    this.#leftoverGraceMs = leftoverGraceMs;
   }
 
   #read(): ProcessRecord[] {
@@ -170,7 +180,7 @@ export class ProcessRegistry {
           );
           continue;
         }
-        const killed = await stopGroup(pid, 2_000);
+        const killed = await stopGroup(pid, this.#leftoverGraceMs);
         this.#log.warn(
           'selkies.leftover_stopped',
           `Stopped a process group left by an earlier gateway (${detail}) with ${killed ? 'SIGKILL after SIGTERM' : 'SIGTERM'}: ${reason}.`,
