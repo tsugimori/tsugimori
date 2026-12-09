@@ -534,7 +534,11 @@ function xPostLinks(data: JsonObject, legacy: JsonObject) {
 export function extractXPosts(scripts: readonly string[]) {
   const posts = new Map<
     string,
-    { inReplyTo?: string; post: BrowserPost & { links: string[] } }
+    {
+      conversation?: string;
+      inReplyTo?: string;
+      post: BrowserPost & { links: string[] };
+    }
   >();
   for (const script of scripts) {
     let parsed: unknown;
@@ -558,6 +562,7 @@ export function extractXPosts(scripts: readonly string[]) {
         const post = embeddedXPost(data, legacy, postId);
         if (post)
           posts.set(postId, {
+            conversation: string(legacy.conversation_id_str),
             inReplyTo: string(legacy.in_reply_to_status_id_str),
             post: { ...post, links: xPostLinks(data, legacy) },
           });

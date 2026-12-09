@@ -173,7 +173,32 @@ const maxResultText = 24_000;
  * tool clicks nothing else.
  */
 const expandButton =
-  /^(?:show (?:more|additional|hidden|probable spam)?\s*(?:repl(?:y|ies)|posts?)\b.*|show more|view (?:more )?repl(?:y|ies)|see more repl(?:y|ies)|more replies|(?:顯示|显示|查看)(?:更多|其他|其餘|其余)?(?:回覆|回复|貼文|帖子|内容|內容)?)$/iu;
+  /^(?:show (?:more|additional|hidden|probable spam)?\s*(?:repl(?:y|ies)|posts?)\b.*|show more|view (?:more )?repl(?:y|ies)|see more repl(?:y|ies)|more replies|(?:顯示|显示|查看)(?:(?:更多|其他|其餘|其余)(?:回覆|回复|貼文|帖子|内容|內容)?|回覆|回复|貼文|帖子))$/iu;
+
+/** X GraphQL operations that load the posts of each kind of page. */
+const xQueries = {
+  post: new Set(['TweetDetail', 'TweetResultByRestId']),
+  search: new Set(['SearchTimeline']),
+};
+
+/** Threads queries that load account data rather than posts. */
+const threadsAccountQuery =
+  /notif|inbox|direct|message|activity|badge|account|setting|viewer/iu;
+
+/**
+ * Whether a response loads posts for the target page. The logged-in page
+ * fetches other data in the background, such as notifications, which the
+ * tool must not return.
+ */
+function postsQuery(target: PostsTarget, url: URL, response: Response) {
+  if (target.site === 'x') {
+    const operation = /\/graphql\/[^/]+\/(\w+)$/u.exec(url.pathname)?.[1];
+    return operation !== undefined && xQueries[target.kind].has(operation);
+  }
+  if (!/\/graphql\b/u.test(url.pathname)) return false;
+  const name = response.request().headers()['x-fb-friendly-name'] ?? '';
+  return !threadsAccountQuery.test(name);
+}
 
 type CollectedPost = BrowserPost & { links: string[] };
 
@@ -252,7 +277,12 @@ export async function readPostsOnPage(
   const pending = new Set<Promise<void>>();
   const capture = (response: Response) => {
     const url = URL.parse(response.url());
-    if (!url || !/\/graphql\b/u.test(url.pathname)) return;
+    if (
+      !url ||
+      !onTarget(target, page.url()) ||
+      !postsQuery(target, url, response)
+    )
+      return;
     const work = response
       .text()
       .then((text) => {
@@ -368,10 +398,16 @@ export function collectPosts(
       const ids = [...new Set([...read.rendered.keys(), ...json.keys()])];
       return { posts: ids.flatMap((id) => post(id) ?? []) };
     }
+    // Posts the page recommends below the replies belong to other
+    // conversations.
+    const conversation = json.get(target.id)?.conversation ?? target.id;
     const replies = [
       ...new Set([
         ...[...read.rendered.keys()].filter(
-          (id) => id !== target.id && !read.ancestors.has(id),
+          (id) =>
+            id !== target.id &&
+            !read.ancestors.has(id) &&
+            (json.get(id)?.conversation ?? conversation) === conversation,
         ),
         ...[...json]
           .filter(([, { inReplyTo }]) => inReplyTo === target.id)

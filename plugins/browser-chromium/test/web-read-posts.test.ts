@@ -59,7 +59,13 @@ function article(
 }
 
 /** An X GraphQL post as the page fetches it. */
-function xJson(id: number, author: string, text: string, inReplyTo?: number) {
+function xJson(
+  id: number,
+  author: string,
+  text: string,
+  inReplyTo?: number,
+  conversation?: number,
+) {
   return {
     __typename: 'Tweet',
     rest_id: String(id),
@@ -72,6 +78,7 @@ function xJson(id: number, author: string, text: string, inReplyTo?: number) {
       id_str: String(id),
       entities: { urls: [{ expanded_url: `https://example.org/${id}` }] },
       ...(inReplyTo && { in_reply_to_status_id_str: String(inReplyTo) }),
+      ...(conversation && { conversation_id_str: String(conversation) }),
     },
   };
 }
@@ -200,14 +207,20 @@ test('an X post read expands and scrolls replies, merges fetched replies, and re
     const expand = h('div', { role: 'button' }, 'Show more replies');
     expand.onClick = () => {
       timeline.append(article(203, 'third', 'An expanded reply'));
+      // Background data of the signed-in page is not about this post.
+      page.respond(
+        'https://x.com/i/api/graphql/abc/HomeTimeline',
+        JSON.stringify({ data: [xJson(400, 'feed', 'A home timeline post')] }),
+      );
       page.respond(
         'https://x.com/i/api/graphql/abc/TweetDetail',
         JSON.stringify({
           data: {
             entries: [
-              xJson(200, 'author', 'The requested post'),
-              xJson(204, 'fourth', 'A fetched reply', 200),
-              xJson(300, 'other', 'Not a reply'),
+              xJson(200, 'author', 'The requested post', 100, 100),
+              xJson(204, 'fourth', 'A fetched reply', 200, 100),
+              xJson(300, 'other', 'Not a reply', undefined, 300),
+              xJson(500, 'recommended', 'Discover more post', undefined, 500),
             ],
           },
         }),
@@ -215,7 +228,14 @@ test('an X post read expands and scrolls replies, merges fetched replies, and re
     };
     let scrolled = false;
     return {
-      body: h('body', {}, sidebar(), timeline, expand),
+      body: h(
+        'body',
+        {},
+        sidebar(),
+        timeline,
+        expand,
+        h('div', { role: 'button' }, '查看'),
+      ),
       onScroll() {
         if (scrolled) return;
         scrolled = true;
@@ -223,6 +243,8 @@ test('an X post read expands and scrolls replies, merges fetched replies, and re
         timeline.children[0]!.remove();
         timeline.children[0]!.remove();
         timeline.append(article(202, 'second', 'A reply further down'));
+        // Recommendations below the replies come from other conversations.
+        timeline.append(article(500, 'recommended', 'Discover more post'));
       },
     };
   });
@@ -278,7 +300,7 @@ test('an X post read expands and scrolls replies, merges fetched replies, and re
   const text = JSON.stringify(result);
   assert.doesNotMatch(
     text,
-    /Private message preview|thread starts here|Not a reply/u,
+    /Private message preview|thread starts here|Not a reply|home timeline|Discover more/u,
   );
 });
 
@@ -331,7 +353,14 @@ test('X and Threads searches return the posts from the page and from what scroll
           }),
         ),
       ),
-      onScroll: () =>
+      onScroll: () => {
+        threadsPage.respond(
+          `https://${host}/api/graphql`,
+          JSON.stringify({
+            data: { activity: [threadsJson('NOTE', 'fan', 'Replied to you')] },
+          }),
+          { 'x-fb-friendly-name': 'BarcelonaActivityFeedQuery' },
+        );
         threadsPage.respond(
           `https://${host}/api/graphql`,
           JSON.stringify({
@@ -351,7 +380,9 @@ test('X and Threads searches return the posts from the page and from what scroll
               },
             },
           }),
-        ),
+          { 'x-fb-friendly-name': 'BarcelonaSearchResultsQuery' },
+        );
+      },
     }));
     const source = `https://${host}/search?q=fixture`;
     const target = readPostsTarget(source);

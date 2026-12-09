@@ -19,7 +19,11 @@ import type {
 } from './browser-egress.ts';
 import type { BrowseTask } from './web-browse.ts';
 
-import { signedInTurnOnly } from './browser-authority.ts';
+import {
+  browserControlRefused,
+  signedInRevoked,
+  signedInTurnOnly,
+} from './browser-authority.ts';
 import { browserCredentials } from './browser-credentials.ts';
 import { BrowserDownloads } from './browser-downloads.ts';
 import { withRemovedFrameNotes } from './browser-egress.ts';
@@ -175,6 +179,9 @@ export default function browserChromium() {
       let registered: PersistentBrowser | undefined;
       const persistent: NonNullable<BrowseTask['persistent']> = {
         browser: () => {
+          // A step later in a call that started signed in, such as a media
+          // download, stops once the grant is gone.
+          if (!signedIn()) throw new ToolFailure(signedInRevoked);
           if (!scope.aborted && browser) {
             browser.registerTask(scope, conversation, redactions, egress);
             registered = browser;
@@ -255,13 +262,18 @@ export default function browserChromium() {
     const screenshots = Object.assign((chat: ChatRef) => ctx.workdir(chat), {
       saved: (path: string) => ctx.registerTemporaryFile(path),
     });
+    const signedInScope = () => {
+      const scope = required().persistent;
+      if (!scope) throw new ToolFailure(browserControlRefused);
+      return scope;
+    };
     const persistent = {
       browser: () => getTask()?.persistent?.browser(),
       get task() {
-        return required().persistent!.task;
+        return signedInScope().task;
       },
       get redactions() {
-        return required().persistent!.redactions;
+        return signedInScope().redactions;
       },
       redact: ctx.redact,
       sites,

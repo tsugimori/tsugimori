@@ -216,8 +216,12 @@ export class FakePostsPage extends EventEmitter {
     this.maxScroll = maxScroll;
   }
 
-  respond(url: string, body: string) {
-    this.emit('response', { url: () => url, text: async () => body });
+  respond(url: string, body: string, headers: Record<string, string> = {}) {
+    this.emit('response', {
+      request: () => ({ headers: () => headers }),
+      text: async () => body,
+      url: () => url,
+    });
   }
 
   async goto(url: string) {

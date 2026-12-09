@@ -310,3 +310,32 @@ test('the media cookie service gives a member’s turn nothing from the signed-i
   assert.equal(exported.get('member exports'), undefined);
   assert.deepEqual(browsers.signedIn, []);
 });
+
+test('a browser grant removed during a turn takes effect on the next call', async (t) => {
+  fakeProfile(t);
+  let input = '';
+  watchBrowsers(t, () => input);
+  const results: string[] = [];
+  let revoke: () => Promise<void> = async () => {};
+  const f = await turnsFixture(t, async function* (request) {
+    input = String(request.context.at(-1)?.content);
+    const tool = (name: string) =>
+      request.tools.find((candidate) => candidate.name === name)!;
+    results.push(await outcome(() => tool('web.browse').run({ url, wait: 0 })));
+    await revoke();
+    results.push(await outcome(() => tool('web.browse').run({ url, wait: 0 })));
+    results.push(
+      await outcome(() => tool('web.act').run({ action: 'click', ref: 'e1' })),
+    );
+    yield { type: 'text.final', text: 'Done.' };
+  });
+  revoke = () =>
+    writeFile(
+      join(dirname(f.path), 'permissions.json'),
+      JSON.stringify({ grants: [] }),
+    );
+  await f.say('carol', 'operator reads while the grant is removed');
+  assert.equal(results[0], 'main');
+  assert.equal(results[1], anonymous);
+  assert.match(results[2]!, refused);
+});
