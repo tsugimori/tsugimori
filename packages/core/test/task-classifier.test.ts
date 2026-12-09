@@ -412,8 +412,13 @@ test(
     );
     await f.first();
     await f.platform.emit(inbound('other', 'hold the line'));
-    await waitFor(() => classified(f).length > 0);
-    assert.equal(f.classifierRequests[0]?.model, 'set');
+    // The 50 ms limit may pass before the new task starts or before the
+    // classifier is called, so wait for both states instead of a time.
+    await waitFor(() => classified(f).length > 0 && f.requests.length >= 3);
+    // Only the configured model is used, whether or not the call began.
+    assert.equal(classified(f)[0]?.attrs.model, 'set');
+    for (const request of f.classifierRequests)
+      assert.equal(request.model, 'set');
     // The new task is still working, and the gateway leaves it alone.
     assert.equal(taskOf(f, 'other').status, 'running');
     await f.platform.emit(
