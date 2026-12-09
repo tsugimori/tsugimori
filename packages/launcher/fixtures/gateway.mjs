@@ -136,6 +136,11 @@ process.on('message', (message) => {
     if (!existsSync(check)) return;
     const requesterTask = readFileSync(check, 'utf8');
     unlinkSync(check);
-    send({ id: 'check', type: 'check', body: { requesterTask } });
+    // An empty flag asks without a task, as a check after a merge does.
+    send({
+      id: 'check',
+      type: 'check',
+      body: requesterTask ? { requesterTask } : {},
+    });
   }, 25).unref();
 });

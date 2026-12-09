@@ -45,6 +45,7 @@ import type {
   ReviewMessage,
 } from './decision-review.ts';
 import type { Logger } from './hooks.ts';
+import type { BranchMerge } from './merge-update-check.ts';
 import type { Outbound } from './outbound.ts';
 import type { Projects, TicketCommit } from './projects.ts';
 
@@ -214,6 +215,8 @@ export interface TicketDependencies {
   /** Keeps running turns of a chat from saving a session that missed older messages. */
   invalidateSessions?(chat: ChatRef): void;
   log: Logger;
+  /** A merge into a project's default branch that `ticket.delivery` recorded. */
+  merged?(merge: BranchMerge, ticketId: number): void;
   now?(): number;
   outbound: Outbound;
   /**
@@ -3932,6 +3935,19 @@ export class Tickets {
             'agent',
             { note: item.note?.trim() || undefined },
           );
+          const project =
+            ticket.project !== null
+              ? this.#deps.projects.get(ticket.project)
+              : undefined;
+          if (recorded && item.stage === 'merged' && project)
+            this.#deps.merged?.(
+              {
+                repo: project.remoteUrl,
+                branch: project.defaultBranch,
+                sha: item.commit.toLowerCase(),
+              },
+              ticket.id,
+            );
           return {
             ticket: ticket.id,
             stage: item.stage,

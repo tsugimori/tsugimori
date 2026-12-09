@@ -222,6 +222,8 @@ export async function fixture(
     supportsSessionFork?: boolean;
     tasks?: Config['tasks'];
     thinkingLevels?: AgentConnector['thinkingLevels'];
+    /** A launcher connection, such as one from `fakeLauncher`. */
+    updates?: ConstructorParameters<typeof Gateway>[0]['updates'];
     web?: Config['web'];
     webImageNetwork?: WebImageNetwork;
   } = {},
@@ -339,6 +341,7 @@ export async function fixture(
     trace,
     setup: options.setup,
     sourceEditDelayMs: options.sourceEditDelayMs,
+    updates: options.updates,
     webImageNetwork: options.webImageNetwork,
     log: (entry) => logs.push(entry),
   });

@@ -157,6 +157,11 @@ import {
 } from './job-progress.ts';
 import { jobDuration, Jobs, runnerJobProvider, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
+import {
+  type BranchMerge,
+  jobMerge,
+  mergesIntoUpdateSource,
+} from './merge-update-check.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
 import { ForgottenMessages } from './outbound-record.ts';
@@ -436,6 +441,8 @@ export class Gateway {
     adapter: PlatformAdapter;
     event: PlatformInboundEvent;
   }[] = [];
+  /** Commits whose merge into the update source already started a check. */
+  readonly #mergeChecked = new Set<string>();
   /** Update results waiting for the switch hold to end before they wake their chats. */
   readonly #updateWakes: {
     approvalId: string;
@@ -708,7 +715,11 @@ export class Gateway {
       log,
       now,
       redact: (text) => toolDetails.redactor()(text),
-      recordTicketEvent: (job) => this.#tickets.recordJob(job),
+      recordTicketEvent: (job) => {
+        this.#tickets.recordJob(job);
+        const merge = jobMerge(job);
+        if (merge) this.#checkAfterMerge(merge, { jobId: job.id });
+      },
       store,
       runningWake: (job) => this.#jobWakes.get(this.#jobWakeKey(job)),
       taskEnded: (taskId) => this.#tasks.ended(taskId),
@@ -833,6 +844,7 @@ export class Gateway {
       now,
       outbound: this.#outbound,
       ownerRoute: (origin) => this.#ownerRoute(origin),
+      merged: (merge, ticketId) => this.#checkAfterMerge(merge, { ticketId }),
       projects: this.#projects,
       // The default agent's main model, in a fresh context without tools.
       reviewDecision: (input, signal, timeoutMs) =>
@@ -4173,6 +4185,50 @@ export class Gateway {
     return wakeTask.id === undefined
       ? 'dispatched'
       : { done, taskId: wakeTask.id };
+  }
+
+  /**
+   * Starts the same check as `system.check_update` once a commit lands on
+   * the branch the launcher takes updates from, without waiting for the
+   * scheduled check. A launcher that is already checking or updating runs
+   * one more check afterwards. No chat asked, so the result goes out as the
+   * usual update notice only.
+   */
+  #checkAfterMerge(
+    merge: BranchMerge,
+    origin: { jobId: string } | { ticketId: number },
+  ) {
+    const connection = this.#deps.updates?.connection;
+    const source = connection?.hello.source;
+    if (
+      !connection?.connected ||
+      !source ||
+      !mergesIntoUpdateSource(merge, source) ||
+      this.#mergeChecked.has(merge.sha)
+    )
+      return;
+    this.#mergeChecked.add(merge.sha);
+    const attrs = { ...origin, branch: merge.branch, sha: merge.sha };
+    this.#trace.record('update.merge_check', attrs, 0);
+    this.#deps.log({ level: 'info', event: 'update.merge_check', ...attrs });
+    connection.request('check', {}).then(
+      (result) =>
+        this.#deps.log({
+          level: result.status === 'failed' ? 'warn' : 'info',
+          event: 'update.merge_check_result',
+          ...attrs,
+          ...result,
+        }),
+      (error: unknown) => {
+        const failure = { ...attrs, error: this.#describe(error) };
+        this.#trace.record('update.merge_check_failed', failure, 0, 'error');
+        this.#deps.log({
+          level: 'warn',
+          event: 'update.merge_check_failed',
+          ...failure,
+        });
+      },
+    );
   }
 
   /** Adds the chats of the tasks that asked for an update to its watchers. */
