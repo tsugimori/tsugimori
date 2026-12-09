@@ -145,6 +145,12 @@ not check again.
   worktree, so a project's linters and formatters never see the caches that tools write there, and short, so Unix
   socket paths under it stay within the 108-byte limit. It is removed with the worktree.
 - The mirror is fetched before each later turn, so the lead can rebase onto the current `origin/<base>`.
+- Jobs that start together on one mirror update and fetch it one at a time, so they do not change its configuration at
+  once; different mirrors still run in parallel. When a git command of the runner finds a lock file of the mirror, such
+  as `config.lock`, already there, it retries 5 times over about 6 seconds and then fails with git's error as before.
+  The runner never deletes a lock file. The one-at-a-time order holds only inside the runner process; there is no lock
+  file of its own, because the lead's plain git in a worktree, which shares the mirror, would not take it. The retries
+  cover the lead's locks instead.
 - The agent runs detached (`setsid claude -p --output-format stream-json …`), so runner restarts and updates do not
   stop it; the runner follows `jobs/<jobId>/agent.jsonl` from a stored offset.
 - Every turn passes `--settings` with Claude Code's `attribution` set to empty `commit` and `pr` text and
