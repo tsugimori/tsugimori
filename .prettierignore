@@ -5,3 +5,4 @@ pnpm-lock.yaml
 plugins/web/ui/.nuxt/
 plugins/web/ui/.output/
 plugins/web/ui/app/assets/css/generated.css
+packages/core/test/fixtures/tool-list.snapshot.json

@@ -330,7 +330,7 @@ test('/review keeps another person’s memory out of a review of their task', as
   assert.match(records[1]!, /secret tea/);
 });
 
-test('the review guidance and rule-writing tools share one set of checks', async (t) => {
+test('the review guidance and rule-writing tools share one set of checks, written once in rules.write', async (t) => {
   assert.ok(reviewGuidance.includes(ruleWriteChecks));
   const descriptions = new Map<string, string>();
   const f = await fixture(t, async function* (request) {
@@ -340,6 +340,11 @@ test('the review guidance and rule-writing tools share one set of checks', async
   });
   await f.platform.emit(inbound('tools', 'hello'));
   await f.gateway.idle();
-  for (const name of ['rules.write', 'workspace.edit'])
-    assert.ok(descriptions.get(name)?.includes(ruleWriteChecks), name);
+  // The checks are written once, in rules.write.
+  assert.ok(descriptions.get('rules.write')?.includes(ruleWriteChecks));
+  assert.match(
+    descriptions.get('workspace.edit') ?? '',
+    /Check each rule or skill first as rules\.write describes\./u,
+  );
+  assert.ok(!descriptions.get('workspace.edit')?.includes(ruleWriteChecks));
 });

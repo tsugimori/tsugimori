@@ -683,13 +683,13 @@ const messages = {
         invalidDomain:
           'Expected a hostname or a domain wildcard such as example.com or *.example.com.',
         unsupported: 'The sandbox backend does not support an egress proxy.',
-        tool: 'Run one command in the chat sandbox through a guarded proxy. Supply the full argv and a reason of at most 300 characters.',
+        tool: 'Run one command in the chat sandbox through a guarded proxy, with a short reason.',
         description: {
           strict: 'Network is disabled for this chat.',
           allowlist:
-            'Supply 1–20 hostnames or domain wildcards such as *.example.com. Domains without standing approval require a card.',
+            'Supply hostnames or wildcards such as *.example.com; ones without standing approval require a card.',
           'auto-approve':
-            'Supply 1–20 hostnames or domain wildcards such as *.example.com. Domains without standing approval go to the reviewer first.',
+            'Supply hostnames or wildcards such as *.example.com; ones without standing approval go to the reviewer first.',
           open: 'Domains are optional. The proxy admits any public host.',
         },
         blockedHosts: (hosts: string) =>
@@ -1444,13 +1444,13 @@ const messages = {
         invalidDomain:
           '請提供主機名稱或萬用字元網域，例如 example.com 或 *.example.com。',
         unsupported: '此沙箱後端不支援網路代理伺服器。',
-        tool: '透過受管控的代理伺服器在聊天室沙箱中執行一個指令。請提供完整的 argv，以及最多 300 個字元的原因。',
+        tool: '透過受管控的代理伺服器在聊天室沙箱中執行一個指令，並附上簡短原因。',
         description: {
           strict: '此聊天室已停用網路。',
           allowlist:
-            '請提供 1 至 20 個主機名稱或萬用字元網域，例如 *.example.com。未獲長期核准的網域需要透過卡片核准。',
+            '請提供主機名稱或萬用字元網域，例如 *.example.com；未獲長期核准的網域需要透過卡片核准。',
           'auto-approve':
-            '請提供 1 至 20 個主機名稱或萬用字元網域，例如 *.example.com。未獲長期核准的網域會先交由模型審核。',
+            '請提供主機名稱或萬用字元網域，例如 *.example.com；未獲長期核准的網域會先交由模型審核。',
           open: '可省略網域。代理伺服器允許連線至任何公開主機。',
         },
         blockedHosts: (hosts: string) => `代理伺服器已封鎖對 ${hosts} 的連線。`,

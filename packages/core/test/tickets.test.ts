@@ -1275,6 +1275,70 @@ test('ticket.open refuses a second ticket from the same chat within ten minutes 
   );
 });
 
+test('batch tools check single and batch calls the same way with fields defined once', async (t) => {
+  const f = await ticketsFixture(t);
+  const invalid = /Invalid arguments|must/u;
+  assert.equal(
+    (await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' })).id,
+    1,
+  );
+  const batch = await f.call('m2', 'ticket.open', {
+    distinctFrom: [1],
+    items: [{ kind: 'dev', title: 'Import', parent: '#1' }],
+  });
+  assert.equal((batch.results as { id: number }[])[0]!.id, 2);
+  for (const [index, args] of [
+    { kind: 'dev' },
+    { items: [{ kind: 'dev' }] },
+    { items: [{ kind: 'dev', title: 'Sync', extra: true }] },
+    { items: [{ kind: 'dev', title: 'Sync', parent: 'one' }] },
+    { kind: 'dev', title: 'Sync', regressionOf: 0 },
+    { kind: 'dev', title: 'Sync', distinctFrom: ['x'] },
+    { items: [] },
+  ].entries())
+    assert.match(
+      String((await f.call(`bad-${index}`, 'ticket.open', args)).error),
+      invalid,
+      JSON.stringify(args),
+    );
+  assert.match(
+    String(
+      (
+        await f.call('m4', 'ticket.status', {
+          items: [{ ticket: 'one', status: 'todo' }],
+        })
+      ).error,
+    ),
+    invalid,
+  );
+  assert.match(
+    String((await f.call('m5', 'ticket.get', { tickets: [0] })).error),
+    invalid,
+  );
+  const status = await f.call('m6', 'ticket.status', {
+    ticket: '#1',
+    status: 'todo',
+  });
+  assert.equal(status.error, undefined);
+  const schema = f.turns
+    .at(-1)!
+    .tools.find(({ name }) => name === 'ticket.open')!.schema as {
+    $defs: Record<string, unknown>;
+    properties: Record<string, unknown>;
+  };
+  // Each field is defined once and the ticket reference is shared.
+  assert.deepEqual(schema.properties.parent, { $ref: '#/$defs/ticketRef' });
+  assert.deepEqual(
+    (schema.properties.items as { items: { properties: unknown } }).items
+      .properties,
+    Object.fromEntries(
+      Object.entries(schema.properties).filter(([name]) => name !== 'items'),
+    ),
+  );
+  assert.equal(JSON.stringify(schema).split('^#?[1-9][0-9]*$').length - 1, 1);
+  await f.settled();
+});
+
 test('the duplicate-ticket refusal follows the workspace locale', async (t) => {
   const f = await ticketsFixture(t, { locale: 'zh-TW' });
   await f.call('m1', 'ticket.open', { kind: 'dev', title: '匯出' });
@@ -1351,16 +1415,15 @@ test('the agent decides for the owner, asks only in six categories with its prop
   );
   assert.match(
     description('ticket.artifact'),
-    /Write a new requirements version from the latest one this turn has read, from ticket\.get, its own last write or a refused write: when this turn has not read the ticket’s requirements or another turn wrote a newer version since, the item is refused with written: false and its result gives the latest version; merge your changes into it and write again\./u,
+    /Write it from the latest version this turn has read \(ticket\.get, its own last write or a refused write\); otherwise the item is refused with written: false and the latest version, to merge your changes into and write again\./u,
   );
   assert.match(
     description('ticket.decide'),
-    /Set autonomous for a decision you made yourself as the owner’s decider/u,
+    /Set autonomous for a decision you made yourself\./u,
   );
-  assert.match(
-    description('job.reply'),
-    /You decide a lead’s questions as the owner’s decider, so this is the usual answer/u,
-  );
+  // The guidance says the agent decides as the owner's decider; the tools do not repeat it.
+  for (const name of ['job.reply', 'ticket.decide'])
+    assert.doesNotMatch(description(name), /owner’s decider/u, name);
   assert.doesNotMatch(description('job.reply'), /settle it/u);
   assert.match(
     description('job.escalate'),
@@ -4197,6 +4260,20 @@ test('project.add validates the name, remote and branch, and is owner-only', asy
   assert.match(
     error(await add({ name: 'app', remote: '/srv/other.git' })),
     /already registered/u,
+  );
+  // The batch form checks each item with the same field definitions.
+  for (const items of [
+    [{ name: 'web' }],
+    [{ name: 'web', remote: '/srv/web.git', delivery: 'merge' }],
+    [{ name: 'web', remote: '/srv/web.git', extra: true }],
+  ])
+    assert.match(error(await add({ items })), /must/u, JSON.stringify(items));
+  // A valid item passes the schema and reaches the same checks as a single call.
+  assert.match(
+    error(
+      await add({ items: [{ name: 'Bad Name!', remote: '/srv/web.git' }] }),
+    ),
+    /lowercase letters/u,
   );
   // A ticket's project must be registered.
   assert.match(

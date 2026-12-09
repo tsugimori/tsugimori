@@ -682,7 +682,7 @@ export class Projects {
         type: 'string',
         enum: deliveryModes,
         description:
-          'How runner jobs deliver work in this project unless a job names its own mode: pr (push the job branch and open a pull/merge request, the default), branch (push the job branch only) or direct (rebase onto the default branch and push it).',
+          'How runner jobs deliver work in this project unless a job names its own mode: pr (the default), branch or direct, as job.start describes.',
       },
       commitIdentity: {
         type: 'string',
@@ -691,6 +691,12 @@ export class Projects {
           'Whose git identity runner jobs commit with in this project, set only when the owner asks: framework (the runner’s own identity), host (the global git identity of the runner’s machine), framework+host (the default: the runner’s identity, with the machine’s added as a Co-authored-by trailer) or host+framework (the reverse). No trailer is added when both share an email.',
       },
     };
+    const fieldRefs = Object.fromEntries(
+      Object.keys(projectFields).map((name) => [
+        name,
+        { $ref: `#/$defs/${name}` },
+      ]),
+    );
     return [
       {
         name: 'project.add',
@@ -699,12 +705,14 @@ export class Projects {
             'Owner only. Register a code repository as a project for tickets and jobs (e.g. "add this repo", "start tracking github.com/org/app").',
         },
         description:
-          'Register a project (owner only): a name, its repository remote, default branch, default delivery mode (pr when omitted) and commit identity (framework+host when omitted). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
+          'Register a project (owner only). A ticket’s project must be a registered project. The remote branch is checked before it is saved. Batch form: items.',
         schema: {
           type: 'object',
           additionalProperties: false,
+          // Each field is defined once; the top level and items point at it.
+          $defs: projectFields,
           properties: {
-            ...projectFields,
+            ...fieldRefs,
             items: {
               type: 'array',
               minItems: 1,
@@ -712,7 +720,7 @@ export class Projects {
               items: {
                 type: 'object',
                 additionalProperties: false,
-                properties: projectFields,
+                properties: fieldRefs,
                 required: ['name', 'remote'],
               },
             },

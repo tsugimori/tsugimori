@@ -50,8 +50,6 @@ import { inSource } from './work-adapter.ts';
 
 const string = { type: 'string', minLength: 1, maxLength: 1024 };
 const id = { type: 'string', minLength: 1, maxLength: 512 };
-const completeReply =
-  ' If this completes your reply, finish with NO_REPLY: <short reason>. Add text only if it adds something.';
 const properties = (
   properties: Record<string, unknown>,
   required: string[],
@@ -249,8 +247,7 @@ export function sendTools(
         'Send a separate chat message now, before the final reply (e.g. "tell them first, then look it up", "send that as its own message").',
     },
     description:
-      'Text before tool calls is only a temporary status and is never delivered as a chat message. Use send.message when asked for a separate message first or when text should stay in the chat. Each call adds text to this turn, delivered immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.' +
-      completeReply,
+      'Send a separate message in this turn, delivered immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.',
     schema: properties({ text: string }, ['text']),
     run: (args, task) => {
       const text = (args as { text: string }).text.trim();
@@ -263,18 +260,12 @@ export function sendTools(
       name: 'send.progress',
       readOnly: true,
       description:
-        'Show or update one short status line so the user sees what you are doing during long work. ' +
-        'Use it whenever the work needs more than two tool calls or a slow command: ' +
-        'call it with your first batch of tool calls, then again each time you reach a new step. ' +
-        'Skip it only when you can answer after one or two quick tool calls. ' +
-        'Each update states what you found so far and what you do next, with concrete names, sites or numbers, ' +
-        'e.g. "Found the hololive Dreams announcement (11/28), reading it now…" or ' +
-        '"The announcement has no time, checking the official X account…". ' +
-        "Write it in the user's language. Do not update on every tool call, and never send empty statuses " +
-        'such as "working" or "preparing". It returns at once, so call it alongside other tools. ' +
-        'It is removed automatically when the task finishes. Do not use it for the answer. ' +
-        'Text before tool calls is shown only as a temporary status. Use send.message for text that should stay in the chat. ' +
-        'once you call this tool, only your own updates are shown.',
+        'Show or update one short status line of what you are doing. ' +
+        'When the work needs more than two tool calls or a slow command, call it with your first batch of tool calls, then at each new step, not on every call. ' +
+        'Each update says what you found and what you do next, with concrete names, sites or numbers, in the user’s language, ' +
+        'e.g. "The release notes (11/28) give no time, checking the official account…"; never send empty statuses such as "working". ' +
+        'It returns at once, so call it alongside other tools. It is removed when the task finishes, so do not use it for the answer. ' +
+        'Once you call it, only your own updates are shown.',
       schema: properties({ text: { ...string, maxLength: 160 } }, ['text']),
       run: (args, task) => {
         const text = (args as { text: string }).text
@@ -294,8 +285,7 @@ export function sendTools(
           'React to a message with an emoji (e.g. "give it a thumbs up", "react with a heart").',
       },
       description:
-        'React with a platform-supported emoji to a message in this chat. Omit messageId to react to the triggering message.' +
-        completeReply,
+        'React with a platform-supported emoji to a message in this chat. Omit messageId to react to the triggering message.',
       schema: properties(
         { emoji: { ...string, maxLength: 32 }, messageId: id },
         ['emoji'],
@@ -366,8 +356,7 @@ export function sendTools(
           'Send a sticker found with sticker.search (e.g. "send a sticker", "reply with something cute").',
       },
       description:
-        'Send a sticker to this chat. Use fileId from sticker.search and include packageId when returned.' +
-        completeReply,
+        'Send a sticker to this chat. Use fileId from sticker.search and include packageId when returned.',
       schema: properties({ fileId: id, packageId: id }, ['fileId']),
       run: (args, task) => {
         const { fileId, packageId } = args as {
@@ -399,8 +388,7 @@ export function sendTools(
         (voice
           ? ' Each item is a voice message by default. Set music=true on an item for an audio track.'
           : '') +
-        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +
-        completeReply,
+        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.',
       schema: uploadsSchema(true, voice),
       run(args, task) {
         const scope = current();
@@ -445,10 +433,7 @@ export function sendTools(
         summary:
           'Send images to this chat from the workspace, an attachment, or a URL (e.g. "show me the picture", "send the screenshot", "post the chart").',
       },
-      description:
-        `Send ${maxGroup ? `one image or several images in one message (up to ${maxGroup} per call)` : 'one image'} to this chat. Use ${workspaceSource}, a chat attachment, or an HTTP(S) URL.` +
-        ' Put a short question or explanation about the images in caption instead of sending a separate message.' +
-        completeReply,
+      description: `Send ${maxGroup ? `one image or several images in one message (up to ${maxGroup} per call)` : 'one image'} to this chat. Use ${workspaceSource}, a chat attachment, or an HTTP(S) URL.`,
       schema: {
         ...sourceSchema,
         properties: {
@@ -570,8 +555,7 @@ export function sendTools(
       },
       description:
         `Send ${mp4Only ? 'MP4 videos' : 'files or MP4 videos'} to this chat. Pass items with one source each, up to ${maxUploads} per call: ${workspaceSource} or an attachment reference from this chat.` +
-        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.' +
-        completeReply,
+        ' Items are sent in order. An item that fails has an error in the results, and the call fails only when every item fails.',
       schema: uploadsSchema(false),
       run(args, task) {
         const scope = current();

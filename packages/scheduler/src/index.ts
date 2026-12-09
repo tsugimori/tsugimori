@@ -30,7 +30,6 @@ import {
   emptyScheduleList,
   scheduleRef,
   scheduleRepeat,
-  scheduleReplyStyle,
   scheduleResult,
 } from './messages.ts';
 import {
@@ -124,7 +123,7 @@ const at = timestamp;
 const from = timestamp;
 const until = timestamp;
 const triggerGuide =
-  'At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger. ';
+  'At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger.';
 const nativeUserIds = {
   type: 'array',
   maxItems: 20,
@@ -178,7 +177,7 @@ const fields = {
 const id = { type: 'string', pattern: '^(#?[a-fA-F0-9]{6}|[a-f0-9-]{36})$' };
 const empty = object({}, []);
 const delegatedMutations =
-  'The schedules operator grant authorizes managing existing schedules whose source and delivery are both in this chat. ';
+  'The schedules operator grant authorizes managing existing schedules whose source and delivery are both in this chat.';
 
 function deliveryKey(
   { action, mentions, target }: ScheduleRecord,
@@ -303,8 +302,7 @@ export class Scheduler {
         },
         description:
           'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
-          triggerGuide +
-          scheduleReplyStyle,
+          triggerGuide,
         schema: object(fields, ['action', 'trigger']),
         run: (args, task) => this.#save(args as ScheduleInput, task),
       },
@@ -316,8 +314,7 @@ export class Scheduler {
         },
         readOnly: true,
         description:
-          'List schedules created in this conversation. Operators can see timing and status for deliveries outside this chat. Relay the readable list and use its six-character references for management. ' +
-          scheduleReplyStyle,
+          'List schedules created in this conversation. Operators can see timing and status for deliveries outside this chat. Relay the readable list and use its six-character references for management.',
         schema: empty,
         run: async (_args, task) => this.#list(task),
       },
@@ -330,9 +327,7 @@ export class Scheduler {
         description:
           'Replace the timing and action of a schedule in this chat using its six-character reference as id. Pass recipients in mentions as native platform user IDs (strings). ' +
           delegatedMutations +
-          'The tool checks edits under operator authority for fresh approval and initiates it when required. Other edits can reuse recurring approval with the same delivery scope, unchanged agent instructions, and resource checks. ' +
-          triggerGuide +
-          scheduleReplyStyle,
+          ' The tool checks edits under operator authority for fresh approval and initiates it when required. Other edits can reuse recurring approval with the same delivery scope, unchanged agent instructions, and resource checks. The trigger works as schedule.create describes.',
         schema: object({ ...fields, id }, ['id', 'action', 'trigger']),
         run: (args, task) => {
           const input = args as ScheduleInput & { id: string };
@@ -350,8 +345,7 @@ export class Scheduler {
         },
         description:
           'Pause or resume a schedule in this chat using its six-character reference as id. Pass paused=false to resume. ' +
-          delegatedMutations +
-          scheduleReplyStyle,
+          delegatedMutations,
         schema: object({ id, paused: { type: 'boolean' } }, ['id']),
         run: (args, task) => {
           const input = args as { id: string; paused?: boolean };
@@ -370,8 +364,7 @@ export class Scheduler {
         },
         description:
           'Cancel a schedule in this chat using its six-character reference as id. ' +
-          delegatedMutations +
-          scheduleReplyStyle,
+          delegatedMutations,
         schema: object({ id }, ['id']),
         run: (args, task) =>
           this.#change(task, (args as { id: string }).id, 'cancelled'),

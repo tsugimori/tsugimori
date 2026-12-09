@@ -366,17 +366,33 @@ function batchItems<T>(args: unknown): T[] {
   return [value];
 }
 
+/**
+ * Each field is defined once in `$defs`: the top level and each of `items`
+ * point at it, and every use of `ticketRef` points at one shared definition.
+ */
 function batchSchema(
   properties: Record<string, unknown>,
   required: readonly string[],
   shared: Record<string, unknown> = {},
 ) {
+  const defs: Record<string, unknown> = {};
+  const refs = Object.fromEntries(
+    Object.entries(properties).map(([name, schema]) => {
+      if (schema === ticketRef) {
+        defs.ticketRef = ticketRef;
+        return [name, ticketRefPointer];
+      }
+      defs[name] = shareTicketRef(schema, defs);
+      return [name, { $ref: `#/$defs/${name}` }];
+    }),
+  );
   return {
     type: 'object',
     additionalProperties: false,
+    $defs: defs,
     properties: {
-      ...shared,
-      ...properties,
+      ...shareTicketRef(shared, defs),
+      ...refs,
       items: {
         type: 'array',
         minItems: 1,
@@ -384,13 +400,33 @@ function batchSchema(
         items: {
           type: 'object',
           additionalProperties: false,
-          properties,
+          properties: refs,
           required: required.filter((name) => !(name in shared)),
         },
       },
     },
     anyOf: [{ required: ['items'] }, { required: [...required] }],
   };
+}
+
+const ticketRefPointer = { $ref: '#/$defs/ticketRef' };
+
+/** Replaces each use of `ticketRef` in a schema with a pointer to `defs.ticketRef`. */
+function shareTicketRef<T>(schema: T, defs: Record<string, unknown>): T {
+  if (schema === ticketRef) {
+    defs.ticketRef = ticketRef;
+    return ticketRefPointer as T;
+  }
+  if (Array.isArray(schema))
+    return schema.map((item: unknown) => shareTicketRef(item, defs)) as T;
+  if (schema && typeof schema === 'object')
+    return Object.fromEntries(
+      Object.entries(schema).map(([key, value]) => [
+        key,
+        shareTicketRef(value, defs),
+      ]),
+    ) as T;
+  return schema;
 }
 
 const ticketRef = {
@@ -3544,7 +3580,7 @@ export class Tickets {
       {
         name: 'ticket.status',
         description:
-          'Change a ticket status: discussing → todo when requirements are approved or the owner says to do it, todo → in_progress when work starts, in_progress → done when a dev ticket is deployed and self-tested in the test group with results read from the prod DB (docs or discussion tickets: the owner confirmed the conclusion), or an ops ticket has service restored and the record written. deferred, dropped and reopening only on the owner’s instruction. Batch form: items.',
+          'Change a ticket status: discussing → todo when requirements are approved or the owner says to do it, todo → in_progress when work starts, in_progress → done when a dev ticket is deployed and you tested it after release (docs or discussion tickets: the owner confirmed the conclusion), or an ops ticket has service restored and the record written. deferred, dropped and reopening only on the owner’s instruction. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -3608,13 +3644,14 @@ export class Tickets {
         schema: {
           type: 'object',
           additionalProperties: false,
+          $defs: { ticketRef },
           properties: {
-            ticket: ticketRef,
+            ticket: ticketRefPointer,
             tickets: {
               type: 'array',
               minItems: 1,
               maxItems: batchLimit,
-              items: ticketRef,
+              items: ticketRefPointer,
             },
           },
         },
@@ -3734,7 +3771,7 @@ export class Tickets {
       {
         name: 'ticket.artifact',
         description:
-          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered, and it cancels running jobs of the ticket that were started against the old version, so re-plan afterwards. Write a new requirements version from the latest one this turn has read, from ticket.get, its own last write or a refused write: when this turn has not read the ticket’s requirements or another turn wrote a newer version since, the item is refused with written: false and its result gives the latest version; merge your changes into it and write again. Requirements need the opening section fields pain, outcome and adds (an empty list when nothing is added), whyNotExisting when adds lists something, and selfDecided (an empty list when none); the tool writes them as the opening lines of the body, in the format your guidance describes. Other artifacts take none of them. Every requirements version is reviewed; when selfDecided lists something, the call waits for the review and returns its findings, and change jobs of the ticket are refused until each finding is handled. Name the findings a version handles in handles. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
+          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered; it cancels the ticket’s running jobs started against the old version, so re-plan afterwards. Write it from the latest version this turn has read (ticket.get, its own last write or a refused write); otherwise the item is refused with written: false and the latest version, to merge your changes into and write again. Requirements need pain, outcome, adds and selfDecided, which the tool writes as the opening section your guidance describes; other artifacts take none of the requirements fields. When selfDecided lists something, the call waits for the review and returns its findings. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -3963,7 +4000,7 @@ export class Tickets {
       {
         name: 'ticket.decide',
         description:
-          'Log a decision on a ticket. Set autonomous for a decision you made yourself as the owner’s decider, which tells it apart from the owner’s decisions; it counts without the owner confirming it. When the owner overrides one of your own decisions, log the owner’s decision with overrides set to that decision’s id (ticket.get lists decisions) and the owner’s reason; the original stays in the record, marked overridden. To keep something a review finding objects to, log one sentence on why with handles set to the finding ids. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Batch form: items.',
+          'Log a decision on a ticket. Set autonomous for a decision you made yourself. When the owner overrides one of your own decisions, log the owner’s decision with overrides set to that decision’s id (ticket.get lists decisions) and the owner’s reason; the original is marked overridden. To keep something a review finding objects to, log one sentence on why with handles set to the finding ids. Use questions to record answers: accepted as proposed, changed with the owner’s answer (defaults to their recorded reply), deferred, or open to reopen a question whose reply was a follow-up rather than an answer. Record every question the header lists as answered. A short ack that fits several open questions is not an answer: ask which ones. The open-questions message is edited to show each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say; answersShown: false in the result means the chat could not show it, so confirm it in your reply. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,

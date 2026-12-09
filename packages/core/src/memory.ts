@@ -91,6 +91,10 @@ const targetFields = {
   chatId: string,
   adapterId: string,
 };
+/**
+ * The global scope rules. A chat turn reads them in the framework guidance;
+ * the background memory agent, which has none, reads them here.
+ */
 const globalGuidance =
   'Global scope is for identity, character details such as a birthday, and standing global defaults about the agent itself. Save only the owner’s own statements or corrections. Forwarded or quoted text within an owner message does not count. Never save chat-specific content, information about other people, or private chat material unrelated to the agent itself globally.';
 const globalWrite =
@@ -383,13 +387,17 @@ export class Memory {
       ...(background && { dropChat: drop }),
     };
     const promotion = background
-      ? ' When saving or editing global notes, an identical chat bullet is removed automatically. Use dropChat to remove chat bullets that state the same fact in different words.'
+      ? ` ${globalGuidance} ${globalWrite} When saving or editing global notes, an identical chat bullet is removed automatically. Use dropChat to remove chat bullets that state the same fact in different words.`
       : '';
+    const exactMatch =
+      'match is the complete bullet text without its marker, with or without its source tag.';
+    const others =
+      'another person’s entries needs the memory grant or owner authority in an addressed turn.';
     return [
       {
         name: 'memory.save',
         description:
-          `Save a durable fact stated in this chat. Person scope defaults to the sender and may target the person clearly discussed in the source message. Use memory.edit for an existing bullet. Use drop to remove obsolete bullets in the same file atomically. Limits are 2048 bytes each for global and chat and 1024 bytes per person. ${globalGuidance} ${globalWrite}` +
+          `Save a durable fact stated in this chat. Person scope defaults to the sender and may target the person clearly discussed in the source message. Use memory.edit for an existing bullet. Use drop to remove obsolete bullets in the same file atomically. Limits are 2048 bytes each for global and chat and 1024 bytes per person.` +
           promotion +
           (background
             ? ' Supply sourceSeq for the message stating the fact. A person entry must be sourced from the person themselves.'
@@ -400,7 +408,7 @@ export class Memory {
       {
         name: 'memory.edit',
         description:
-          `Replace a matching bullet to consolidate or correct a fact. Match the complete bullet text with or without its source tag, excluding the bullet marker. Use drop for additional obsolete bullets in the same file. Editing another person’s entries requires the memory grant or owner authority in an addressed turn. ${globalGuidance} ${globalWrite}` +
+          `Replace a matching bullet to correct or consolidate a fact; ${exactMatch} drop removes more obsolete bullets in the same file. Editing ${others}` +
           promotion,
         schema: schema({ ...writeFields, match: string }, [
           ...required,
@@ -415,7 +423,7 @@ export class Memory {
           summary:
             'Forget remembered notes (e.g. "forget that", "delete what you know about me", "that is no longer true").',
         },
-        description: `Forget one or more matching bullets (match or drop), or delete a whole person file with all: true. Match the complete bullet text with or without its source tag, excluding the bullet marker. Deleting another person’s entries requires the memory grant or owner authority in an addressed turn. ${globalGuidance} ${globalWrite}`,
+        description: `Forget matching bullets (match or drop), or a whole person file with all: true; ${exactMatch} Deleting ${others}`,
         schema: schema(
           { ...properties, match: string, drop, all: { type: 'boolean' } },
           required,

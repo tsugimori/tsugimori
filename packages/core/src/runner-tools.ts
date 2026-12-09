@@ -495,7 +495,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.reply',
       description:
-        'Answer the open question of runner jobs that wait for input (owner only). You decide a lead’s questions as the owner’s decider, so this is the usual answer; log the decision with ticket.decide. The lead resumes with the answer. Batch form: replies.',
+        'Answer the open question of runner jobs that wait for input (owner only). The lead resumes with the answer. Batch form: replies.',
       schema: {
         type: 'object',
         additionalProperties: false,
