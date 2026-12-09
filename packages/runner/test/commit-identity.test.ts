@@ -6,6 +6,7 @@ import type {
 import { coAuthorMissing } from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   access,
   chmod,
@@ -460,8 +461,15 @@ function dispatch(
   };
 }
 
+/**
+ * Runs one job through the driver with the fake lead. The job ID starts with
+ * a random part because the lead's `TMPDIR` is `/tmp/tsugimori-` plus the
+ * first 8 characters of the ID: with the name alone, every job here would
+ * share one directory with the same test in any other process on the host,
+ * and that job's cleanup would delete it while this job's lead writes there.
+ */
 async function runJob(
-  jobId: string,
+  name: string,
   prompt: string,
   commitIdentity: CommitIdentity | null,
   {
@@ -474,6 +482,7 @@ async function runJob(
     query?: boolean;
   } = {},
 ) {
+  const jobId = `${randomBytes(4).toString('hex')}-${name}`;
   const fixture = await runnerFixture();
   const events: Event[] = [];
   const base = dispatch(fixture.repo, jobId, prompt, commitIdentity, delivery);
