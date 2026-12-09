@@ -750,7 +750,7 @@ for (const outcome of ['retry', 'abort', 'deadline'] as const) {
                 {
                   ok: false,
                   error_code: 429,
-                  parameters: { retry_after: 11 },
+                  parameters: { retry_after: 1 },
                 },
                 { status: 429 },
               );
@@ -769,8 +769,8 @@ for (const outcome of ['retry', 'abort', 'deadline'] as const) {
       const sending = adapter.send(
         { chatId: '-1001', text: first + tail },
         {
-          deadline:
-            performance.now() + (outcome === 'deadline' ? 10_000 : 14_000),
+          // The 1 s retry never fits 0.5 s and always fits 4 s, even under load.
+          deadline: performance.now() + (outcome === 'deadline' ? 500 : 4_000),
           signal: caller.signal,
         },
       );
@@ -802,7 +802,7 @@ for (const outcome of ['retry', 'abort', 'deadline'] as const) {
           calls.map(({ text }) => text),
           [first, tail, tail],
         );
-        assert.ok(calls[2]!.at - calls[1]!.at >= 10_999);
+        assert.ok(calls[2]!.at - calls[1]!.at >= 999);
       }
     },
   );
