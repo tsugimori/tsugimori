@@ -330,6 +330,8 @@ export class ClaudeJob {
   #backend: Backend & { remove?: () => Promise<void> };
   #pendingProgress?: string;
   #lastProgressAt = 0;
+  /** The latest `meta.json` write; writes run one after another. */
+  #saving: Promise<void> = Promise.resolve();
   #lastOutputAt: number;
   #busy = false;
   #starting = false;
@@ -393,13 +395,22 @@ export class ClaudeJob {
     return job;
   }
 
-  async save() {
-    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    const file = join(this.#dir, 'meta.json');
-    await writeFile(`${file}.tmp`, JSON.stringify(this.meta, null, 2), {
-      mode: 0o600,
+  /**
+   * Writes `meta.json` through one temporary file. Calls that overlap, such
+   * as two loop passes queueing the same job, wait for each other, so no
+   * write renames the temporary file away from another.
+   */
+  save() {
+    const write = this.#saving.then(async () => {
+      await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+      const file = join(this.#dir, 'meta.json');
+      await writeFile(`${file}.tmp`, JSON.stringify(this.meta, null, 2), {
+        mode: 0o600,
+      });
+      await rename(`${file}.tmp`, file);
     });
-    await rename(`${file}.tmp`, file);
+    this.#saving = write.catch(() => {});
+    return write;
   }
 
   /** Records why the job waits on the runner (resources, login, update). */
