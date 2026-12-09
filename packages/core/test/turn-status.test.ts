@@ -736,7 +736,9 @@ test('a progress message whose edit fails records the failure and its error', as
   );
   f.platform.platform.editMessage = async (target, { text }) => {
     calls.push(`edit ${target.messageId} ${text}`);
-    throw new Error('message to edit not found');
+    throw new Error('message to edit not found', {
+      cause: new Error('Bad Request: MESSAGE_ID_INVALID'),
+    });
   };
   await ask();
   await until(t, () => calls.length === 1);
@@ -748,7 +750,9 @@ test('a progress message whose edit fails records the failure and its error', as
   assert.equal(edit?.step, 'edit error');
   assert.equal(edit.messageId, 'bot-1');
   assert.equal(edit.text, 'Two');
-  assert.match(String(edit.error), /^Error: message to edit not found/);
+  // The full error through describeError: message, stack, and cause chain.
+  assert.match(String(edit.error), /^Error: message to edit not found\n\s+at /);
+  assert.match(String(edit.error), /Bad Request: MESSAGE_ID_INVALID/);
 });
 
 test('a progress message records its text with secrets redacted', async (t) => {
