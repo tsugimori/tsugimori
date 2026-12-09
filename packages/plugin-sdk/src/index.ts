@@ -1166,6 +1166,25 @@ export const webBrowseToolName = 'web.browse';
 export const webActToolName = 'web.act';
 export const webMediaToolName = 'web.media';
 export const webDownloadToolName = 'web.download';
+export const webReadPostsToolName = 'web.read_posts';
+
+/** The operator system grant item that lets a user's turns use the signed-in browser. */
+export const browserGrantItem = 'browser';
+
+/**
+ * Whether a turn of `principal` may use the signed-in browser profile: the
+ * owner's turns and those of an operator holding the `browser` system grant.
+ * Every other turn reads anonymously. Call it again on each use, because a
+ * grant can be revoked while the turn runs.
+ */
+export function usesSignedInBrowser(
+  auth: Pick<TaskToolContext, 'hasSystemGrant' | 'isOwner'>,
+  principal: PrincipalRef,
+) {
+  return (
+    auth.isOwner(principal) || auth.hasSystemGrant(principal, browserGrantItem)
+  );
+}
 
 export const webSearchTraceName = 'web_search';
 
@@ -1706,6 +1725,12 @@ export interface TaskToolContext extends PluginRuntimeContext, ServiceContext {
     userId?: string;
   }): void;
   notifyOwner(text: string, category?: string): Promise<void>;
+  /**
+   * Whose rights the turn carries: the sender of the message that started it,
+   * the principal of a schedule, or the user who started a job or asked for an
+   * update that wakes the chat. The same principal reaches each tool call.
+   */
+  principal: PrincipalRef;
   redact(text: string): string;
   registerRedactor(redact: (text: string) => string): void;
   registerTemporaryFile(path: string): void;

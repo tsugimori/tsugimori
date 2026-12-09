@@ -719,6 +719,23 @@ test('web.signup refuses a turn that is not the owner’s without creating a vau
   await assert.rejects(f.created(), { code: 'ENOENT' });
 });
 
+test('web.login and web.signup refuse an operator’s turn even with the browser grant', async (t) => {
+  // The browser grant lets an operator's turn use the signed-in browser, but
+  // signing in or up stays with the owner: the tools check only the owner.
+  const f = await memberTurn(t);
+  const operator = {
+    ...f.task,
+    principal: { adapterId: 'test', userId: 'browser-operator' },
+  };
+  await assert.rejects(f.tool('web.login').run({}, operator), ownerTurnRefusal);
+  await assert.rejects(
+    f.tool('web.signup').run({ username: newUsername }, operator),
+    ownerTurnRefusal,
+  );
+  await f.untouched();
+  await assert.rejects(f.created(), { code: 'ENOENT' });
+});
+
 test('web.login and web.signup tell the model they only work in the owner’s turn', async (t) => {
   const f = await fixture(t);
   await f.credentials.save(saved);

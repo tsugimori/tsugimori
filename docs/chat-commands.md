@@ -291,17 +291,17 @@ Chat items:
 
 System items:
 
-| Item          | Allows                                                                  |
-| ------------- | ----------------------------------------------------------------------- |
-| `update`      | `/update` and pressing framework update approval cards.                 |
-| `update.auto` | `/update auto on\|off` and `/update interval <minutes>`.                |
-| `allowlist`   | `/allowlist`, `/allowlist add` and `/allowlist remove`.                 |
-| `sticker`     | `/sticker`, `/sticker block` and `/sticker unblock`.                    |
-| `ingress`     | `/ingress` and `/ingress check`.                                        |
-| `workspace`   | Approving `workspace.edit` cards.                                       |
-| `browser`     | Approving `web.request_site` cards.                                     |
-| `setup`       | `/setup` (add, login, remove and pair new) and `/cancel` for its flows. |
-| `*`           | Every system item.                                                      |
+| Item          | Allows                                                                                 |
+| ------------- | -------------------------------------------------------------------------------------- |
+| `update`      | `/update` and pressing framework update approval cards.                                |
+| `update.auto` | `/update auto on\|off` and `/update interval <minutes>`.                               |
+| `allowlist`   | `/allowlist`, `/allowlist add` and `/allowlist remove`.                                |
+| `sticker`     | `/sticker`, `/sticker block` and `/sticker unblock`.                                   |
+| `ingress`     | `/ingress` and `/ingress check`.                                                       |
+| `workspace`   | Approving `workspace.edit` cards.                                                      |
+| `browser`     | Approving `web.request_site` cards, and the logged-in browser in the operator's turns. |
+| `setup`       | `/setup` (add, login, remove and pair new) and `/cancel` for its flows.                |
+| `*`           | Every system item.                                                                     |
 
 Every system grant needs confirmation. Revoking a system item takes effect immediately, including for pending setup, removal confirmations and approval presses.
 

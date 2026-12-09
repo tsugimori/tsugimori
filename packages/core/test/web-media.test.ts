@@ -92,6 +92,7 @@ test('web.media orders extractors and applies the most specific domain override'
 test('web.media falls back on hard errors and redacts errors on forced or all-failed calls', async () => {
   const calls: string[] = [];
   const tool = webMediaTool({
+    signedInBrowser: () => true,
     workdir: async () => assert.fail('Metadata only should need no workdir'),
     task: task(),
     config: { extractors: ['irrelevant', 'first', 'second'] },
@@ -162,6 +163,7 @@ test('web.media falls back on hard errors and redacts errors on forced or all-fa
 
 test('web.media reports the logged-in-site path for a sign-in check', async () => {
   const tool = webMediaTool({
+    signedInBrowser: () => true,
     workdir: async () => assert.fail(),
     task: task(),
     config: { extractors: ['test'] },
@@ -187,6 +189,7 @@ test('web.media reports each failed extractor error to its observer', async () =
   });
   const observed: { error: unknown; step: string }[][] = [];
   const tool = webMediaTool({
+    signedInBrowser: () => true,
     workdir: async () => assert.fail(),
     task: task(),
     config: { extractors: ['test'] },
@@ -210,6 +213,7 @@ test('the timeout and task cancellation remove an unfinished extraction', async 
     const controller = new AbortController();
     const started = Promise.withResolvers<string>();
     const tool = webMediaTool({
+      signedInBrowser: () => true,
       task: { ...task(), signal: controller.signal },
       workdir: async () => assert.fail('No partial should enter the workdir'),
       config: { timeoutMs: cancel ? 3000 : 150 },
@@ -270,6 +274,7 @@ test('web.media keeps the chosen full subtitle and timestamped excerpt', async (
   const workdir = await directory(t);
   const srt = '1\n00:00:03,000 --> 00:00:04,000\n<i>A manual caption</i>\n';
   const tool = webMediaTool({
+    signedInBrowser: () => true,
     workdir: async () => workdir,
     task: task(),
     extractors: [
@@ -410,6 +415,7 @@ async function mediaSampler(
     options: Partial<Parameters<typeof webMediaTool>[0]> = {},
   ) => {
     const tool = webMediaTool({
+      signedInBrowser: () => true,
       workdir: async () => workdir,
       task: task(),
       ffmpegCommand: async () => command,

@@ -120,19 +120,20 @@ When a provider asks an agent connector to approve a native operation, such as a
 
 `TaskToolContext` provides:
 
-| Member                                                                     | Purpose                                                                                                             |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `chat`, `taskId`, `signal`, `locale`, `options`, `workspace`, `runtimeDir` | Task and plugin context.                                                                                            |
-| `workdir(chat)`                                                            | Opens the chat's working directory.                                                                                 |
-| `registerTemporaryFile(path)`                                              | Removes a file when the task ends.                                                                                  |
-| `registerRedactor(fn)`, `redact(text)`                                     | Redacts text in browser output and browser tool details.                                                            |
-| `sendAllowed`, `webAllowed`                                                | The task's capabilities.                                                                                            |
-| `sendMessage(text)`                                                        | Sends to the task's chat under its delivery rules.                                                                  |
-| `notifyOwner(text)`                                                        | Sends an owner notice to the owner's DM on the primary platform, falling back in config order.                      |
-| `jobs`                                                                     | Starts, completes, cancels, and lists background jobs for the task's chat. See [Background jobs](#background-jobs). |
-| `isOwner(principal)`, `hasSystemGrant(principal, item)`                    | Authority checks, for example the `browser` system grant.                                                           |
-| `getService(name)`                                                         | Resolves a service. See [Services](#services).                                                                      |
-| `updateOptions(fn)`, `reloadConfig()`                                      | Changes the plugin's options in `tsugimori.json` and reloads.                                                       |
+| Member                                                                     | Purpose                                                                                                                                                           |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chat`, `taskId`, `signal`, `locale`, `options`, `workspace`, `runtimeDir` | Task and plugin context.                                                                                                                                          |
+| `workdir(chat)`                                                            | Opens the chat's working directory.                                                                                                                               |
+| `registerTemporaryFile(path)`                                              | Removes a file when the task ends.                                                                                                                                |
+| `registerRedactor(fn)`, `redact(text)`                                     | Redacts text in browser output and browser tool details.                                                                                                          |
+| `sendAllowed`, `webAllowed`                                                | The task's capabilities.                                                                                                                                          |
+| `sendMessage(text)`                                                        | Sends to the task's chat under its delivery rules.                                                                                                                |
+| `notifyOwner(text)`                                                        | Sends an owner notice to the owner's DM on the primary platform, falling back in config order.                                                                    |
+| `jobs`                                                                     | Starts, completes, cancels, and lists background jobs for the task's chat. See [Background jobs](#background-jobs).                                               |
+| `principal`                                                                | Whose rights the turn carries: the sender, a schedule's creator or last editor, or the user whose task started a job or asked for an update that wakes the chat.  |
+| `isOwner(principal)`, `hasSystemGrant(principal, item)`                    | Authority checks, for example the `browser` system grant. `usesSignedInBrowser(ctx, ctx.principal)` combines them for the logged-in browser; call it on each use. |
+| `getService(name)`                                                         | Resolves a service. See [Services](#services).                                                                                                                    |
+| `updateOptions(fn)`, `reloadConfig()`                                      | Changes the plugin's options in `tsugimori.json` and reloads.                                                                                                     |
 
 ### Background jobs
 

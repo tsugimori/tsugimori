@@ -1,6 +1,6 @@
 # Chromium browser
 
-This optional plugin gives agents a Chromium browser. It adds `web.browse` for anonymous reading and the `browser` extractor for [`web.media`](../../docs/web-tools.md#watch-or-listen-with-webmedia). With a display and configured sites, it also runs a headed, logged-in browser and adds `web.act`, `web.request_site`, `web.remove_site`, and, with the [Selkies plugin](../handoff-selkies/README.md), `web.handoff`. The [Bitwarden plugin](../bitwarden/README.md) uses this browser for `web.login` and `web.signup`.
+This optional plugin gives agents a Chromium browser. It adds `web.browse` for anonymous reading, [`web.read_posts`](#read-x-and-threads-posts) for X and Threads posts, and the `browser` extractor for [`web.media`](../../docs/web-tools.md#watch-or-listen-with-webmedia). With a display and configured sites, it also runs a headed, logged-in browser and adds `web.act`, `web.request_site`, `web.remove_site`, and, with the [Selkies plugin](../handoff-selkies/README.md), `web.handoff`. The [Bitwarden plugin](../bitwarden/README.md) uses this browser for `web.login` and `web.signup`.
 
 The browser tools follow the workspace's [web policy](../../docs/web-tools.md#choosing-a-policy): agents without `fetch` access do not get them.
 
@@ -72,9 +72,27 @@ node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js in
 
 The browser stores its profile in `runtime/browser-chromium/profile`, where `runtime` is next to the workspace directory (`ws` in a standard deployment).
 
+## Who can use the logged-in browser
+
+The logged-in profile follows the person whose rights the turn carries: the sender of the message, the creator or last editor of a schedule, the person who started a job, or the person who asked for an update that wakes the chat. A bot is a sender like any other.
+
+| Turn                                                                                     | Logged-in profile                                                                      |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| The owner's                                                                              | Used for configured sites.                                                             |
+| An operator's with the `browser` [system grant](../../docs/chat-commands.md#grant-items) | Used for configured sites. `web.login` and `web.signup` still work only for the owner. |
+| Anyone else's, including an operator without the `browser` grant                         | Never used.                                                                            |
+
+In a turn without the logged-in profile:
+
+- `web.browse`, its screenshots, popups, and the [`web.media`](../../docs/web-tools.md#watch-or-listen-with-webmedia) browser extractor and cookies are anonymous on every site. The task never resumes a tab that another turn parked. A read of a configured site adds a `note` that the page was read anonymously because of the turn, so a sign-in wall there is expected.
+- `web.act` and `web.handoff` refuse before they touch a tab or send an approval card. The refusal tells the agent that only the owner or an operator with the browser grant can have it operate the browser, so it can pass that on.
+- `web.read_posts` still reads X and Threads posts with the logged-in profile, because it returns only post data.
+
+The tool list and descriptions are the same in every turn. The check runs on each use, so a grant revoked during a turn takes effect on the next call.
+
 ## Browse pages
 
-`web.browse` reads an HTTP or HTTPS page. A URL on a configured site uses the logged-in profile; any other URL uses an anonymous session. The result reports `identity`: the profile name or `anonymous`.
+`web.browse` reads an HTTP or HTTPS page. A URL on a configured site uses the logged-in profile in turns that [may use it](#who-can-use-the-logged-in-browser); any other URL, and every URL in other turns, uses an anonymous session. The result reports `identity`: the profile name or `anonymous`.
 
 | Argument                     | Description                                                                                           |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -87,7 +105,7 @@ The browser stores its profile in `runtime/browser-chromium/profile`, where `run
 
 The tool waits for page text to stop changing, up to 8 seconds. Each call has a 48-second deadline including queue time.
 
-For Threads and X, the result adds structured post data and reports direct reply coverage, and can use X's public embed fallback. `mediaUrls` entries give each media item's `kind` and direct `url`. `streams` counts video sources that were served as streams. Pass media URLs to [`web.download`](../../docs/web-tools.md#download-files-with-webdownload).
+For Threads and X, the result adds structured post data and reports direct reply coverage, and can use X's public embed fallback. [`web.read_posts`](#read-x-and-threads-posts) reads searches and replies more completely and works in every turn. `mediaUrls` entries give each media item's `kind` and direct `url`. `streams` counts video sources that were served as streams. Pass media URLs to [`web.download`](../../docs/web-tools.md#download-files-with-webdownload).
 
 When a result has fewer than 200 readable characters and no structured posts, it returns `incomplete: true` with a hint to check `pageData`, use `sourceFind`, or take a screenshot before reporting missing content or answering from search results.
 
@@ -99,9 +117,24 @@ By default each call opens a fresh anonymous context and page in the task's Chro
 
 Agent tabs in the logged-in profile refuse top-level navigation to unconfigured sites. The error names the hostname and points the agent to `web.request_site`.
 
-When a task ends, its persistent tab is parked for 30 minutes. The next task from the same chat that uses the persistent browser adopts the tab at its current page; it resumes without reloading when the URL matches. A newer parked tab replaces the previous one for that chat.
+When a task ends, its persistent tab is parked for 30 minutes. The next task from the same chat that uses the persistent browser, in a turn that may use it, adopts the tab at its current page; it resumes without reloading when the URL matches. A newer parked tab replaces the previous one for that chat.
 
-If a configured site shows a login page and has no saved login, the agent tells the owner and waits for them to choose sign-up (`web.signup`), handoff (`web.handoff`), or removal (`web.remove_site`). It does not retry the site in any task until the owner answers, and uses `web.signup` only if the owner chooses it.
+If a configured site shows a login page and has no saved login in a turn that uses the logged-in profile, the agent tells the owner and waits for them to choose sign-up (`web.signup`), handoff (`web.handoff`), or removal (`web.remove_site`). It does not retry the site in any task until the owner answers, and uses `web.signup` only if the owner chooses it.
+
+## Read X and Threads posts
+
+`web.read_posts` reads one X or Threads page and returns only its posts. It is offered in every turn, including turns that may not use the logged-in browser. It accepts only these URL forms; any other URL, such as a messages or settings page, is refused before a browser opens:
+
+| Site    | Search                               | One post with its replies                     |
+| ------- | ------------------------------------ | --------------------------------------------- |
+| X       | `https://x.com/search?q=<query>`     | `https://x.com/<user>/status/<id>`            |
+| Threads | `https://www.threads.com/search?q=…` | `https://www.threads.com/@<user>/post/<code>` |
+
+`twitter.com` and `mobile.` hosts become `x.com`, and `threads.net` works like `threads.com`. Post URLs drop their query string; an X search keeps `q` and the `f` filter (`top`, `live`, or `media`).
+
+When the site is configured, the tool reads with its logged-in profile in a tab of its own: the tab never resumes or parks the chat's tab, and it closes when the read ends. Otherwise it reads anonymously. Within a 25-second budget, it clicks buttons that only reveal more replies or posts (such as "Show more replies"), scrolls, and collects posts from the rendered page and from the JSON the page loads. It clicks nothing else.
+
+The result has `identity`, `site`, `kind`, `extraction`, and either `post` and `replies` or `posts`, up to 40 each. Each post has its `id`, `url`, `author`, `time`, `text`, `media` URLs, and `links`; text is untrusted content. The result never includes other page text, such as notifications, messages, or side panels. The posts are what the bot account sees, so its blocks and sensitive-content settings apply. When no post can be read, `extraction` is `extraction-failed` with a `hint`, and `loginRequired: true` when the site asked to sign in.
 
 ## Add and remove sites
 
@@ -129,7 +162,7 @@ Each control has a short `ref`, an accessible name or fallback, and relevant sta
 
 ## Act on pages
 
-`web.act` operates the current configured HTTPS page with a control `ref` from the latest `web.browse` or `web.act` result. The next read or action replaces the refs. Agents get `web.act` and `web.handoff` from the start of every task, so the tool list stays the same for the whole session. Until `web.browse` opens a persistent tab in the task, a call fails and asks for `web.browse` first.
+`web.act` operates the current configured HTTPS page with a control `ref` from the latest `web.browse` or `web.act` result. The next read or action replaces the refs. Agents get `web.act` and `web.handoff` from the start of every task, so the tool list stays the same for the whole session. In a turn that [may not use the logged-in browser](#who-can-use-the-logged-in-browser), both refuse. Otherwise, until `web.browse` opens a persistent tab in the task, a call fails and asks for `web.browse` first.
 
 | Action             | `value`                                                                        |
 | ------------------ | ------------------------------------------------------------------------------ |
@@ -145,7 +178,7 @@ When a page asks for a decision the user has not made, the agent describes the o
 
 Agent clicks and Enter presses need gateway approval when the control's accessible name or submit label signals a consequential action, such as Publish, Post, Delete, Buy, Pay, Send, Subscribe, Authorize, Allow, or Accept (and their Chinese equivalents). The approval names the page origin, the control, and the action. Links are exempt, and fallback display names do not trigger it.
 
-The card also shows a viewport screenshot taken just before it is sent, with a red outline around the target control, or a red ring at the point of a coordinate click. The outline is removed right after the capture, so the page is left as it was. A ref target outside the viewport is scrolled into view first, as the click would do. The screenshot is saved as `.tsugimori/browser/<task>-approval.jpg` in the chat workspace and expires with the other browser screenshots; the approval record keeps only this path. It may show the agent's own account names. The capture is capped at 1.5 seconds. If it fails or times out, the card is sent as text and the gateway logs `approval.image_skipped` with the reason and the full redacted error. Non-GET browser requests are audited and guarded separately; see [Request guarding](#request-guarding).
+The card also shows a viewport screenshot taken just before it is sent, with a red outline around the target control, or a red ring at the point of a coordinate click. The outline is removed right after the capture, so the page is left as it was. A ref target outside the viewport is scrolled into view first, as the click would do. The screenshot is saved as `.tsugimori/browser/<task>-approval.jpg` in the chat workspace and is deleted with the other browser screenshots when the turn ends; the approval record keeps only this path. It may show the agent's own account names. The capture is capped at 1.5 seconds. If it fails or times out, the card is sent as text and the gateway logs `approval.image_skipped` with the reason and the full redacted error. Non-GET browser requests are audited and guarded separately; see [Request guarding](#request-guarding).
 
 ### Coordinate clicks
 
@@ -204,7 +237,7 @@ Set `screenshot` on an anonymous or persistent `web.browse` read, or on a `web.a
 
 Regions are clamped to the viewport. For a region screenshot of the current persistent tab with `web.browse`, pass its current URL to keep the page state. The result includes the captured `clip`, the `viewport` size, and the image's workspace-relative path under `.tsugimori/browser/`. To read small text, take a region screenshot instead of processing the image.
 
-When asking about a page, the agent sends the screenshot to the chat with `send.image` and that path. It sends screenshots that show its own account details, and asks first when a screenshot shows more sensitive content such as card numbers or codes. The browser clears focus before capture. Screenshots are sent without text redaction. Each capture replaces the task's previous screenshot and removes screenshots older than one hour. Task records keep the screenshot path and dimensions, not the image.
+When asking about a page, the agent sends the screenshot to the chat with `send.image` and that path. It sends screenshots that show its own account details, and asks first when a screenshot shows more sensitive content such as card numbers or codes. The browser clears focus before capture. Screenshots are sent without text redaction. Each capture replaces the task's previous screenshot, and the turn deletes its screenshots when it ends, in every turn. A later turn that needs the image takes a new screenshot. Files left behind by an interrupted gateway are removed after one hour. Task records keep the screenshot path and dimensions, not the image.
 
 ## Routes
 
@@ -232,7 +265,7 @@ With the [Selkies plugin](../handoff-selkies/README.md) on the same display, the
 
 The gateway keeps task tabs open while the owner has control and waits to take screenshots until the owner releases control. Interrupted reads wait and resume on the same tab within their original deadline. If the owner keeps control past the 48-second deadline, `web.browse` reports that the browser is in use and the next call can reuse the tab. An interrupted sign-in or action stops so the agent can check the page before trying again.
 
-`web.handoff` is available when Selkies has a usable `handoff.control` endpoint and the task has an open persistent tab. It takes a `reason` of 1–200 characters, brings the page the agent acts on (the tab or an active [popup](#popups)) to the front, and sends the reason and control link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the URL and title of the page the agent now acts on, or reports that the owner closed the tab. Popups the owner opens while in control are kept, and a popup the owner closes returns the agent to its opener.
+`web.handoff` is available when Selkies has a usable `handoff.control` endpoint and the task has an open persistent tab, in a turn that [may use the logged-in browser](#who-can-use-the-logged-in-browser). It takes a `reason` of 1–200 characters, brings the page the agent acts on (the tab or an active [popup](#popups)) to the front, and sends the reason and control link to the task's chat. Use it for steps the agent cannot complete, such as a CAPTCHA or a code it does not have. It waits up to 15 minutes for the owner to connect and disconnect, then returns the URL and title of the page the agent now acts on, or reports that the owner closed the tab. Popups the owner opens while in control are kept, and a popup the owner closes returns the agent to its opener.
 
 ## Troubleshooting
 

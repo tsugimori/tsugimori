@@ -1,0 +1,259 @@
+import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
+
+/**
+ * A small DOM for page scripts that the tests run without Chromium. It
+ * supports the selectors the post readers use: tags, `[attr]`, `[attr="v"]`
+ * and `[attr*="v"]`, the descendant combinator, and comma lists.
+ */
+export class FakeElement {
+  readonly attributes: Record<string, string>;
+  readonly children: FakeElement[] = [];
+  readonly ownText: string;
+  readonly tagName: string;
+  onClick?: () => void;
+  parent?: FakeElement;
+  #base: string;
+
+  constructor(
+    tag: string,
+    attributes: Record<string, string> = {},
+    children: (FakeElement | string)[] = [],
+    base = 'https://x.com/',
+  ) {
+    this.tagName = tag.toUpperCase();
+    this.attributes = attributes;
+    this.#base = base;
+    let text = '';
+    for (const child of children) {
+      if (typeof child === 'string') text += child;
+      else this.append(child);
+    }
+    this.ownText = text;
+  }
+
+  append(child: FakeElement) {
+    child.parent = this;
+    this.children.push(child);
+  }
+
+  remove() {
+    if (!this.parent) return;
+    this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = undefined;
+  }
+
+  get innerText(): string {
+    return [this.ownText, ...this.children.map((child) => child.innerText)]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  get textContent() {
+    return this.innerText;
+  }
+
+  get href() {
+    const value = this.attributes.href;
+    return value === undefined ? '' : new URL(value, this.#base).href;
+  }
+
+  get src() {
+    return this.attributes.src ?? '';
+  }
+
+  get currentSrc() {
+    return this.src;
+  }
+
+  get poster() {
+    return this.attributes.poster ?? '';
+  }
+
+  get type() {
+    return this.attributes.type ?? '';
+  }
+
+  getAttribute(name: string) {
+    return this.attributes[name] ?? null;
+  }
+
+  hasAttribute(name: string) {
+    return name in this.attributes;
+  }
+
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = value;
+  }
+
+  getClientRects() {
+    return this.attributes.hidden === undefined ? [{}] : [];
+  }
+
+  click() {
+    clicked.push(this.innerText);
+    this.onClick?.();
+  }
+
+  contains(other: FakeElement): boolean {
+    return (
+      other === this ||
+      (other.parent !== undefined && this.contains(other.parent))
+    );
+  }
+
+  matches(selector: string) {
+    return selectors(selector).some((chain) => matchesChain(this, chain));
+  }
+
+  closest(selector: string): FakeElement | null {
+    if (this.matches(selector)) return this;
+    return this.parent?.closest(selector) ?? null;
+  }
+
+  querySelectorAll(selector: string) {
+    const found: FakeElement[] = [];
+    const visit = (node: FakeElement) => {
+      for (const child of node.children) {
+        if (
+          selectors(selector).some((chain) => matchesChain(child, chain, this))
+        )
+          found.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
+  }
+
+  querySelector(selector: string) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+/** The text of every element clicked since the last reset. */
+export const clicked: string[] = [];
+
+interface Simple {
+  attributes: { name: string; op?: '=' | '*='; value?: string }[];
+  tag?: string;
+}
+
+function selectors(selector: string): Simple[][] {
+  return selector.split(',').map((part) =>
+    part
+      .trim()
+      .split(/\s+(?![^[]*\])/u)
+      .map((compound) => {
+        const tag = /^[a-z]+/iu.exec(compound)?.[0];
+        const attributes = [
+          ...compound.matchAll(/\[([\w-]+)(?:(\*?=)"([^"]*)")?\]/gu),
+        ].map(([, name = '', op, value]) => ({
+          name,
+          ...(op && { op: op as '=' | '*=', value }),
+        }));
+        return { attributes, ...(tag && { tag: tag.toUpperCase() }) };
+      }),
+  );
+}
+
+function matchesSimple(element: FakeElement, simple: Simple) {
+  if (simple.tag && element.tagName !== simple.tag) return false;
+  return simple.attributes.every(({ name, op, value = '' }) => {
+    const actual = element.attributes[name];
+    if (actual === undefined) return false;
+    if (op === '=') return actual === value;
+    if (op === '*=') return actual.includes(value);
+    return true;
+  });
+}
+
+function matchesChain(
+  element: FakeElement,
+  chain: Simple[],
+  scope?: FakeElement,
+): boolean {
+  const last = chain.at(-1);
+  if (!last || !matchesSimple(element, last)) return false;
+  let rest = chain.slice(0, -1);
+  for (
+    let node = element.parent;
+    node && rest.length && node !== scope;
+    node = node.parent
+  )
+    if (matchesSimple(node, rest.at(-1)!)) rest = rest.slice(0, -1);
+  return rest.length === 0;
+}
+
+export const h = (
+  tag: string,
+  attributes: Record<string, string> = {},
+  ...children: (FakeElement | string)[]
+) => new FakeElement(tag, attributes, children);
+
+/** One loaded page: its body, and the JSON responses it fetches. */
+export interface FakeDocument {
+  body: FakeElement;
+  /** Called on each scroll with the scroll position. */
+  onScroll?(y: number): void;
+  responses?: { body: string; url: string }[];
+  /** Where the page ends up, such as a sign-in redirect. */
+  url?: string;
+}
+
+/** A Playwright page stand-in that runs page scripts against a FakeElement tree. */
+export class FakePostsPage extends EventEmitter {
+  address = '';
+  readonly navigations: string[] = [];
+  scrollY = 0;
+  current?: FakeDocument;
+  readonly maxScroll: number;
+  readonly #load: (url: string) => FakeDocument;
+
+  constructor(load: (url: string) => FakeDocument, maxScroll = 1_600) {
+    super();
+    this.#load = load;
+    this.maxScroll = maxScroll;
+  }
+
+  respond(url: string, body: string) {
+    this.emit('response', { url: () => url, text: async () => body });
+  }
+
+  async goto(url: string) {
+    this.navigations.push(url);
+    this.current = this.#load(url);
+    this.address = this.current.url ?? url;
+    this.scrollY = 0;
+    for (const { body, url: address } of this.current.responses ?? [])
+      this.respond(address, body);
+    return { status: () => 200, url: () => this.address };
+  }
+
+  url() {
+    return this.address;
+  }
+
+  async waitForLoadState() {}
+
+  async evaluate(fn: unknown, arg?: unknown) {
+    const document = {
+      body: this.current?.body,
+      querySelectorAll: (selector: string) =>
+        this.current?.body.querySelectorAll(selector) ?? [],
+    };
+    const context = {
+      arg,
+      document,
+      innerHeight: 800,
+      scrollBy: (_x: number, y: number) => {
+        this.scrollY = Math.min(this.maxScroll, this.scrollY + y);
+        this.current?.onScroll?.(this.scrollY);
+      },
+    };
+    Object.defineProperty(context, 'scrollY', { get: () => this.scrollY });
+    return structuredClone(
+      runInNewContext(`(${String(fn)})(arg)`, context) as unknown,
+    );
+  }
+}
