@@ -62,6 +62,9 @@ This file lists the project principles and development rules for anyone changing
 ## Development workflow
 
 - Run `corepack pnpm check` and make it pass before you push.
+- Make each asynchronous test wait for the specific event its own step causes, not for any event of the same kind or for a count read before the step, and do not use fixed sleeps, real-clock ordering, or `Date.now` deadlines, because such tests pass alone and fail later under load in the deploy check.
+- Before you push or open a pull request that adds or changes asynchronous tests, run `corepack pnpm stress-tests` and make it pass, then report its runs and failures in the pull request description, or in the commit body or work report when you push straight to `main`, because a test that passed once proves nothing about load.
+- When writing or reviewing a test, check for a count read before the action, a wait that can match an event from before the action, a fixed time window, teardown hooks registered in an order that deletes a directory while something still writes to it, and a test that inherits the runner job's environment such as `GIT_CONFIG_*`, as listed in [CONTRIBUTING.md](CONTRIBUTING.md#test-stability).
 - Do not push a feature to `main` while the owner is still discussing it, because `main` deploys through self-update.
 - Write Conventional Commits and fix a rejected message instead of bypassing the hook, as described in [CONTRIBUTING.md](CONTRIBUTING.md#commits).
 - Run independent work in parallel, such as separate worktrees for separate changes, and do not leave approved work queued without starting it.

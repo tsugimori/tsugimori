@@ -89,6 +89,52 @@ Tests that create git repositories must not depend on the git environment they r
 | Access verification in the admin UI | Locally generated signing keys and a fake JWKS response.                                                              |
 | Previews and the Cloudflare tunnel  | Fake DNS requests and fake `cloudflared` processes.                                                                   |
 
+### Test stability
+
+A test must wait for the specific event its own step causes. Tests that wait for a stand-in pass alone on an idle machine and fail in the deploy check, which runs the whole suite on a loaded host. Do not:
+
+- sleep a fixed time, or poll until a `Date.now()` deadline;
+- wait for any event or log line of the same kind, such as any `config.reloaded`, when one from before your step can match;
+- compare against a count read before the action, when messages the action did not cause can still arrive;
+- order events by the real clock, or expect work to finish inside a fixed time window;
+- spin on `setImmediate` until a state appears.
+
+Review every new or changed test for:
+
+- a count read before the action;
+- a wait that can match an event from before the action;
+- a fixed time window;
+- the order of teardown hooks: `t.after` hooks run in the order they were registered, so register the hook that stops a process before the one that removes the directory it writes into (`0808b27`: the directory was removed while the gateway still wrote to it, failed with `ENOTEMPTY` and hung);
+- a test that inherits the runner job's environment, such as `GIT_CONFIG_*` with a `core.hooksPath` (`dedf4f7`, #40).
+
+### Stress tests
+
+Before you push or open a pull request that adds or changes asynchronous tests, run:
+
+```sh
+git fetch origin
+corepack pnpm stress-tests
+```
+
+The command compares the work tree, including uncommitted and untracked files, with its merge base with `origin/main`. Pass `--base <ref>` to compare with another ref. It then:
+
+1. Lists the lines added to `*/test/*.ts` files that sleep a fixed time (`setTimeout(resolve, 20)`, `sleep(50)`), compute a `Date.now()` deadline, or spin on `setImmediate`.
+2. Selects every `test(...)` or `it(...)` the change adds or edits by name. A change to a helper, constant or import at the top of a test file selects every test of that file that uses it, also through other helpers; a change to another top-level statement, such as a hook, selects the whole file. A `${}` part of a template name matches anything, so every test the template creates runs. Changed test helper files without tests, such as `test/helpers.ts`, are listed for you to stress by hand.
+3. Waits for running `node --test` processes to end, up to 10 minutes, then starts four CPU burner processes.
+4. Runs each selected test in 10 rounds of 4 parallel copies, each with `--test-name-pattern` and a 60-second limit; a copy that hangs counts as failed. Each test takes about 11 to 35 seconds.
+5. Stops the burners and prints the runs, failures and time of each test, and the output of each test's first failure.
+
+It exits non-zero when any run fails or a fixed wait is listed. Report the runs and failures in the pull request description, or in the commit body or work report when you push straight to `main`. The command is not part of `check` or the deploy build.
+
+Some tests must wait on purpose, for example to check that a message does not arrive. Exempt such a line with a comment that gives the reason, on the line itself or on a comment line right above it:
+
+```ts
+// stress-tests-allow: checks that no second wake arrives
+await new Promise((resolve) => setTimeout(resolve, 50));
+```
+
+A marker without a reason does not exempt the line.
+
 To measure ticket routing, ticket context size, and latency on a real exported thread with a real model, use the replay harness: `corepack pnpm replay`. See [Chat replay](docs/replay.md).
 
 ## Secrets
