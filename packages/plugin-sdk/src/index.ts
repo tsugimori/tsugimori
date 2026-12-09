@@ -341,6 +341,13 @@ export interface SendPart {
   /** Native destination if delivery moved to another chat. */
   chatId?: string;
   /**
+   * The formatting the platform received with `text`, in the platform's own
+   * terms, so the gateway can record what the chat shows. An empty list means
+   * the part was sent without formatting. Leave it out when the adapter does
+   * not report it.
+   */
+  entities?: readonly SentEntity[];
+  /**
    * URLs of files this part published on the gateway media host. The gateway
    * stores them with the message, so deleting the message's records with
    * `/forgot` also deletes the files.
@@ -354,6 +361,30 @@ export interface SendPart {
   /** This part was delivered in a push that counts toward the platform quota. */
   metered?: true;
   raw?: unknown;
+  text: string;
+}
+
+/**
+ * One formatting run the platform received, such as Telegram's `bold`,
+ * `code`, `pre`, `text_link` or `text_mention`. Offsets and lengths count
+ * UTF-16 code units of the sent text.
+ */
+export interface SentEntity extends TextRange {
+  /** The code language of a `pre` block, when set. */
+  language?: string;
+  type: string;
+  /** The link of a `text_link`. */
+  url?: string;
+  /** The native user ID of a `text_mention`. */
+  userId?: string;
+}
+
+/**
+ * What an edit put on the platform: the text and formatting the platform
+ * received. Adapters that do not report it resolve to nothing.
+ */
+export interface SentText {
+  entities: readonly SentEntity[];
   text: string;
 }
 
@@ -547,12 +578,12 @@ export interface PlatformAdapter {
     signal: AbortSignal,
     maxBytes?: number,
   ): Promise<AttachmentContent>;
-  /** Replace an existing bot message's text, rendering Markdown when `format` says so. The method's presence declares support for editing own messages. */
+  /** Replace an existing bot message's text, rendering Markdown when `format` says so. The method's presence declares support for editing own messages. Resolve to the text and formatting the platform received, when the adapter reports it. */
   editMessage?(
     target: MessageTarget,
     message: EditedText,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<SentText | void>;
   getStickerSet?(name: string, signal: AbortSignal): Promise<PlatformSticker[]>;
   id: string;
   /** Measure the rendered caption when formatting changes its length. */
@@ -567,7 +598,8 @@ export interface PlatformAdapter {
   publicStickerId?(
     attachment: Pick<InboundAttachment, 'kind' | 'set' | 'stickerId'>,
   ): string | undefined;
-  respondToApproval?(feedback: ApprovalFeedback): Promise<void>;
+  /** Resolves to the text and formatting of the edited message when the feedback edited it and the adapter reports it. */
+  respondToApproval?(feedback: ApprovalFeedback): Promise<SentText | void>;
   searchStickers?(query: string, limit: number): readonly StickerChoice[];
   send(
     message: OutboundMessage,
@@ -630,8 +662,11 @@ export interface PlatformAdapter {
     chat: Pick<OutboundMessage, 'chatId' | 'threadId'>,
     signal: AbortSignal,
   ): void;
-  /** Replace the text and buttons on an existing bot message. Throw if it cannot be edited. */
-  updateChoices?(update: ChoiceUpdate, signal?: AbortSignal): Promise<void>;
+  /** Replace the text and buttons on an existing bot message. Throw if it cannot be edited. Resolve to the text and formatting the platform received, when the adapter reports it. */
+  updateChoices?(
+    update: ChoiceUpdate,
+    signal?: AbortSignal,
+  ): Promise<SentText | void>;
 }
 
 /** The new text of an edited message. */

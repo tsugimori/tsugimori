@@ -159,6 +159,7 @@ import { jobDuration, Jobs, runnerJobProvider, shortJobId } from './jobs.ts';
 import { Memory } from './memory.ts';
 import { operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
+import { ForgottenMessages } from './outbound-record.ts';
 import {
   conversationId,
   deliveryMayHaveSucceeded,
@@ -595,8 +596,13 @@ export class Gateway {
       options: () => this.#runtime.pluginOptions,
       getService: getWorkspaceService,
     });
+    // Bot messages that /forgot deleted, so their later edits stay unrecorded.
+    const forgotten = new ForgottenMessages();
     this.#outbound = new Outbound({
+      forgotten,
       log,
+      // Like the progress spans, with the secrets that tasks registered.
+      redact: (text) => toolDetails.redactor()(text),
       store,
       trace: this.#trace,
       hooks: this.#hooks,
@@ -665,6 +671,7 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#chatChoices = new ChatChoices({
+      forgotten,
       isOwner: (adapter, userId) =>
         !this.#isStopping() &&
         this.#runtime.getAdapter(adapter.id) === adapter &&
@@ -672,7 +679,8 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       now,
-      redact: (text) => this.#runtime.redactSecrets(text),
+      // Like the progress spans, with the secrets that tasks registered.
+      redact: (text) => toolDetails.redactor()(text),
       trace: this.#trace,
     });
     const toolDetails = new ToolDetails({
@@ -1047,6 +1055,7 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#forgetting = new ChatForgetting({
+      forgotten,
       store,
       log,
       trace: this.#trace,

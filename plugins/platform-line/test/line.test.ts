@@ -1226,6 +1226,8 @@ test('splits into UTF-16-safe batches, returns every part, and uses plain text f
     formatted.parts?.[0]?.text,
     'Heading\nbold and x * y\n\nconst x = "*";\nDocs (https://example.org)',
   );
+  // LINE text carries no formatting, and the part says so for the record.
+  assert.deepEqual(formatted.parts?.[0]?.entities, []);
   const pairing = await f.adapter.send({
     chatId: userId,
     format: 'markdown',

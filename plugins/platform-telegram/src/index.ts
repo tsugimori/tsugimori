@@ -20,6 +20,8 @@ import type {
   PlatformFactory,
   SendPart,
   SendReceipt,
+  SentEntity,
+  SentText,
   StatusReaction,
   TextEntity,
 } from '@tsugimori/plugin-sdk';
@@ -32,6 +34,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { TelegramEntity } from './message-text.ts';
 import type { BotIdentity } from './updates.ts';
 
 import { BotApi, BotApiError, nativeId, record } from './api.ts';
@@ -116,10 +119,29 @@ function uploadFile(
   return new File([new Uint8Array(file.bytes)], file.name, { type: file.mime });
 }
 
+/** Telegram entities as the gateway records them. */
+function sentEntities(
+  entities: readonly TelegramEntity[] | undefined,
+): SentEntity[] {
+  return (entities ?? []).map((entity) => {
+    const { length, offset, type } = entity;
+    return {
+      type,
+      offset,
+      length,
+      ...('language' in entity &&
+        entity.language !== undefined && { language: entity.language }),
+      ...('url' in entity && { url: entity.url }),
+      ...('user' in entity && { userId: String(entity.user.id) }),
+    };
+  });
+}
+
 function sentPart(
   value: unknown,
   chatId: string | undefined,
   text: string,
+  entities?: readonly TelegramEntity[],
 ): SendPart | undefined {
   const sent = record(value);
   const messageId = nativeId(sent?.message_id);
@@ -134,6 +156,7 @@ function sentPart(
       message_id: sent?.message_id,
       ...(albumId && { media_group_id: albumId }),
     },
+    ...(entities && { entities: sentEntities(entities) }),
     text,
   };
 }
@@ -451,10 +474,12 @@ export class TelegramAdapter implements PlatformAdapter {
     };
     const active = AbortSignal.any([this.#signal(), signal]);
     const { text: content, entities } = parts[0]!;
+    let sent: TelegramEntity[] | undefined;
     try {
       await this.#withEntitiesFallback(
-        (formatted) =>
-          this.#api
+        (formatted) => {
+          sent = formatted ? entities : undefined;
+          return this.#api
             .call(
               'editMessageText',
               {
@@ -484,7 +509,8 @@ export class TelegramAdapter implements PlatformAdapter {
                 active,
                 0,
               );
-            }),
+            });
+        },
         format === 'markdown' && !!entities?.length,
       );
     } catch (error) {
@@ -495,6 +521,7 @@ export class TelegramAdapter implements PlatformAdapter {
       )
         throw error;
     }
+    return { text: content, entities: sentEntities(sent) };
   }
 
   #sender(message: MediaDestination, signal: AbortSignal, deadline?: number) {
@@ -599,6 +626,7 @@ export class TelegramAdapter implements PlatformAdapter {
     try {
       for (const [index, part] of messages.entries()) {
         const { text, entities } = part;
+        let sentFormatting: TelegramEntity[] | undefined;
         const body = {
           text,
           reply_markup:
@@ -607,17 +635,19 @@ export class TelegramAdapter implements PlatformAdapter {
               : undefined,
         };
         const { result, chatId } = await this.#withEntitiesFallback(
-          (formatted, retry) =>
-            send(
+          (formatted, retry) => {
+            sentFormatting = formatted ? entities : undefined;
+            return send(
               'sendMessage',
-              { ...body, entities: formatted ? entities : undefined },
+              { ...body, entities: sentFormatting },
               retry && deadline === undefined ? 0 : undefined,
-            ),
+            );
+          },
           message.format === 'markdown' &&
             !message.approval &&
             !!entities?.length,
         );
-        const sent = sentPart(result, chatId, text);
+        const sent = sentPart(result, chatId, text, sentFormatting ?? []);
         if (!sent) throw new BotApiError('sendMessage', undefined);
         parts.push(sent);
       }
@@ -845,9 +875,11 @@ export class TelegramAdapter implements PlatformAdapter {
       AbortSignal.any([this.#signal(), signal]),
     );
     const parts: SendPart[] = [];
+    let captionFormatting: TelegramEntity[] | undefined;
     try {
       const { result, chatId } = await this.#withEntitiesFallback(
         (formatted, retry) => {
+          captionFormatting = formatted ? caption?.entities : undefined;
           const fields = caption && {
             caption: caption.text,
             caption_entities: formatted ? caption.entities : undefined,
@@ -871,6 +903,7 @@ export class TelegramAdapter implements PlatformAdapter {
           value,
           chatId,
           index === 0 ? (caption?.text ?? text) : text,
+          index === 0 ? (captionFormatting ?? []) : [],
         );
         if (part) parts.push(part);
       }
@@ -977,6 +1010,7 @@ export class TelegramAdapter implements PlatformAdapter {
     queryId,
   }: ApprovalFeedback) {
     const signal = this.#signal();
+    let sent: SentText | undefined;
     try {
       if (queryId)
         await this.#api.call(
@@ -1029,12 +1063,14 @@ export class TelegramAdapter implements PlatformAdapter {
                 },
             signal,
           );
+          sent = { text, entities: sentEntities(rendered[0]?.entities) };
         } catch (error) {
           await this.#recordMigration(chatId, error);
           throw error;
         }
       }
     }
+    return sent;
   }
 
   async setStatusReaction(
@@ -1073,6 +1109,7 @@ export class TelegramAdapter implements PlatformAdapter {
     if (parts.length !== 1)
       throw new Error('A Telegram menu edit must fit in one message');
     const { text, entities } = parts[0]!;
+    const sent = { text, entities: sentEntities(entities) };
     const attached = this.#signal();
     try {
       await this.#api.call(
@@ -1092,10 +1129,11 @@ export class TelegramAdapter implements PlatformAdapter {
         error.code === 400 &&
         /\bmessage is not modified\b/i.test(error.description ?? '')
       )
-        return;
+        return sent;
       await this.#recordMigration(chatId, error);
       throw error;
     }
+    return sent;
   }
 
   async #recordMigration(chatId: string, error: unknown) {

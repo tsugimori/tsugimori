@@ -547,8 +547,20 @@ export interface GrantQuery extends ChatRef {
   resource: ResourceRef;
 }
 
+/**
+ * A span attribute value. Lists and objects hold structured records, such as
+ * the parts and formatting of a sent message.
+ */
+export type TraceValue =
+  | boolean
+  | number
+  | string
+  | null
+  | readonly TraceValue[]
+  | { readonly [key: string]: TraceValue };
+
 export interface TraceSpan {
-  attrs: Record<string, boolean | number | string | null>;
+  attrs: Record<string, TraceValue>;
   durationMs: number;
   endedAt: number;
   name: string;
@@ -1025,6 +1037,13 @@ export interface Store {
     seqs: readonly number[],
     options: ForgetOptions,
   ): ForgetCounts;
+  forgetQuotes(
+    ref: ChatRef,
+    messageIds: readonly string[],
+    prefix?: string,
+  ): { counts: ForgetCounts; messageIds: string[] };
+  /** Stored messages `/forgot` selects, oldest first. */
+  forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[];
   /**
    * Removes quoted copies of the given messages from the other stored
    * messages of one conversation: the quoted text, quote, sender and
@@ -1035,13 +1054,15 @@ export interface Store {
    * the first changed message is repaired as in `forgetMessages`. Runs in one
    * transaction and returns the changed messages' IDs and row counts.
    */
-  forgetQuotes(
+  /**
+   * Deletes the `outbound.send` and `outbound.edit` spans that recorded the
+   * given bot messages of one conversation, as `forgetMessages` does. Returns
+   * the number of deleted spans.
+   */
+  forgetSentSpans(
     ref: ChatRef,
-    messageIds: readonly string[],
-    prefix?: string,
-  ): { counts: ForgetCounts; messageIds: string[] };
-  /** Stored messages `/forgot` selects, oldest first. */
-  forgetSelection(ref: ChatRef, query: ForgetQuery): ForgetMessage[];
+    sent: readonly { messageId: string; migratedFromChatId: string | null }[],
+  ): number;
   getApproval(id: string): ApprovalRecord | undefined;
   getChat(ref: ChatRef): ChatRecord | undefined;
   /** Resolve a username only when chat history associates it with one user. */

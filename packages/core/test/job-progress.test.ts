@@ -44,6 +44,7 @@ function setup(
   const outbound = new Outbound({
     hooks: undefined as never,
     log: () => {},
+    redact: (text) => text,
     store,
     trace,
   });

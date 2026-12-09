@@ -196,6 +196,43 @@ function chatScope(
   return and(eq(table.adapterId, ref.adapterId), eq(table.chatId, ref.chatId));
 }
 
+/**
+ * Deletes the `outbound.send` and `outbound.edit` spans that recorded the
+ * text of the given bot messages. A message moved by a chat migration keeps
+ * the ID it had in the old chat. Returns the number of deleted spans.
+ */
+function forgetSentSpans(
+  tx: Pick<Transaction, 'delete'>,
+  ref: ChatRef,
+  sent: readonly { messageId: string; migratedFromChatId: string | null }[],
+) {
+  const chats = new Map<string, string[]>();
+  for (const { messageId, migratedFromChatId } of sent) {
+    const chatId = migratedFromChatId || ref.chatId;
+    chats.set(chatId, [...(chats.get(chatId) ?? []), messageId]);
+  }
+  let deleted = 0;
+  for (const [chatId, messageIds] of chats)
+    for (const chunk of chunked(messageIds))
+      deleted += Number(
+        tx
+          .delete(traceSpans)
+          .where(
+            and(
+              inArray(traceSpans.name, ['outbound.send', 'outbound.edit']),
+              sql`json_extract(${traceSpans.attrs}, '$.adapterId') = ${ref.adapterId}`,
+              sql`json_extract(${traceSpans.attrs}, '$.chatId') = ${chatId}`,
+              sql`exists (select 1 from json_each(${traceSpans.attrs}, '$.parts') where json_extract(value, '$.messageId') in (${sql.join(
+                chunk.map((id) => sql`${id}`),
+                sql`, `,
+              )}))`,
+            ),
+          )
+          .run().changes,
+      );
+  return deleted;
+}
+
 function currentApproval(now: number) {
   return and(
     eq(approvals.status, 'pending'),
@@ -3884,6 +3921,10 @@ export class SqliteStore implements Store {
             .run();
           add('tasks', tx.delete(tasks).where(inArray(tasks.id, chunk)).run());
         }
+        const sent = rows.filter(({ direction }) => direction === 'outbound');
+        if (sent.length)
+          counts.trace_spans =
+            (counts.trace_spans ?? 0) + forgetSentSpans(tx, ref, sent);
         for (const chunk of chunked(rows.map(({ seq }) => seq))) {
           add(
             'message_edits',
@@ -4005,6 +4046,14 @@ export class SqliteStore implements Store {
     );
     if (counts.messages) this.#publish({ kind: 'chat', ...ref });
     return counts;
+  }
+
+  forgetSentSpans(
+    ref: ChatRef,
+    sent: readonly { messageId: string; migratedFromChatId: string | null }[],
+  ) {
+    ref = this.resolveChat(ref);
+    return forgetSentSpans(this.#db, ref, sent);
   }
 
   forgetQuotes(ref: ChatRef, messageIds: readonly string[], prefix?: string) {

@@ -926,6 +926,8 @@ export class LineAdapter implements PlatformAdapter {
             parts.push({
               messageId,
               text,
+              // LINE text messages carry no formatting.
+              ...(!item.handle && { entities: [] }),
               ...(metered && { metered }),
               ...(mediaId && { mediaId }),
               ...(hostedMedia.length > 0 && { hostedMedia }),

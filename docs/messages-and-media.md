@@ -75,6 +75,37 @@ After a send tool, the agent adds text only if it adds something, and ends with 
 
 LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push, or waits for the owner's approval or is dropped, depending on the LINE [push mode](../plugins/platform-line/README.md#push-mode). See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
 
+### Check what a message showed
+
+The trace records what each bot message showed in the chat, so formatting and buttons can be checked without looking at the chat. An `outbound.send` span covers each send of a reply, a command reply, a menu, or a notice the gateway sends on its own, such as a runner's first connection. An `outbound.edit` span covers each edit of such a message, such as a menu that a button press replaces. Besides the platform, chat, and task, each span has these attributes:
+
+| Attribute   | Value                                                                                                                                                                                                                                                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messageId` | The platform ID of the first message.                                                                                                                                                                                                                                                                                             |
+| `parts`     | One entry per platform message: `messageId`, `text`, and `entities`. `text` is what the platform received, with secrets redacted. `entities` lists the formatting runs in the platform's own terms, such as Telegram's `bold`, `code`, `pre`, or `text_link`, each with its `offset` and `length` in UTF-16 code units of `text`. |
+| `buttons`   | The labels of the buttons the message shows, when it has buttons.                                                                                                                                                                                                                                                                 |
+| `error`     | The redacted error, with its cause chain and stack, when the platform refused the call; the span's status is then `error`. Parts that were still delivered are listed.                                                                                                                                                            |
+
+`entities` is an empty list for a message without formatting, such as every LINE message. It is `not reported` when the formatting was not recorded: Teams does not report it, and Telegram does not report the formatting of a table sent as a native table. Such a record says nothing about whether the message had formatting, so check those messages in the chat. It is `redacted` when a secret crossed the edge of a run, so only the redacted text is kept.
+
+Recording costs no model calls and never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. The records stay out of the chat history, so the agent sees the same history as before. Private messages with a secret, such as a pairing code, are not recorded, and the step and status messages of the `/setup` flow are not recorded either. When `/forgot` deletes a bot message, it also deletes the spans that recorded it, including spans still waiting to be written when it runs. An edit of a deleted message that the platform finishes later, such as a menu that a button press was replacing, records nothing. Progress messages keep their own spans, described in [Show progress](#show-progress).
+
+To read them with SQL, for example the last messages the bot sent or edited in one chat, with their formatting and buttons:
+
+```sql
+SELECT datetime(started_at / 1000, 'unixepoch') AS at, name, status,
+  json_extract(part.value, '$.messageId') AS message_id,
+  json_extract(part.value, '$.text') AS text,
+  json_extract(part.value, '$.entities') AS entities,
+  json_extract(attrs, '$.buttons') AS buttons
+FROM trace_spans, json_each(trace_spans.attrs, '$.parts') AS part
+WHERE name IN ('outbound.send', 'outbound.edit')
+  AND json_extract(attrs, '$.adapterId') = '<platform id>'
+  AND json_extract(attrs, '$.chatId') = '<chat id>'
+ORDER BY started_at DESC, trace_spans.id DESC
+LIMIT 20;
+```
+
 ## Reply language
 
 The workspace `locale` in `tsugimori.json` sets the default reply language for fresh agent sessions, as well as the language of gateway messages and rolling summaries.

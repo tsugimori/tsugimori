@@ -25,7 +25,7 @@ export const telegramMentionSyntax: MentionSyntax = {
 export const maxMessage = 4096;
 export const maxRichNesting = 16;
 
-type TelegramEntity =
+export type TelegramEntity =
   | Exclude<MarkdownEntity, { type: 'mention' }>
   | (TextRange & { type: 'text_mention'; user: { id: number } });
 export type TelegramSpan = TelegramEntity | (TextRange & { type: 'mention' });

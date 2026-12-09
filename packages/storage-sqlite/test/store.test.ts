@@ -1195,3 +1195,65 @@ test('selects /forgot messages and deletes them with their summary versions', ()
     store.close();
   }
 });
+
+test('forgetting a bot reply also deletes the recorded text of its sends and edits', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    const ref = { adapterId: 'fake-main', chatId: 'room' };
+    const record = (messageId: string) =>
+      store.recordOutbound({
+        ...ref,
+        messageId,
+        direction: 'outbound',
+        userId: null,
+        replyTo: null,
+        threadId: null,
+        text: 'reply',
+        raw: null,
+        metadata: { botMessage: true, forwarded: false },
+      });
+    const forgotten = record('bot-1');
+    record('bot-2');
+    assert.ok(forgotten !== undefined);
+    // `taskId` only lets the test read the spans back.
+    const span = (name: string, messageId: string, chatId = 'room') => ({
+      name,
+      attrs: {
+        adapterId: 'fake-main',
+        chatId,
+        taskId: 'probe',
+        messageId,
+        parts: [{ messageId, text: 'reply', entities: [] }],
+      },
+      startedAt: 1,
+      endedAt: 2,
+      durationMs: 1,
+      status: 'ok' as const,
+    });
+    store.writeTraceSpans([
+      span('outbound.send', 'bot-1'),
+      span('outbound.edit', 'bot-1'),
+      span('outbound.send', 'bot-2'),
+      span('outbound.send', 'bot-1', 'other-room'),
+      span('outbound.progress_send', 'bot-1'),
+    ]);
+    const counts = store.forgetMessages(ref, [forgotten], {
+      dropSummary: false,
+      evidenceIds: [],
+      evidence: () => undefined,
+    });
+    assert.equal(counts.trace_spans, 2);
+    assert.deepEqual(
+      store
+        .taskTrace('probe')
+        .map(({ attrs, name }) => [name, attrs.chatId, attrs.messageId]),
+      [
+        ['outbound.send', 'room', 'bot-2'],
+        ['outbound.send', 'other-room', 'bot-1'],
+        ['outbound.progress_send', 'room', 'bot-1'],
+      ],
+    );
+  } finally {
+    store.close();
+  }
+});

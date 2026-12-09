@@ -1170,6 +1170,10 @@ test('Telegram sends native tables with explicit blocks, thread and reply parame
     /^Telegram renders Markdown tables natively;/u,
   );
   const receipt = await adapter.send(tableReply);
+  // A table's formatting is not reported, so the gateway records it as
+  // `not reported` rather than as a message without formatting.
+  assert.equal(receipt.parts?.length, 1);
+  assert.equal(receipt.parts[0]!.entities, undefined);
   assert.deepEqual(calls, [
     {
       method: 'sendRichMessage',

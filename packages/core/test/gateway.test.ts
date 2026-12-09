@@ -12389,10 +12389,22 @@ test('agent run spans preserve the last model usage across context updates and s
     contextTokens: 41,
     contextWindow: 100,
   });
+  // Only the reply's send records what the chat shows.
   assert.doesNotMatch(
-    JSON.stringify(spans.map(({ attrs }) => attrs)),
+    JSON.stringify(
+      spans
+        .filter(({ name }) => name !== 'outbound.send')
+        .map(({ attrs }) => attrs),
+    ),
     /private (?:draft|args|result|prompt|summary)|Earlier message|private-session|Final reply/,
   );
+  const sent = spans.filter(({ name }) => name === 'outbound.send');
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(
+    JSON.stringify(sent[0]!.attrs),
+    /private (?:draft|args|result|prompt|summary)|Earlier message|private-session/,
+  );
+  assert.match(JSON.stringify(sent[0]!.attrs.parts), /Final reply/);
   const detail = (await f.gateway.admin.task(task.id))?.task;
   assert.equal(detail?.cachedInputTokens, 33);
   assert.equal(detail?.cacheWriteTokens, 0);

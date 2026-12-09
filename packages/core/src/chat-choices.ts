@@ -9,13 +9,22 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
 
-import { renderCodeMarks, renderMarkdown } from '@tsugimori/plugin-sdk';
+import {
+  renderCodeMarks,
+  renderMarkdown,
+  SendFailure,
+} from '@tsugimori/plugin-sdk';
 import { randomBytes } from 'node:crypto';
 
 import type { Command } from './chat-commands.ts';
 import type { Logger } from './hooks.ts';
 
 import { describeError } from './errors.ts';
+import {
+  type ForgottenMessages,
+  recordedAttrs,
+  recordSent,
+} from './outbound-record.ts';
 import { conversationId } from './outbound.ts';
 import { systemMessages } from './system-messages.ts';
 
@@ -31,11 +40,13 @@ export type ChoiceHandler = (
 ) => void | Promise<void>;
 
 interface Dependencies {
+  /** Bot messages that /forgot deleted, whose later edits stay unrecorded. */
+  forgotten?: ForgottenMessages;
   isOwner(adapter: PlatformAdapter, userId: string): boolean;
   locale(): Config['locale'];
   log: Logger;
   now?(): number;
-  /** Removes configured secrets from logged errors. */
+  /** Removes secrets from logged errors and from the recorded messages. */
   redact(text: string): string;
   trace: Tracer;
 }
@@ -120,7 +131,7 @@ export class ChatChoices {
       active = () => true,
       canChoose = () => this.#deps.isOwner(adapter, userId),
       command,
-      deliver = (outbound) => adapter.send(outbound),
+      deliver = (outbound) => this.#send(adapter, outbound),
       expires = false,
       operator = false,
       owners = false,
@@ -342,6 +353,28 @@ export class ChatChoices {
     return JSON.stringify([adapter.id, chatId, threadId, messageId]);
   }
 
+  /** Sends a menu straight to the platform, outside the chat history. */
+  #send(adapter: PlatformAdapter, message: OutboundMessage) {
+    return recordSent(
+      this.#deps,
+      'outbound.send',
+      {
+        adapterId: adapter.id,
+        chatId: conversationId(message),
+        taskId: null,
+      },
+      () => adapter.send(message),
+      {
+        buttons: message.buttons,
+        failed: (error) => (error instanceof SendFailure ? error.parts : []),
+        sent: (receipt) =>
+          receipt.parts?.length
+            ? receipt.parts
+            : [{ messageId: receipt.messageId, text: message.text }],
+      },
+    );
+  }
+
   async #feedback(
     adapter: PlatformAdapter,
     { chatId, messageId, threadId }: ChoiceAddress,
@@ -352,12 +385,23 @@ export class ChatChoices {
       queryId?: string;
     },
   ) {
+    const attrs = {
+      adapterId: adapter.id,
+      chatId: conversationId({ chatId, threadId }),
+    };
     try {
-      await this.#deps.trace.span(
-        'choice.feedback',
-        { adapterId: adapter.id, chatId: conversationId({ chatId, threadId }) },
-        () => adapter.respondToApproval?.({ chatId, messageId, ...feedback }),
+      const shown = await this.#deps.trace.span('choice.feedback', attrs, () =>
+        adapter.respondToApproval?.({ chatId, messageId, ...feedback }),
       );
+      // An adapter that edited the message reports what it now shows,
+      // unless /forgot deleted the message in the meantime.
+      if (shown && !this.#deps.forgotten?.holds(attrs, [{ messageId }]))
+        this.#deps.trace.record('outbound.edit', {
+          ...attrs,
+          ...recordedAttrs(this.#deps, 'outbound.edit', attrs, [
+            { messageId, ...shown },
+          ]),
+        });
     } catch (error) {
       this.#deps.log({
         level: 'warn',
@@ -385,23 +429,34 @@ export class ChatChoices {
   ) {
     const updateChoices = adapter.updateChoices?.bind(adapter);
     if (!updateChoices) return;
+    const attrs = {
+      adapterId: adapter.id,
+      chatId: conversationId({ chatId, threadId }),
+    };
     try {
-      await this.#deps.trace.span(
-        'choice.update',
-        { adapterId: adapter.id, chatId: conversationId({ chatId, threadId }) },
-        () =>
-          updateChoices({
-            chatId,
-            messageId,
-            threadId,
-            text,
+      await this.#deps.trace.span('choice.update', attrs, () =>
+        recordSent(
+          this.#deps,
+          'outbound.edit',
+          attrs,
+          () =>
+            updateChoices({
+              chatId,
+              messageId,
+              threadId,
+              text,
+              buttons,
+              format,
+              entities,
+              mentions,
+              parseTextMentions,
+              allowTextMentions,
+            }),
+          {
             buttons,
-            format,
-            entities,
-            mentions,
-            parseTextMentions,
-            allowTextMentions,
-          }),
+            sent: (shown) => [{ messageId, ...(shown ?? { text }) }],
+          },
+        ),
       );
       return { chatId, messageId, threadId };
     } catch (error) {

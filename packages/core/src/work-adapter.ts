@@ -565,7 +565,7 @@ export class WorkAdapter implements PlatformAdapter {
     const origin = this.#origin(target);
     if (!origin?.adapter.editMessage)
       throw new Error('The origin message cannot be edited');
-    await origin.adapter.editMessage(
+    return origin.adapter.editMessage(
       { ...origin.address, messageId: origin.origin.messageId },
       message,
       signal,
@@ -591,7 +591,7 @@ export class WorkAdapter implements PlatformAdapter {
       chatId: address.chatId,
       messageId: origin.origin.messageId,
     };
-    if (adapter.respondToApproval) await adapter.respondToApproval(relayed);
+    if (adapter.respondToApproval) return adapter.respondToApproval(relayed);
     else if (feedback.notice)
       await this.#deps.outbound.send(adapter, {
         chatId: address.chatId,

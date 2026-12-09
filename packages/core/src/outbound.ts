@@ -34,6 +34,7 @@ import { describeError, recordError } from './errors.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
 import { mediaUpload } from './media.ts';
 import { OutboundRate, type RateOptions } from './outbound-rate.ts';
+import { type ForgottenMessages, recordSent } from './outbound-record.ts';
 import { fetchWebAudio, fetchWebImage } from './web-image.ts';
 
 export function conversationId({
@@ -75,10 +76,14 @@ export interface WithheldPush {
 }
 
 interface OutboundDependencies {
+  /** Bot messages that /forgot deleted, whose later edits stay unrecorded. */
+  forgotten?: ForgottenMessages;
   hooks: HookRunner;
   log: Logger;
   /** Asks the owner to approve a push that the adapter held back. */
   pushWithheld?(withheld: WithheldPush): void;
+  /** Removes secrets from the text that the trace records. */
+  redact(text: string): string;
   store: Store;
   trace: Tracer;
   webImageNetwork?: WebImageNetwork;
@@ -154,16 +159,32 @@ export class Outbound {
 
   /**
    * Replaces the text of a sent message. Like a send, setupCode() marks in
-   * the text become inline code where the platform formats text.
+   * the text become inline code where the platform formats text. The edit's
+   * `outbound.edit` span records the text and formatting the platform
+   * received, unless the caller records the edit itself with `record: false`.
    */
   edit(
     adapter: PlatformAdapter,
     target: MessageTarget,
     text: string,
     signal: AbortSignal,
+    { record = true }: { record?: boolean } = {},
   ) {
-    if (!adapter.editMessage) throw new Error('The platform cannot edit');
-    return adapter.editMessage(target, renderCodeMarks({ text }), signal);
+    const editMessage = adapter.editMessage?.bind(adapter);
+    if (!editMessage) throw new Error('The platform cannot edit');
+    const message = renderCodeMarks({ text });
+    if (!record) return editMessage(target, message, signal);
+    return recordSent(
+      this.#deps,
+      'outbound.edit',
+      { adapterId: adapter.id, chatId: conversationId(target) },
+      () => editMessage(target, message, signal),
+      {
+        sent: (shown) => [
+          { messageId: target.messageId, ...(shown ?? message) },
+        ],
+      },
+    );
   }
 
   /**
@@ -821,7 +842,7 @@ export class Outbound {
     message: OutboundMessage,
     options: SendOptions = {},
   ) {
-    const { store, trace, hooks } = this.#deps;
+    const { store, hooks } = this.#deps;
     const { signal, taskId } = options;
     const threadReplyTo =
       options.incognitoThreadId === undefined
@@ -865,23 +886,36 @@ export class Outbound {
         if (taskId && !options.intermediate)
           store.updateTask(taskId, { status: 'sending' });
         attempted = true;
-        return trace.span('outbound.send', attrs, () =>
-          adapter.send(
-            message,
-            taskId ||
-              options.media?.length ||
-              options.parts?.length ||
-              options.approvedPush
-              ? {
-                  approvedPush: options.approvedPush,
-                  deadline,
-                  media: options.media,
-                  parts: options.parts,
-                  signal: active,
-                  singleReply: options.singleReply,
-                }
-              : undefined,
-          ),
+        return recordSent(
+          this.#deps,
+          'outbound.send',
+          attrs,
+          () =>
+            adapter.send(
+              message,
+              taskId ||
+                options.media?.length ||
+                options.parts?.length ||
+                options.approvedPush
+                ? {
+                    approvedPush: options.approvedPush,
+                    deadline,
+                    media: options.media,
+                    parts: options.parts,
+                    signal: active,
+                    singleReply: options.singleReply,
+                  }
+                : undefined,
+            ),
+          {
+            buttons: message.buttons,
+            failed: (error) =>
+              error instanceof SendFailure ? error.parts : [],
+            sent: (receipt) =>
+              receipt.parts?.length
+                ? receipt.parts
+                : [{ messageId: receipt.messageId, text: message.text }],
+          },
         );
       };
       try {
