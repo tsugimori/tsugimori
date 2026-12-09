@@ -32,6 +32,7 @@ import type { Redactor } from './redact.ts';
 import { readHostIdentity } from './commit-identity.ts';
 import { readRunnerConfig, writeRunnerConfig } from './config.ts';
 import { ClaudeJob, isFinalState } from './driver-claude.ts';
+import { DirectRuns } from './exec.ts';
 import { branchDiff, pruneSalvage } from './git.ts';
 import { runnerMessages } from './messages.ts';
 import { Outbox } from './outbox.ts';
@@ -158,6 +159,8 @@ export class RunnerLoop {
   readonly #outbox: Outbox;
   readonly #jobs = new Map<string, ClaudeJob>();
   readonly #handled = new Map<string, Promise<void>>();
+  /** Direct runs (`runner.exec`), outside the lead job slots. */
+  readonly #directRuns: DirectRuns;
   #socket?: WebSocket;
   #ready = false;
   #stopped = false;
@@ -178,6 +181,15 @@ export class RunnerLoop {
     this.#deps = deps;
     this.#outbox = new Outbox(deps.paths.outbox);
     this.#lastActiveAt = this.#now();
+    // A direct run uses a query job's environment: the image, `runner.env`
+    // and the lead's ssh command with the work key and `known_hosts`.
+    this.#directRuns = new DirectRuns({
+      backend: deps.backend,
+      env: () => deps.jobEnv(),
+      pidDir: deps.paths.jobs,
+      redact: (text) => deps.redactor.redact(text),
+      sshCommand: () => deps.leadGitEnv(null).GIT_SSH_COMMAND ?? 'ssh',
+    });
   }
 
   #now() {
@@ -623,6 +635,15 @@ export class RunnerLoop {
         });
       case 'job.diff':
         return this.#command(message, () => this.#diff(message));
+      case 'runner.exec':
+        return this.#command(message, async () => {
+          const result = await this.#directRuns.run(message);
+          this.#send({
+            type: 'exec.result',
+            requestId: message.requestId,
+            ...result,
+          });
+        });
       case 'login.start':
         return this.#command(message, async () => {
           if (!this.#deps.login)
@@ -852,6 +873,17 @@ export class RunnerLoop {
 
   stop(code = 0) {
     this.#stopped = true;
+    // Direct runs do not hold an update back: each ends with an error, sent
+    // before the socket closes.
+    const reason =
+      code === runnerUpdateExitCode ? 'the runner is updating' : 'stopping';
+    for (const requestId of this.#directRuns.abortAll(reason))
+      this.#send({
+        type: 'error',
+        requestId,
+        code: 'runner_stopping',
+        message: `The runner stopped the direct run: ${reason}`,
+      });
     for (const timer of this.#timers) clearInterval(timer);
     this.#timers = [];
     this.#socket?.close(1001, 'stopping');

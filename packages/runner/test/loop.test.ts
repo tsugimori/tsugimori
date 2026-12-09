@@ -6,7 +6,7 @@ import type {
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, chmod, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -829,6 +829,72 @@ test('activity reports running jobs with the command redacted before it is clipp
   } finally {
     loop.stop();
     await exit;
+    gw.close();
+  }
+});
+
+test('a direct run answers with exec.result, does not hold an update back and ends with an error when the runner stops for it', async () => {
+  const gw = await gateway();
+  const fixture = await runnerFixture();
+  const ssh = join(fixture.root, 'fake-ssh');
+  await writeFile(
+    ssh,
+    '#!/bin/sh\nfor last in "$@"; do :; done\n[ "$last" = sleep ] && exec sleep 30\necho "ran $last"\n',
+  );
+  await chmod(ssh, 0o755);
+  const updates: string[] = [];
+  const { loop } = await loopFixture(
+    gw.url,
+    {
+      leadGitEnv: () => ({ GIT_SSH_COMMAND: ssh }),
+      onUpdate: async ({ sha }) => {
+        updates.push(sha);
+        return { exit: true };
+      },
+    },
+    fixture,
+  );
+  const exit = loop.run(() => {}, 'cleanup');
+  const exec = (requestId: string, command: string): GatewayMessage => ({
+    type: 'runner.exec',
+    requestId,
+    destination: 'me@example.com',
+    command,
+    timeoutMs: 60_000,
+  });
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(exec('quick', 'hostname'));
+    await until(() =>
+      gw.received.some(
+        (m) => m.type === 'exec.result' && m.requestId === 'quick',
+      ),
+    );
+    const result = gw.received.find(
+      (m) => m.type === 'exec.result' && m.requestId === 'quick',
+    );
+    assert.equal(
+      result?.type === 'exec.result' && result.stdout,
+      'ran hostname\n',
+    );
+    gw.send(exec('slow', 'sleep'));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // An update that is not required does not wait for the direct run.
+    gw.send(welcome({ required: false, sha: 'def456' }));
+    assert.equal(await exit, 75);
+    assert.deepEqual(updates, ['def456']);
+    // The error goes out before the socket closes.
+    await until(() =>
+      gw.received.some((m) => m.type === 'error' && m.requestId === 'slow'),
+    );
+    const error = gw.received.find(
+      (m) => m.type === 'error' && m.requestId === 'slow',
+    );
+    assert.equal(error?.type === 'error' && error.code, 'runner_stopping');
+  } finally {
+    loop.stop();
     gw.close();
   }
 });

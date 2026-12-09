@@ -27,6 +27,7 @@ import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
+import { systemMessages } from '../src/system-messages.ts';
 import { WebhookListener } from '../src/webhook-listener.ts';
 
 const chat = { adapterId: 'fake-main', chatId: 'room' };
@@ -2693,4 +2694,123 @@ test('stall, question and end wakes stay as they were next to queue wakes', asyn
   clock.now += 30 * minute;
   await check();
   assert.equal(queueWakes().length, 1);
+});
+
+const execResult = (
+  requestId: string,
+  overrides: Partial<Extract<RunnerMessage, { type: 'exec.result' }>> = {},
+): RunnerMessage => ({
+  type: 'exec.result',
+  requestId,
+  exitCode: 0,
+  timedOut: false,
+  stdout: '',
+  stdoutBytes: 0,
+  stdoutTruncated: false,
+  stderr: '',
+  stderrBytes: 0,
+  stderrTruncated: false,
+  ...overrides,
+});
+
+test('runner.exec in a group returns the redacted output with the cut noted, while the lead slots are full', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  f.store.ensureChat({ ...chat, kind: 'group', title: 'Team' }, true);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  // Every lead slot is taken and a job waits: direct runs do not use them.
+  runner.send({
+    type: 'capacity',
+    free: 0,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const waiting = f.startJob();
+  assert.equal(f.store.getJob(waiting.id)?.stateReason?.code, 'runner_busy');
+  const pending = call('runner.exec', {
+    host: 'openclaw@10.0.0.3:2222',
+    command: 'uptime && cat ~/.ssh/id',
+  });
+  const request = await runner.next('runner.exec');
+  assert.equal(request.destination, 'openclaw@10.0.0.3');
+  assert.equal(request.port, 2222);
+  assert.equal(request.command, 'uptime && cat ~/.ssh/id');
+  assert.equal(request.timeoutMs, 60_000);
+  runner.send(
+    execResult(request.requestId, {
+      exitCode: 3,
+      stdout:
+        ' 10:00 up 3 days\nhunter2\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk',
+      stdoutBytes: 70_000,
+      stdoutTruncated: true,
+      stderr: 'warning',
+      stderrBytes: 7,
+    }),
+  );
+  const result = await pending;
+  assert.deepEqual(result, {
+    runner: 'box',
+    exitCode: 3,
+    timedOut: false,
+    stdout:
+      ' 10:00 up 3 days\n[REDACTED]\n[REDACTED]\n[cut: first 65536 of 70000 bytes]',
+    stderr: 'warning',
+    stdoutBytes: 70_000,
+    stderrBytes: 7,
+    stdoutTruncated: true,
+  });
+  // Nothing about the call started a runner job.
+  assert.equal(f.store.activeRunnerJobs('box').length, 1);
+});
+
+test('runner.exec refuses unsafe hosts and fails at once when the runner is busy, offline or too old', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const m = systemMessages('en').jobs;
+  const token = await f.register();
+  for (const host of [
+    '-oProxyCommand=touch /tmp/x',
+    'openclaw@10.0.0.3 -oProxyCommand=x',
+    'openclaw@10.0.0.3\tx',
+  ])
+    await assert.rejects(call('runner.exec', { host, command: 'uptime' }), {
+      message: m.execBadHost(true),
+    });
+  await assert.rejects(
+    call('runner.exec', { host: '10.0.0.3', command: 'uptime' }),
+    { message: m.execBadHost(false) },
+  );
+  // Offline: an error at once, not a wait.
+  await assert.rejects(
+    call('runner.exec', { host: 'openclaw@10.0.0.3', command: 'uptime' }),
+    { message: m.runnerOffline('box') },
+  );
+  const runner = await f.connect(token);
+  const before = runner.received.length;
+  const pending = call('runner.exec', {
+    host: 'openclaw@10.0.0.3',
+    command: 'uptime',
+    timeoutMs: 5_000,
+  });
+  const request = await runner.next('runner.exec', before);
+  assert.equal(request.timeoutMs, 5_000);
+  runner.send({
+    type: 'error',
+    requestId: request.requestId,
+    code: 'exec_busy',
+    message: '2 direct runs are already running on this runner',
+  });
+  await assert.rejects(pending, { message: m.execBusy('box', 2) });
+  // The unsafe hosts never reached the runner.
+  assert.equal(
+    runner.received.filter(({ type }) => type === 'runner.exec').length,
+    1,
+  );
+  // A runner from before runner.exec is told to update first.
+  f.store.saveRunner({ ...f.store.getRunner('box')!, protocol: 1 });
+  await assert.rejects(
+    call('runner.exec', { host: 'openclaw@10.0.0.3', command: 'uptime' }),
+    { message: m.execNeedsUpdate('box') },
+  );
 });

@@ -678,7 +678,8 @@ export class RunnerHub {
         return;
       case 'done':
       case 'error':
-      case 'diff.chunk': {
+      case 'diff.chunk':
+      case 'exec.result': {
         const pending = connection.pending.get(message.requestId);
         if (!pending) return;
         clearTimeout(pending.timer);
