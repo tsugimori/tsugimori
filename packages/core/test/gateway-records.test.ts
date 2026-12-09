@@ -2475,16 +2475,16 @@ test(
         )?.content;
         const context = JSON.stringify(request.context);
         assert.match(context, /Global notes.*Agent birthday/u);
-        assert.deepEqual(
-          await request.tools
-            .find(({ name }) => name === 'memory.view')!
-            .run({ scope: 'global' }),
-          {
-            entries: [
-              'Agent birthday (2026-12-02, msg global, chat fake-main/room)',
-            ],
-          },
-        );
+        const view = (await request.tools
+          .find(({ name }) => name === 'memory.view')!
+          .run({ scope: 'global' })) as { result?: unknown };
+        // The other scheduled task in this chat can finish during this call;
+        // its actions then come with the result.
+        assert.deepEqual(view.result ?? view, {
+          entries: [
+            'Agent birthday (2026-12-02, msg global, chat fake-main/room)',
+          ],
+        });
         const save = request.tools
           .find(({ name }) => name === 'memory.save')!
           .run({ scope: 'chat', text: 'Scheduled note' });
@@ -2494,7 +2494,8 @@ test(
           yield { type: 'text.final', text: 'Scheduled foreign report' };
         } else {
           assert.equal(message, '[Scheduled task] Send a report');
-          assert.deepEqual(await save, {
+          const saved = (await save) as { result?: unknown };
+          assert.deepEqual(saved.result ?? saved, {
             path: 'memory/chat.md',
             changed: true,
           });
