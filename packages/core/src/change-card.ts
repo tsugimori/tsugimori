@@ -235,17 +235,68 @@ interface Part {
   code: boolean;
   prefix: string;
   prose: boolean;
+  suffix?: string;
   text: string;
 }
 
 function renderParts(parts: readonly Part[]) {
   const builder = new Builder();
-  for (const [index, { code, prefix, text }] of parts.entries()) {
+  for (const [index, { code, prefix, suffix, text }] of parts.entries()) {
     builder.add((index ? '\n' : '') + prefix);
     if (code) builder.addCode(text);
     else builder.add(text);
+    if (suffix) builder.add(suffix);
   }
   return builder.done();
+}
+
+// Characters of unchanged text that place an insertion or removal.
+const anchorLength = 20;
+
+/**
+ * How one sentence changes when the change only inserts or only removes one
+ * run of text: the run, whether it was added, and the unchanged text that
+ * places it, lengthened until it occurs once in the original sentence.
+ */
+export function sentenceEdit(before: string, after: string) {
+  const a = Array.from(before);
+  const b = Array.from(after);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix])
+    prefix++;
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a.at(-1 - suffix) === b.at(-1 - suffix)
+  )
+    suffix++;
+  const added = a.length === prefix + suffix;
+  if (!added && b.length !== prefix + suffix) return;
+  const longer = added ? b : a;
+  const run = longer
+    .slice(prefix, longer.length - suffix)
+    .join('')
+    .trim();
+  if (!run) return;
+  // An anchor before the run reads backward from it; at the start of the
+  // sentence, the anchor is the text that follows the run.
+  const leading = !prefix;
+  const once = (text: string) =>
+    before.indexOf(text) === before.lastIndexOf(text);
+  let length = Math.min(anchorLength, leading ? suffix : prefix);
+  const anchorAt = (size: number) =>
+    leading
+      ? a.slice(a.length - suffix, a.length - suffix + size).join('')
+      : a.slice(prefix - size, prefix).join('');
+  const room = leading ? suffix : prefix;
+  while (length < room && !once(anchorAt(length))) length++;
+  const text = anchorAt(length).trim();
+  if (!text) return;
+  const anchor = leading
+    ? text + (length < suffix ? '…' : '')
+    : (length < prefix ? '…' : '') + text;
+  return { added, anchor, before: leading, run };
 }
 
 /**
@@ -377,6 +428,39 @@ export function changeCard({
         ];
       }
       if (!hunk.added.trim()) return [field(c.removed, removed, prose)];
+      // Within one sentence, only inserting or only removing one run of text
+      // shows that run and where it goes.
+      const edit =
+        prose &&
+        changeUnits(removed, true).filter((unit) => unit.trim()).length === 1 &&
+        changeUnits(added, true).filter((unit) => unit.trim()).length === 1
+          ? sentenceEdit(removed, added)
+          : undefined;
+      if (edit?.added)
+        return [
+          {
+            prefix:
+              (edit.before
+                ? c.addBefore(edit.anchor)
+                : c.addAfter(edit.anchor)) +
+              m.separator.slice(m.separator.trimEnd().length),
+            text: edit.run,
+            code: false,
+            prose,
+          },
+        ];
+      if (edit)
+        return [
+          {
+            prefix: c.removed + m.separator,
+            text: edit.run,
+            suffix: edit.before
+              ? c.removedBefore(edit.anchor)
+              : c.removedAfter(edit.anchor),
+            code: false,
+            prose,
+          },
+        ];
       return [field(c.before, removed, prose), field(c.after, added, prose)];
     });
     return {
@@ -443,7 +527,10 @@ export function changeCard({
 function shortened(parts: readonly Part[], length: number): Part[] {
   let left =
     length -
-    parts.reduce((sum, { prefix }) => sum + prefix.length, 0) -
+    parts.reduce(
+      (sum, { prefix, suffix }) => sum + prefix.length + (suffix?.length ?? 0),
+      0,
+    ) -
     (parts.length - 1);
   // Share the room evenly, giving what a short part leaves to the others.
   const limits = new Map<Part, number>();

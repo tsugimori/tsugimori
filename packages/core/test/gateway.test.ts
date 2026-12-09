@@ -17846,8 +17846,8 @@ for (const locale of ['en', 'zh-TW'] as const) {
         replace.text.endsWith(
           content +
             (locale === 'en'
-              ? 'Edit rule file\nrules/tone.md\n\nBefore: Lead with the result.\nAfter: Lead with the result and the next step.'
-              : '修改規則檔\nrules/tone.md\n\n原本：Lead with the result.\n改成：Lead with the result and the next step.'),
+              ? 'Edit rule file\nrules/tone.md\n\nAfter “Lead with the result”, add: and the next step'
+              : '修改規則檔\nrules/tone.md\n\n在「Lead with the result」後面加上：and the next step'),
         ),
         replace.text,
       );
