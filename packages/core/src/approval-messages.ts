@@ -383,14 +383,16 @@ export function approvalDecisionText(
 export function sandboxApprovalOptions(
   review: NonNullable<ReturnType<typeof sandboxReview>>,
   owner = true,
-): readonly ('once' | 'chat' | 'all' | 'deny')[] {
+): readonly ('once' | 'turn' | 'chat' | 'all' | 'deny')[] {
   if (!owner && (review.capabilities.remote || review.capabilities.cost))
     return [];
+  const domains =
+    review.capabilities.network === 'proxy' && review.newDomains.length > 0;
   const standing =
-    (review.capabilities.packages && review.packageApproval) ||
-    (review.capabilities.network === 'proxy' && review.newDomains.length > 0);
+    (review.capabilities.packages && review.packageApproval) || domains;
   return [
     'once',
+    ...(owner && domains && review.turnApproval ? (['turn'] as const) : []),
     ...(standing
       ? owner
         ? (['chat', 'all'] as const)

@@ -45,7 +45,7 @@ function digest(code: string) {
   return createHash('sha256').update(code).digest('hex');
 }
 
-type ApprovalChoice = ApprovalDecision | 'chat' | 'all';
+type ApprovalChoice = ApprovalDecision | 'turn' | 'chat' | 'all';
 
 function replyDecision(text: string): ApprovalChoice | undefined {
   switch (text.trim().toLowerCase()) {
@@ -249,7 +249,9 @@ export class Auth {
     let denialReason: string | undefined;
     if ('callbackId' in input) {
       const [, action, approvalId] =
-        /^approval:(once|chat|all|deny):([\w-]+)$/.exec(input.callbackId) ?? [];
+        /^approval:(once|turn|chat|all|deny):([\w-]+)$/.exec(
+          input.callbackId,
+        ) ?? [];
       if (!approvalId || !action) return;
       choice = action === 'once' ? 'approve' : (action as ApprovalChoice);
       approval = this.#store.getApproval(approvalId);
@@ -281,7 +283,10 @@ export class Auth {
     const owner = this.isOwner(input);
     const operatorAuthority = !owner && approval.approverId !== input.userId;
     const authority = canDecide?.(approval, choice);
-    const standing = choice === 'chat' || choice === 'all' ? choice : undefined;
+    const standing =
+      choice === 'turn' || choice === 'chat' || choice === 'all'
+        ? choice
+        : undefined;
     if (standing && authority === undefined) return;
     if (authority === false) {
       if (

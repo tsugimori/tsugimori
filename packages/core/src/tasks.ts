@@ -326,6 +326,8 @@ type Work = {
   deliveredSourceRevision?: number;
   dequeue: ReturnType<Tracer['begin']>;
   done: Promise<void>;
+  /** The owner allowed every sandbox egress domain for the rest of this task. */
+  egressTurnApproved?: boolean;
   execution?: Promise<void>;
   // The model called send.progress, so commentary stops replacing it.
   explicitProgress?: boolean;
@@ -424,7 +426,7 @@ type ApprovalAnswer =
       sandboxGrantFailed?: boolean;
       sandboxStale?: boolean;
       scheduleApplied?: boolean;
-      standing?: 'chat' | 'all';
+      standing?: 'turn' | 'chat' | 'all';
     }
   | 'expired'
   | 'pending';
@@ -5052,17 +5054,22 @@ export class Tasks {
         isDeepStrictEqual(args, reviewedArgs);
       const standingPackages = () =>
         execution.packages.covers(work.chat, packages);
-      const standingDomains = () =>
-        mode === 'open' ||
-        !execution.egress.uncovered(work.chat, domains).length;
-      const newDomains =
+      const uncovered = () =>
         mode === 'open' ? [] : execution.egress.uncovered(work.chat, domains);
+      const turnApproved = () => work.egressTurnApproved === true;
+      const standingDomains = () => turnApproved() || !uncovered().length;
+      const unapproved = uncovered();
+      const newDomains = turnApproved() ? [] : unapproved;
       const newPackages = !standingPackages();
       const ownerOnly = capabilities.remote || capabilities.cost !== undefined;
       if (!ownerOnly && !newDomains.length && !newPackages) {
         decision(
           mode,
-          mode === 'open' && networkRun ? 'open' : 'standing-grant',
+          mode === 'open' && networkRun
+            ? 'open'
+            : unapproved.length
+              ? 'turn-grant'
+              : 'standing-grant',
         );
         return {
           current: () => current() && standingDomains() && standingPackages(),
@@ -5073,6 +5080,14 @@ export class Tasks {
         capabilities,
         newDomains,
         packageApproval: newPackages,
+        // Only a turn the owner started with their own message offers to
+        // allow the rest of the turn; wake-ups and schedules do not. Remote
+        // and paid backends ask each time, so they do not offer it.
+        ...(!ownerOnly &&
+          !work.input.scheduled &&
+          auth.isOwner({ ...work.chat, userId: requester }) && {
+            turnApproval: true,
+          }),
       };
       continuation = {
         ...continuation,
@@ -5226,14 +5241,20 @@ export class Tasks {
         );
       }
       if (!sandboxApprovalCurrent()) return denied('stale', true);
-      decision(sandboxMode, 'approved');
+      if (result.standing === 'turn') work.egressTurnApproved = true;
+      decision(
+        sandboxMode,
+        result.standing === 'turn' ? 'turn-approved' : 'approved',
+      );
       return {
         current: () =>
           sandboxApprovalCurrent?.() === true &&
           result.sandboxAuthorized?.() === true,
         review,
         sandboxPackageScope: sandboxPackageApproval
-          ? (result.standing ?? ('once' as const))
+          ? result.standing === 'turn'
+            ? ('once' as const)
+            : (result.standing ?? ('once' as const))
           : undefined,
       };
     }

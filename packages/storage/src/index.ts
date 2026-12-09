@@ -501,6 +501,8 @@ export type ApprovalContinuation =
         capabilities: SandboxCapabilities;
         newDomains: readonly string[];
         packageApproval: boolean;
+        /** The owner started the turn with their own message, so the card may allow egress for the rest of the task. */
+        turnApproval?: boolean;
       };
       workspaceEdit?: WorkspaceEditReview;
     }

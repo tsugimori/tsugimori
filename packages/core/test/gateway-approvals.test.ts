@@ -101,8 +101,23 @@ async function sandboxFixture(
         yield* review.run(request, io);
         return;
       }
-      const prompt = request.context.at(-1)?.content;
-      if (typeof prompt === 'string' && prompt.startsWith('Install request ')) {
+      const prompt = request.context
+        .at(-1)
+        ?.content.replace(/^\[Scheduled task\] /, '');
+      if (
+        typeof prompt === 'string' &&
+        prompt.startsWith('Network sequence ')
+      ) {
+        // Requests each domain in turn within one task.
+        const tool = request.tools.find(({ name }) => name === 'exec.request')!;
+        for (const domain of prompt
+          .slice('Network sequence '.length)
+          .split(','))
+          results.push(await tool.run({ cmd, reason, domains: [domain] }));
+      } else if (
+        typeof prompt === 'string' &&
+        prompt.startsWith('Install request ')
+      ) {
         const tool = request.tools.find(({ name }) => name === 'exec.request')!;
         const packages: unknown = JSON.parse(
           prompt.slice('Install request '.length),
@@ -289,22 +304,38 @@ async function sandboxFixture(
     f.platform.emit(
       inbound(id, 'Install request ' + JSON.stringify(packages), overrides),
     );
+  const openSequence = (
+    id: string,
+    domains: readonly string[],
+    overrides?: Partial<InboundMessage>,
+  ) =>
+    openCard(() =>
+      f.platform.emit(
+        inbound(id, `Network sequence ${domains.join(',')}`, overrides),
+      ),
+    );
   const openInstall = (
     id: string,
     packages: object,
     overrides?: Partial<InboundMessage>,
   ) => openCard(() => install(id, packages, overrides));
+  /** Presses the button at `choice`, or the one for that sandbox option. */
   const press = (
     card: Awaited<ReturnType<typeof open>>,
     userId: string,
-    index = 0,
+    choice: number | 'once' | 'turn' | 'chat' | 'all' | 'deny' = 0,
     chatId = card.chatId,
   ) =>
     f.platform.emit({
       type: 'callback',
       chatId,
       userId,
-      callbackId: card.buttons![index]!.id,
+      callbackId:
+        typeof choice === 'number'
+          ? card.buttons![choice]!.id
+          : card.buttons!.find(({ id }) =>
+              id.startsWith(`approval:${choice}:`),
+            )!.id,
       messageId: card.messageId,
       queryId: 'sandbox-press',
     });
@@ -318,6 +349,7 @@ async function sandboxFixture(
     packageErrors,
     install,
     openInstall,
+    openSequence,
     results,
     runs,
     replies,
@@ -537,6 +569,220 @@ test(
       auto.platform.sent.filter(({ approval }) => approval).length,
       0,
     );
+  },
+);
+
+test('allow all this turn is offered only for proxy domains on an owner turn', () => {
+  const review = {
+    backendId: 'local-sandbox',
+    capabilities: {
+      fork: false,
+      network: 'proxy',
+      packages: false,
+      persistent: false,
+      remote: false,
+    } satisfies SandboxCapabilities,
+    newDomains: ['example.com'],
+    packageApproval: false,
+    turnApproval: true,
+    args: { cmd: ['true'], reason: 'Fetch', domains: ['example.com'] },
+  };
+  assert.deepEqual(sandboxApprovalOptions(review), [
+    'once',
+    'turn',
+    'chat',
+    'all',
+    'deny',
+  ]);
+  // Only the owner may choose it, even on an owner turn's card.
+  assert.deepEqual(sandboxApprovalOptions(review, false), [
+    'once',
+    'chat',
+    'deny',
+  ]);
+  assert.deepEqual(sandboxApprovalOptions({ ...review, turnApproval: false }), [
+    'once',
+    'chat',
+    'all',
+    'deny',
+  ]);
+  assert.deepEqual(sandboxApprovalOptions({ ...review, newDomains: [] }), [
+    'once',
+    'deny',
+  ]);
+});
+
+test(
+  'allow all this turn lets the rest of an owner turn reach new domains without cards and the next turn asks again',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t, {}, 'zh-TW');
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    const card = await f.openSequence('turn', [
+      'first.example',
+      'second.example',
+      'third.example',
+    ]);
+    assert.deepEqual(
+      card.buttons?.map(({ label }) => label),
+      ['這次就好', '這一輪都允許', '此聊天室', '所有聊天室', '拒絕'],
+    );
+    await f.press(card, 'owner', 'turn');
+    await f.gateway.idle();
+    assert.equal(cards().length, 1);
+    assert.deepEqual(
+      f.runs.map(({ network }) =>
+        network.mode === 'proxy' ? network.domains : [],
+      ),
+      [['first.example'], ['second.example'], ['third.example']],
+    );
+    assert.ok(
+      f.platform.feedback.some(
+        ({ messageId, decisionText }) =>
+          messageId === card.messageId &&
+          decisionText ===
+            '已核准，這一輪接下來的連外請求都直接放行，不再跳卡。',
+      ),
+    );
+    assert.deepEqual(
+      f.logs
+        .filter(({ event }) => event === 'exec.request')
+        .map(({ outcome }) => outcome),
+      ['approval-required', 'turn-approved', 'turn-grant', 'turn-grant'],
+    );
+    // Nothing was saved, so the next turn asks for the same domain again.
+    const next = await f.openSequence('next', ['second.example']);
+    assert.equal(cards().length, 2);
+    assert.equal(next.buttons?.length, 5);
+    await f.press(next, 'owner', 'deny');
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 3);
+  },
+);
+
+test(
+  'once, this chat and all chats keep their effect on an owner turn',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    const once = await f.openSequence('once', ['a.example', 'b.example']);
+    assert.deepEqual(
+      once.buttons?.map(({ label }) => label),
+      [
+        'This time only',
+        'Allow all this turn',
+        'This chat',
+        'All chats',
+        'Deny',
+      ],
+    );
+    await f.press(once, 'owner', 'once');
+    // "This time only" allows only this request; the next domain asks again.
+    await until(t, () => cards().length === 2);
+    const local = cards().at(-1)!;
+    await f.press(local, 'owner', 'chat');
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 2);
+    const global = await f.open('global', undefined, 'c.example');
+    await f.press(global, 'owner', 'all');
+    await f.gateway.idle();
+    // Standing domains still skip the card in later turns.
+    await f.request('standing', 'b.example');
+    await f.request('standing-other', 'c.example', { chatId: 'elsewhere' });
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 5);
+    assert.equal(cards().length, 3);
+  },
+);
+
+test(
+  'a member turn shows no allow-all-this-turn button and a forged choice is refused',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    const group = { chatKind: 'group' as const };
+    await f.platform.emit(inbound('allow', '/allowlist add', group));
+    await f.platform.emit(
+      inbound('grant', '/operator chat add helper sandbox', group),
+    );
+    const card = await f.open('member', {
+      ...group,
+      userId: 'helper',
+      mentionsBot: true,
+    });
+    assert.deepEqual(
+      card.buttons?.map(({ label }) => label),
+      ['This time only', 'This chat', 'All chats', 'Deny'],
+    );
+    const approval = f.store.findApprovalByPrompt(chat, card.messageId)!;
+    for (const userId of ['owner', 'helper'])
+      await f.platform.emit({
+        type: 'callback',
+        chatId: card.chatId,
+        userId,
+        callbackId: `approval:turn:${approval.id}`,
+        messageId: card.messageId,
+        queryId: 'forged',
+      });
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'pending',
+    );
+    await f.press(card, 'owner', 'deny');
+    await f.gateway.idle();
+  },
+);
+
+test(
+  'a scheduled turn started by the owner shows no allow-all-this-turn button',
+  { timeout: 10_000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let now = Date.now();
+    const at = now + 60_000;
+    t.mock.method(Date, 'now', () => now);
+    const f = await sandboxFixture(t);
+    await f.platform.emit(inbound('hello', 'Hello'));
+    await f.gateway.idle();
+    assert.ok(
+      f.store.createSchedule(
+        {
+          ...chat,
+          id: '00000300-0000-4000-8000-000000000000',
+          action: {
+            kind: 'agent',
+            prompt: 'Network request scheduled.example',
+            model: 'first',
+          },
+          address: { chatId: chat.chatId },
+          target: { chatId: chat.chatId },
+          createdBy: 'owner',
+          deliveryApprovedBy: 'owner',
+          mentions: [],
+          missed: 'latest',
+          nextDueAt: at,
+          status: 'active',
+          timezone: 'Asia/Taipei',
+          trigger: { kind: 'interval', at, minutes: 30 },
+        },
+        20,
+      ),
+    );
+    now = at;
+    t.mock.timers.tick(1_000);
+    await until(t, () => f.platform.sent.some(({ approval }) => approval));
+    const card = f.platform.sent.find(({ approval }) => approval)!;
+    assert.deepEqual(
+      card.buttons?.map(({ label }) => label),
+      ['This time only', 'This chat', 'All chats', 'Deny'],
+    );
+    await until(
+      t,
+      () => f.store.findApprovalByPrompt(chat, card.messageId) !== undefined,
+    );
+    await f.press(card, 'owner', 'deny');
+    await f.gateway.idle();
   },
 );
 
@@ -769,7 +1015,7 @@ for (const setting of ['chat', 'global'] as const) {
       await f.platform.emit(
         inbound('restore-mode', '/sandbox network allowlist'),
       );
-      await f.press(card, 'owner', 1);
+      await f.press(card, 'owner', 'chat');
       await f.gateway.idle();
       assert.deepEqual(f.results, [
         {
@@ -780,7 +1026,7 @@ for (const setting of ['chat', 'global'] as const) {
       ]);
       assert.equal(f.runs.length, 0);
       const next = await f.open('new-request');
-      await f.press(next, 'owner', 3);
+      await f.press(next, 'owner', 'deny');
     },
   );
 }
@@ -943,7 +1189,7 @@ for (const scenario of ['escalate', 'malformed', 'error', 'timeout'] as const) {
         assert.equal(reviewSignal?.aborted, true);
         late.resolve();
       }
-      await f.press(card, 'owner', scenario === 'escalate' ? 0 : 3);
+      await f.press(card, 'owner', scenario === 'escalate' ? 'once' : 'deny');
       await f.gateway.idle();
       assert.equal(f.runs.length, scenario === 'escalate' ? 1 : 0);
       assert.deepEqual((f.results[0] as { review: unknown }).review, {
@@ -993,7 +1239,7 @@ test(
       });
       const reviewsPerUncovered = mode === 'auto-approve' ? 1 : 0;
       const card = await f.open('grant');
-      await f.press(card, 'owner', 1);
+      await f.press(card, 'owner', 'chat');
       await f.gateway.idle();
       assert.equal(reviews, reviewsPerUncovered);
       const covered = 'api.example.com';
@@ -1006,7 +1252,7 @@ test(
         1,
       );
       const next = await f.open('uncovered', undefined, covered);
-      await f.press(next, 'owner', 3);
+      await f.press(next, 'owner', 'deny');
       await f.gateway.idle();
       assert.equal(reviews, reviewsPerUncovered * 2);
     }
@@ -1027,7 +1273,13 @@ test(
     assert.ok(card.text.includes(f.reason));
     assert.deepEqual(
       card.buttons?.map(({ label }) => label),
-      ['This time only', 'This chat', 'All chats', 'Deny'],
+      [
+        'This time only',
+        'Allow all this turn',
+        'This chat',
+        'All chats',
+        'Deny',
+      ],
     );
     assert.match(card.text, /Requested domains: example\.com/);
     assert.match(card.text, /Domains without standing approval: example\.com/);
@@ -1099,7 +1351,7 @@ test(
     );
 
     const local = await f.open('local', undefined, '*.example.com');
-    await f.press(local, 'helper', 2);
+    await f.press(local, 'helper', 'all');
     assert.equal(
       f.store.findApprovalByPrompt(chat, local.messageId)?.status,
       'pending',
@@ -1108,7 +1360,7 @@ test(
       f.platform.feedback.at(-1)?.notice,
       'This option requires owner approval.',
     );
-    await f.press(local, 'helper', 1);
+    await f.press(local, 'helper', 'chat');
     await f.gateway.idle();
     assert.match(
       f.platform.feedback.at(-1)?.decisionText ?? '',
@@ -1143,7 +1395,7 @@ test(
       mixed.text,
       /Domains without standing approval: other\.test\n/,
     );
-    await f.press(mixed, 'owner', 3);
+    await f.press(mixed, 'owner', 'deny');
     await f.gateway.idle();
 
     f.platform.platform.capabilities.maxInlineButtons = 2;
@@ -1286,7 +1538,7 @@ test(
     await f.platform.emit(
       inbound('grant-sandbox', '/operator chat add helper sandbox'),
     );
-    await f.press(card, 'helper', 3);
+    await f.press(card, 'helper', 'deny');
     await f.gateway.idle();
     assert.equal(
       f.platform.feedback.at(-1)?.decisionText,
@@ -1317,7 +1569,7 @@ test(
     await f.platform.emit(
       inbound('revoke', '/operator chat remove helper sandbox'),
     );
-    await f.press(pending, 'helper', 3);
+    await f.press(pending, 'helper', 'deny');
     assert.equal(
       f.platform.feedback.at(-1)?.notice,
       'This option requires owner approval.',
@@ -1384,7 +1636,7 @@ for (const [kind, capabilities] of [
           'pending',
         );
       }
-      await f.press(card, 'owner', kind === 'remote' ? 0 : 3);
+      await f.press(card, 'owner', kind === 'remote' ? 'once' : 'deny');
       await f.gateway.idle();
       assert.equal(f.runs.length, kind === 'remote' ? 1 : 0);
       assert.equal(reviewed, false);

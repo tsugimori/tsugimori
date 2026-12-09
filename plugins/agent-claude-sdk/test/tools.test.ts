@@ -121,6 +121,57 @@ test('Claude SDK MCP bridge lists every framework tool for the whole session and
   assert.deepEqual(notifications, []);
 });
 
+test('Claude SDK sends sandbox network requests through the gateway exec.request tool and its approval card', async (t) => {
+  const calls: unknown[] = [];
+  const { mcpServers, names } = gatewayTools(
+    createSdkMcpServer,
+    [
+      {
+        name: 'exec.request',
+        description: 'Run a command with network access',
+        schema: { type: 'object' },
+        async run(args) {
+          calls.push(args);
+          return { exitCode: 0 };
+        },
+      },
+    ],
+    () => true,
+  );
+  assert.deepEqual(names, ['mcp__tsugimori__exec_request']);
+  const { instance } = mcpServers.tsugimori;
+  type Transport = Parameters<typeof instance.connect>[0];
+  type Message = Parameters<NonNullable<Transport['onmessage']>>[0];
+  const result = Promise.withResolvers<Message>();
+  const transport: Transport = {
+    async start() {},
+    async close() {},
+    async send(message) {
+      if ('id' in message) result.resolve(message);
+    },
+  };
+  await instance.connect(transport);
+  t.after(() => instance.close());
+  const args = {
+    cmd: ['curl', 'https://second.example'],
+    reason: 'Read the page',
+    domains: ['second.example'],
+  };
+  transport.onmessage?.({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'exec_request', arguments: args },
+  });
+  assert.deepEqual(await result.promise, {
+    jsonrpc: '2.0',
+    id: 1,
+    result: { content: [{ type: 'text', text: '{"exitCode":0}' }] },
+  });
+  // The gateway tool decides on the card, so Claude shares the same flow.
+  assert.deepEqual(calls, [args]);
+});
+
 test('Claude SDK allows the longest declared framework tool timeout plus a margin', () => {
   const tool = {
     description: 'Fixture tool',
