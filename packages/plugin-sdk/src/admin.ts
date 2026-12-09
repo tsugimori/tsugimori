@@ -207,6 +207,7 @@ export type TaskContextRef =
       name:
         | 'authorization'
         | 'guidelines'
+        | 'memory'
         | 'private-guidelines'
         | 'reply-language-en'
         | 'reply-language-zh-TW'

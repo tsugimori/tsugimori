@@ -403,6 +403,13 @@ export interface AgentSession extends ChatRef {
    */
   checkpoint?: string | null;
   instructionsHash: string | null;
+  /**
+   * SHA-256 of each memory notes block the session already holds, keyed by
+   * scope (`global`, `chat`, or `person:<native user ID>`). A resumed turn
+   * sends only the blocks that differ. Null when the session may hold none,
+   * such as after a compaction.
+   */
+  memoryHashes?: Record<string, string> | null;
   /** The model at session creation, which keeps the session scope stable. */
   model: string;
   scopeChatId?: string | null;

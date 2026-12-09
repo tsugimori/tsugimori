@@ -5388,6 +5388,7 @@ export class SqliteStore implements Store {
       agentId,
       checkpoint,
       instructionsHash,
+      memoryHashes,
       model,
       sessionId,
       throughSeq,
@@ -5400,6 +5401,7 @@ export class SqliteStore implements Store {
         .values({
           ...session,
           checkpoint: checkpoint ?? null,
+          memoryHashes: memoryHashes ?? null,
           updatedAt: updatedAt ?? null,
         })
         .onConflictDoUpdate({
@@ -5412,6 +5414,7 @@ export class SqliteStore implements Store {
           set: {
             checkpoint: checkpoint ?? null,
             instructionsHash,
+            memoryHashes: memoryHashes ?? null,
             sessionId,
             throughSeq,
             seenAfter,
