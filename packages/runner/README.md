@@ -178,6 +178,13 @@ not check again.
   counts as delivered and the result marks it `merged`. Only this case adds git queries (two ancestry checks); it
   reuses the fetch the check already made.
   A missing report or a commit the remote does not have is added to the delivery error.
+  After a delivery the remote has, in every delivery mode, the runner pushes the mirror's `refs/notes/checks` (the
+  record of trees that passed the project's full check, which `corepack pnpm check` writes; see
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#run-the-checks)) to `origin`, so a merge job or the launcher's build of the
+  same tree skips the check. When the remote has passes the mirror lacks, it fetches them, merges both sides with
+  `git notes merge -s cat_sort_uniq` and pushes once more. A mirror without the ref, as in a project that does not
+  record passes, pushes nothing. A failed push is logged as `runner.check_notes_failed` with git's full error and
+  added to the delivery error; the job still counts as delivered.
 - Cancel sends `TERM` to the process group, `KILL` after 15 s, and kills processes whose working directory is inside
   the worktree. Unpushed work is saved to `refs/tsugimori/salvage/<jobId>` in the mirror before the worktree is
   removed. Salvage refs and finished job directories are kept for 14 days.

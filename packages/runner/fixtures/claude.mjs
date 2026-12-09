@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   readFileSync,
   writeFileSync,
@@ -108,6 +109,7 @@ if (prompt.includes('ASK')) {
 } else {
   say('Editing the files', true);
   commitFeature();
+  recordCheck();
   deliver();
   result('Added the feature.\n\n## Tests\nall 3 tests passed');
 }
@@ -126,6 +128,31 @@ function commitFeature() {
   execFileSync('git', ['commit', '-q', '-m', 'feat: add the feature'], {
     env: bypass ? withoutCoAuthor : process.env,
   });
+}
+
+// CHECKNOTE records a full check pass of the head's tree, as `pnpm check`
+// does. REMOTENOTE first puts another pass on origin, as another host would;
+// NOTESREJECT makes origin refuse notes.
+function recordCheck() {
+  if (!prompt.includes('CHECKNOTE')) return;
+  const git = (...gitArgs) =>
+    execFileSync('git', gitArgs, { encoding: 'utf8' }).trim();
+  const ref = 'refs/notes/checks';
+  const origin = new URL(git('remote', 'get-url', 'origin')).pathname;
+  if (prompt.includes('REMOTENOTE')) {
+    git('notes', `--ref=${ref}`, 'add', '-m', 'remote pass', 'HEAD~1^{tree}');
+    git('push', '-q', '--no-verify', 'origin', `${ref}:${ref}`);
+    git('update-ref', '-d', ref);
+  }
+  if (prompt.includes('NOTESREJECT')) {
+    const hook = join(origin, 'hooks', 'pre-receive');
+    writeFileSync(
+      hook,
+      '#!/bin/sh\nif grep -q refs/notes/; then echo "notes refused" >&2; exit 1; fi\n',
+    );
+    chmodSync(hook, 0o755);
+  }
+  git('notes', `--ref=${ref}`, 'add', '-m', 'pnpm check passed', 'HEAD^{tree}');
 }
 
 // Delivers like a lead following rules.md: the mode decides what is pushed.

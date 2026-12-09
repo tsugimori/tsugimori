@@ -99,7 +99,9 @@ key, which must replace the old deploy key.
    commit against the remote: the reported branch must contain it, or, when that branch is gone or no longer has it,
    as after a merged pull request whose branch the platform deleted, the base branch must contain it and it must be
    the job's own commit (not on the base when the job started); the wake then says it is already merged instead of
-   reporting a delivery error. The gateway agent is woken with the result: the mode, the pushed branch and commit,
+   reporting a delivery error. After a delivery the remote has, the runner also pushes the project's record of full
+   check passes (`refs/notes/checks`), so the same tree is not checked again by a merge job or the launcher
+   ([details](../packages/runner/README.md#jobs)). The gateway agent is woken with the result: the mode, the pushed branch and commit,
    the pull or merge request URL, and the full error of a push or request that failed. The wake tells it to keep its
    report to the owner short: lead with the outcome (or a query's answer) and what the owner has to do or decide,
    give the delivery facts in a few lines, and leave out file-by-file detail, restated requirements and plans unless

@@ -579,6 +579,84 @@ export async function remoteContains(
   return null;
 }
 
+/** Notes on trees that passed a project's full check (`pnpm check`). */
+export const checksRef = 'refs/notes/checks';
+
+/**
+ * Pushes the mirror's record of full check passes (`refs/notes/checks`) to
+ * `origin`, so a later check of the same tree elsewhere, such as the
+ * launcher's build, can reuse it. When the remote has passes this mirror
+ * lacks, they are fetched and merged, keeping the lines of both sides
+ * (`cat_sort_uniq`), and the push is tried once more. Returns `none` when
+ * the mirror has no record, as in a project that does not write one; throws
+ * with git's full error when the push fails.
+ */
+export async function pushCheckNotes(
+  ctx: GitContext,
+  {
+    identity,
+    mirror,
+    remote,
+  }: {
+    identity: { email: string; name: string };
+    mirror: string;
+    remote: GitRemote;
+  },
+): Promise<'none' | 'pushed'> {
+  const exists = await run('git', ['rev-parse', '-q', '--verify', checksRef], {
+    cwd: mirror,
+    env: ctx.env(null),
+  });
+  if (exists.code !== 0) return 'none';
+  const env = ctx.env(remote);
+  const push = () =>
+    run('git', ['push', '-q', 'origin', `${checksRef}:${checksRef}`], {
+      cwd: mirror,
+      env,
+      timeoutMs: gitTimeoutMs,
+    });
+  const first = await push();
+  if (first.code === 0) return 'pushed';
+  const fetched = `${checksRef}-origin`;
+  try {
+    await runChecked(
+      'git',
+      ['fetch', '-q', 'origin', `+${checksRef}:${fetched}`],
+      {
+        cwd: mirror,
+        env,
+        timeoutMs: gitTimeoutMs,
+      },
+    );
+    await git(ctx, mirror, [
+      '-c',
+      `user.name=${identity.name}`,
+      '-c',
+      `user.email=${identity.email}`,
+      'notes',
+      `--ref=${checksRef}`,
+      'merge',
+      '-q',
+      '-s',
+      'cat_sort_uniq',
+      fetched,
+    ]);
+  } catch (error) {
+    throw new Error(`Pushing ${checksRef} failed:\n${first.stderr.trim()}`, {
+      cause: error,
+    });
+  } finally {
+    await run('git', ['update-ref', '-d', fetched], {
+      cwd: mirror,
+      env: ctx.env(null),
+    });
+  }
+  const second = await push();
+  if (second.code !== 0)
+    throw new Error(`Pushing ${checksRef} failed:\n${second.stderr.trim()}`);
+  return 'pushed';
+}
+
 /** Commits uncommitted changes to the salvage ref, then removes the worktree. */
 export async function removeWorktree(
   ctx: GitContext,

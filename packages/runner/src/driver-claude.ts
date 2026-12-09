@@ -35,9 +35,11 @@ import {
 } from './commit-identity.ts';
 import {
   addWorktree,
+  checksRef,
   collectResult,
   commitsWithoutCoAuthor,
   fetchMirror,
+  pushCheckNotes,
   remoteContains,
   removeWorktree,
 } from './git.ts';
@@ -1171,6 +1173,7 @@ export class ClaudeJob {
         });
       }
       result.pushed = await this.#checkDelivery(status, result.delivery);
+      if (result.pushed) await this.#pushCheckNotes(result.delivery);
       await this.#checkCoAuthor(tree, result, report?.base);
     }
     this.meta.state = status;
@@ -1226,6 +1229,39 @@ export class ClaudeJob {
       return problem(
         `The runner could not check origin/${delivery.ref}: ${detail}`,
       );
+    }
+  }
+
+  /**
+   * After a delivery the remote has, pushes the mirror's record of full
+   * check passes (`pushCheckNotes`), in every delivery mode. A failure is
+   * logged in full and noted in the delivery's error; the job still counts
+   * as delivered.
+   */
+  async #pushCheckNotes(delivery: RunnerJobResultMessage['delivery']) {
+    const { mirror, dispatch, fetchUrl = 'given' } = this.meta;
+    if (!mirror || !dispatch.repo) return;
+    try {
+      const pushed = await pushCheckNotes(this.#deps.git, {
+        identity: this.#deps.frameworkIdentity(),
+        mirror,
+        remote: { fetchUrl, repo: dispatch.repo },
+      });
+      if (pushed === 'pushed')
+        this.#deps.log('info', 'runner.check_notes_pushed', { jobId: this.id });
+    } catch (error) {
+      const detail = errorDetail(error);
+      this.#deps.log('error', 'runner.check_notes_failed', {
+        jobId: this.id,
+        detail,
+      });
+      if (delivery)
+        delivery.error = [
+          delivery.error,
+          `The runner could not push ${checksRef}, so later checks of the same tree run again: ${detail}`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
     }
   }
 
