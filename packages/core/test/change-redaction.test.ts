@@ -49,19 +49,19 @@ function writeCard(
   locale: Locale,
   action: 'rules.write' | 'workspace.write',
   path: string,
-  before: string,
-  after: string,
+  before: string | undefined,
+  after: string | undefined,
 ) {
   const workspace = mkdtempSync(join(tmpdir(), 'change-redaction-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const workdir = chatDirectory(workspace, chat);
   mkdirSync(join(workdir, path, '..'), { recursive: true });
-  writeFileSync(join(workdir, path), before);
+  if (before !== undefined) writeFileSync(join(workdir, path), before);
   return contentWriteCard(
     workspace,
     chat,
     action,
-    { path, text: after },
+    after === undefined ? { path, delete: true } : { path, text: after },
     locale,
     redact,
   )!;
@@ -187,5 +187,80 @@ test('redaction never moves a place into the count, and the full content hides s
     assert.equal(shown(card.preview.text) + count(card.preview.text), places);
     assert.equal(count(card.preview.text), count(plain.preview!.text));
     assert.ok(card.preview.text.endsWith(labels[locale].inFile));
+  }
+});
+
+test('new and deleted files without secrets look as before context and redaction', (t) => {
+  for (const [locale, rule, file, created, deleted] of [
+    [
+      'en',
+      'Add rule file',
+      'Add file',
+      ' (new file)',
+      'Delete rule file\nrules/old.md (delete this file)',
+    ],
+    [
+      'zh-TW',
+      '新增規則檔',
+      '新增檔案',
+      '（新檔案）',
+      '刪除規則檔\nrules/old.md（刪除這個檔案）',
+    ],
+  ] as const) {
+    const content = '# Tone\n\nLead with the result. Keep replies short.\n';
+    assert.deepEqual(
+      writeCard(t, locale, 'rules.write', 'rules/tone.md', undefined, content),
+      {
+        description: {
+          text: `${rule}\nrules/tone.md${created}\n\n${content.trimEnd()}`,
+          code: [],
+        },
+      },
+    );
+    assert.deepEqual(
+      writeCard(t, locale, 'workspace.write', 'notes.md', undefined, content),
+      {
+        description: {
+          text: `${file}\nnotes.md${created}\n\n${content.trimEnd()}`,
+          code: [],
+        },
+      },
+    );
+    assert.deepEqual(
+      writeCard(t, locale, 'rules.write', 'rules/old.md', content, undefined),
+      { description: { text: deleted, code: [] } },
+    );
+  }
+});
+
+test('changes that only replace secrets keep the same count when the card is shortened', () => {
+  const lines = Array.from(
+    { length: 20 },
+    (_, index) => `Line ${index} ${'y'.repeat(200)} uses ${secret}.`,
+  );
+  const before = lines.join('\n\n') + '\n';
+  const after = before.replaceAll(secret, 'sk-replaced-token');
+  const files: FileChange[] = [{ path: 'notes.md', before, after }];
+  const count = (text: string) =>
+    Number(
+      /(\d+) more changes?|還有 (\d+) 處/.exec(text)?.slice(1).find(Boolean),
+    );
+  for (const locale of locales) {
+    const plain = changeCard({ files, locale, noun: 'file' });
+    const hidden = changeCard({
+      context: true,
+      files,
+      locale,
+      noun: 'file',
+      redact,
+    });
+    assert.ok(plain.preview && hidden.preview);
+    assert.equal(count(hidden.preview.text), count(plain.preview.text));
+    // Every place is in the full content, each marked as redacted.
+    assert.equal(
+      hidden.description.text.split(labels[locale].masked).length - 1,
+      20,
+    );
+    assert.doesNotMatch(hidden.description.text, new RegExp(secret));
   }
 });

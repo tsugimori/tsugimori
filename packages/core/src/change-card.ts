@@ -487,121 +487,138 @@ export function changeCard({
     prose,
   });
 
-  const sections = files.map(({ path, before, after }): Section => {
-    const prose = isProse(path);
-    const show = (text: string, markers: boolean) =>
-      prose ? proseText(text, markers) : codeText(text);
-    const plain = { path: redact(path), found: [], suffix: '' };
-    if (after === undefined)
-      return before === undefined
-        ? { ...plain, suffix: c.unchanged, places: [], count: 0 }
-        : { ...plain, suffix: c.deletedFile, places: [], count: 1 };
-    if (before === undefined)
-      return {
-        ...plain,
-        suffix: c.newFile,
-        places: [
-          { parts: [block(show(redact(after), true), prose)], context: [] },
-        ],
-        count: 1,
-      };
-    if (before === null)
-      return {
-        ...plain,
-        places: [
-          {
-            parts: [
-              field(c.before, c.notText, true),
-              field(c.after, show(redact(after), true), prose),
-            ],
-            context: [],
-          },
-        ],
-        count: 1,
-      };
-    const found = context ? paragraphs(before) : [];
-    const places = changeHunks(before, after, prose).map((hunk): Place => {
-      const place = (parts: Part[]) => ({
-        parts,
-        context: context ? contextOf(hunk, found) : [],
-      });
-      let removed = show(redact(hunk.removed), false);
-      let added = show(redact(hunk.added), false);
-      // Keep the markers when the change is only in a marker.
-      if (removed === added) {
-        removed = show(redact(hunk.removed), true);
-        added = show(redact(hunk.added), true);
-      }
-      if (removed === added) {
-        // A change only inside redacted text still shows as a place.
-        if (show(hunk.removed, true) !== show(hunk.added, true))
-          return place([
-            field(c.before, removed, prose),
+  // Sections built with a redaction; the cards also build them without one
+  // to decide which places fit.
+  const build = (redact: (text: string) => string) =>
+    files.map(({ path, before, after }): Section => {
+      const prose = isProse(path);
+      const show = (text: string, markers: boolean) =>
+        prose ? proseText(text, markers) : codeText(text);
+      const plain = { path: redact(path), found: [], suffix: '' };
+      if (after === undefined)
+        return before === undefined
+          ? { ...plain, suffix: c.unchanged, places: [], count: 0 }
+          : { ...plain, suffix: c.deletedFile, places: [], count: 1 };
+      if (before === undefined)
+        return {
+          ...plain,
+          suffix: c.newFile,
+          places: [
+            { parts: [block(show(redact(after), true), prose)], context: [] },
+          ],
+          count: 1,
+        };
+      if (before === null)
+        return {
+          ...plain,
+          places: [
             {
-              ...field(c.after, added, prose),
-              suffix: c.redactedChange,
+              parts: [
+                field(c.before, c.notText, true),
+                field(c.after, show(redact(after), true), prose),
+              ],
+              context: [],
+            },
+          ],
+          count: 1,
+        };
+      const found = context ? paragraphs(before) : [];
+      const places = changeHunks(before, after, prose).map((hunk): Place => {
+        const place = (parts: Part[]) => ({
+          parts,
+          context: context ? contextOf(hunk, found) : [],
+        });
+        let removed = show(redact(hunk.removed), false);
+        let added = show(redact(hunk.added), false);
+        // Keep the markers when the change is only in a marker.
+        if (removed === added) {
+          removed = show(redact(hunk.removed), true);
+          added = show(redact(hunk.added), true);
+        }
+        if (removed === added) {
+          // A change only inside redacted text still shows as a place.
+          if (show(hunk.removed, true) !== show(hunk.added, true))
+            return place([
+              field(c.before, removed, prose),
+              {
+                ...field(c.after, added, prose),
+                suffix: c.redactedChange,
+              },
+            ]);
+          return place([block('', true)]);
+        }
+        if (!hunk.removed.trim()) {
+          const anchor = hunk.anchor && anchorText(redact(hunk.anchor), prose);
+          return place([
+            block(
+              added,
+              prose,
+              (anchor ? c.addAfter(anchor) : c.addAtStart) + '\n',
+            ),
+          ]);
+        }
+        if (!hunk.added.trim())
+          return place([field(c.removed, removed, prose)]);
+        // Within one sentence, only inserting or only removing one run of text
+        // shows that run and where it goes.
+        const edit =
+          prose &&
+          changeUnits(removed, true).filter((unit) => unit.trim()).length ===
+            1 &&
+          changeUnits(added, true).filter((unit) => unit.trim()).length === 1
+            ? sentenceEdit(removed, added)
+            : undefined;
+        if (edit?.added)
+          return place([
+            {
+              prefix:
+                (edit.before
+                  ? c.addBefore(edit.anchor)
+                  : c.addAfter(edit.anchor)) +
+                m.separator.slice(m.separator.trimEnd().length),
+              text: edit.run,
+              code: false,
+              prose,
             },
           ]);
-        return place([block('', true)]);
-      }
-      if (!hunk.removed.trim()) {
-        const anchor = hunk.anchor && anchorText(redact(hunk.anchor), prose);
+        if (edit)
+          return place([
+            {
+              prefix: c.removed + m.separator,
+              text: edit.run,
+              suffix: edit.before
+                ? c.removedBefore(edit.anchor)
+                : c.removedAfter(edit.anchor),
+              code: false,
+              prose,
+            },
+          ]);
         return place([
-          block(
-            added,
-            prose,
-            (anchor ? c.addAfter(anchor) : c.addAtStart) + '\n',
-          ),
+          field(c.before, removed, prose),
+          field(c.after, added, prose),
         ]);
-      }
-      if (!hunk.added.trim()) return place([field(c.removed, removed, prose)]);
-      // Within one sentence, only inserting or only removing one run of text
-      // shows that run and where it goes.
-      const edit =
-        prose &&
-        changeUnits(removed, true).filter((unit) => unit.trim()).length === 1 &&
-        changeUnits(added, true).filter((unit) => unit.trim()).length === 1
-          ? sentenceEdit(removed, added)
-          : undefined;
-      if (edit?.added)
-        return place([
-          {
-            prefix:
-              (edit.before
-                ? c.addBefore(edit.anchor)
-                : c.addAfter(edit.anchor)) +
-              m.separator.slice(m.separator.trimEnd().length),
-            text: edit.run,
-            code: false,
-            prose,
-          },
-        ]);
-      if (edit)
-        return place([
-          {
-            prefix: c.removed + m.separator,
-            text: edit.run,
-            suffix: edit.before
-              ? c.removedBefore(edit.anchor)
-              : c.removedAfter(edit.anchor),
-            code: false,
-            prose,
-          },
-        ]);
-      return place([
-        field(c.before, removed, prose),
-        field(c.after, added, prose),
-      ]);
+      });
+      return {
+        path: redact(path),
+        before,
+        found,
+        suffix: places.length ? '' : c.unchanged,
+        places,
+        count: places.length,
+      };
     });
-    return {
-      path: redact(path),
-      before,
-      found,
-      suffix: places.length ? '' : c.unchanged,
-      places,
-      count: places.length,
-    };
-  });
+  const sections = build(redact);
+  // Which places fit, and the count of the rest, are measured on the
+  // original text, so redaction never changes them.
+  const original = build((text) => text);
+  const sizes = new Map(
+    sections.flatMap(({ places }, index) =>
+      places.map((place, position) => [
+        place,
+        renderParts(original[index]!.places[position]!.parts).text.length,
+      ]),
+    ),
+  );
 
   // The places in order, numbered from 1 across files.
   const numbered = sections.flatMap(({ places }) => places);
@@ -693,6 +710,14 @@ export function changeCard({
     ],
   );
   const plainFull = render(heading(summary), allPieces, false).done();
+  const originalFull = render(
+    heading(fullSummary),
+    original.flatMap(({ path, suffix, places }, index): Piece[] => [
+      { label: start(index, path + suffix) },
+      ...places.map((place) => ({ place, text: renderParts(place.parts) })),
+    ]),
+    false,
+  ).done();
   // The full content numbers the places and lists all their context.
   const description =
     (withContext &&
@@ -706,12 +731,14 @@ export function changeCard({
   // The card without numbers or context decides which places it shows.
   let pieces = allPieces;
   let more = '';
-  if (!fits(plainFull)) {
+  if (!fits(originalFull)) {
     const total = sections.reduce((sum, { count }) => sum + count, 0);
     // Leave room for the count line, which is shorter than this in every locale.
     const room = approvalContentLimit - 32;
     const head = heading(summary && capped(summary, cardSummaryLimit));
-    let length = head.length;
+    let length = heading(
+      fullSummary && capped(fullSummary, cardSummaryLimit),
+    ).length;
     pieces = [];
     let shown = 0;
     fill: for (const [
@@ -719,27 +746,32 @@ export function changeCard({
       { path, suffix, places, count },
     ] of sections.entries()) {
       const label = start(index, capped(path, cardPathLimit) + suffix);
+      const labelLength = start(
+        index,
+        capped(original[index]!.path, cardPathLimit) + suffix,
+      ).length;
       if (!places.length) {
-        if (length + label.length > room) break;
+        if (length + labelLength > room) break;
         pieces.push({ label });
-        length += label.length;
+        length += labelLength;
         shown += count;
         continue;
       }
       for (const [position, place] of places.entries()) {
-        const next = (position ? 0 : label.length) + 2;
+        const next = (position ? 0 : labelLength) + 2;
         const text = renderParts(place.parts);
+        const size = sizes.get(place)!;
         const left = room - length - next;
         if (!position) pieces.push({ label });
-        if (text.text.length <= left) {
+        if (size <= left) {
           pieces.push({ place, text });
-          length += next + text.text.length;
+          length += next + size;
           shown++;
           continue;
         }
         // Only a first place longer than a card shows its start; any other
         // place that does not fit is counted.
-        if (shown || text.text.length <= approvalContentLimit) {
+        if (shown || size <= approvalContentLimit) {
           if (!position) pieces.pop();
           break fill;
         }
@@ -763,6 +795,9 @@ export function changeCard({
     };
   }
   if (fits(description)) return { description };
+  // Every place fits, measured on the original text, so the card lists them
+  // all even when redaction made the text longer.
+  if (!withContext) return { description, preview: description };
   // The places fit, but not with their numbers and context.
   return {
     description,

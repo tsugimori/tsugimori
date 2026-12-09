@@ -75,8 +75,10 @@ import { sessionScope } from '../src/agent-run.ts';
 import {
   approvalContentLimit,
   approvalMessages,
+  approvalPrompt,
   sandboxApprovalOptions,
 } from '../src/approval-messages.ts';
+import { changeCard } from '../src/change-card.ts';
 import {
   decideTrigger,
   Gateway,
@@ -86,6 +88,7 @@ import {
 import { OutboundRate } from '../src/outbound-rate.ts';
 import { noActionsSummary } from '../src/rerun-summary.ts';
 import { requestedPackages } from '../src/sandbox-packages.ts';
+import { secretRedactor } from '../src/tool-details.ts';
 import {
   adapterId,
   chat,
@@ -17199,6 +17202,8 @@ test('rules.write cards and their full content hide secrets, workspace.edit card
   const newRule =
     `${paragraph.replace('short', 'brief')}\n\nOther advice.\n` +
     `Notes ${'x'.repeat(4000)} with ${secret}.\n`;
+  const key = `Use the key ${secret} for the API.\n`;
+  const swapped = 'Use the key sk-new-fixture-token for the API.\n';
   const f = await fixture(
     t,
     async function* (request) {
@@ -17207,6 +17212,10 @@ test('rules.write cards and their full content hide secrets, workspace.edit card
         await request.tools
           .find(({ name }) => name === 'rules.write')!
           .run({ path: 'rules/api.md', text: newRule });
+      if (prompt === 'swap secret')
+        await request.tools
+          .find(({ name }) => name === 'rules.write')!
+          .run({ path: 'rules/key.md', text: swapped });
       if (prompt === 'edit soul')
         await request.tools
           .find(({ name }) => name === 'workspace.edit')!
@@ -17270,6 +17279,41 @@ test('rules.write cards and their full content hide secrets, workspace.edit card
     newRule,
   );
 
+  // A change that only swaps a secret still shows as a place, and approving
+  // it writes the original text.
+  await writeFile(join(workdir, 'rules', 'key.md'), key);
+  before = sent.length;
+  await f.platform.emit(
+    inbound('swap', 'swap secret', {
+      ...group,
+      userId: 'member',
+      mentionsBot: true,
+    }),
+  );
+  await f.gateway.idle();
+  const swap = sent.slice(before).find(({ buttons }) => buttons);
+  assert.ok(swap);
+  assert.ok(
+    swap.text.endsWith(
+      'Content:\nEdit rule file\nrules/key.md\n\n' +
+        'Before: Use the key [redacted] for the API.\n' +
+        'After: Use the key [redacted] for the API. (changed content redacted)',
+    ),
+    swap.text,
+  );
+  await f.platform.emit({
+    type: 'callback',
+    chatId: swap.chatId,
+    messageId: swap.messageId,
+    callbackId: swap.buttons![0]!.id,
+    userId: 'owner',
+  });
+  await f.gateway.idle();
+  assert.equal(
+    await readFile(join(workdir, 'rules', 'key.md'), 'utf8'),
+    swapped,
+  );
+
   // The owner's workspace edit card shows the same text as written.
   before = sent.length;
   await f.platform.emit(inbound('soul', 'edit soul'));
@@ -17277,6 +17321,94 @@ test('rules.write cards and their full content hide secrets, workspace.edit card
   const edit = sent.slice(before).find(({ buttons }) => buttons);
   assert.ok(edit);
   assert.ok(edit.text.endsWith('Change 1\n' + paragraph), edit.text);
+});
+
+test('a card that redaction makes longer than 3,500 characters lists every place and is split with the buttons last', async (t) => {
+  // A short secret becomes the longer "[redacted]", so the redacted card is
+  // longer than the original text that decided which places fit.
+  const secret = 'k3y9';
+  const redact = secretRedactor({ config: {} as Config }, [secret]);
+  const count = 60;
+  const before =
+    Array.from(
+      { length: count },
+      (_, index) => `Item ${index} uses ${secret}.`,
+    ).join('\n\n') + '\n';
+  const after = before.replaceAll(secret, 'sk-zz');
+  const plain = changeCard({
+    files: [{ path: 'rules/keys.md', before, after }],
+    locale: 'en',
+    noun: 'rule',
+  });
+  assert.ok(plain.description.text.length <= approvalContentLimit);
+  const card = changeCard({
+    context: true,
+    files: [{ path: 'rules/keys.md', before, after }],
+    locale: 'en',
+    noun: 'rule',
+    redact,
+  });
+  assert.ok(card.preview);
+  // No place moves into a count: all are on the card, and only the context
+  // points to the full content.
+  assert.doesNotMatch(card.preview.text, /more change/);
+  assert.equal(
+    card.preview.text.split(' (changed content redacted)').length - 1,
+    count,
+  );
+  assert.ok(card.preview.text.endsWith('\n\n(context in the .txt above)'));
+  assert.ok(card.preview.text.length > 4096);
+  assert.doesNotMatch(card.preview.text, new RegExp(secret));
+
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const prompt = approvalPrompt({
+    chat,
+    locale: 'en',
+    mentionSyntax: undefined,
+    request: {
+      action: 'rules.write',
+      resource: { type: 'path', path: '/workspace/rules/keys.md' },
+      ...card,
+    },
+    store,
+    useButtons: true,
+    workspace: '/workspace',
+  });
+  const calls: Record<string, unknown>[] = [];
+  let nextId = 1;
+  const telegram = new TelegramAdapter(
+    {
+      async fetch(input, init) {
+        const method = String(input).split('/').at(-1)!;
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === 'getMe') return ok({ id: 42, username: 'card_bot' });
+        if (method === 'getUpdates')
+          return delay(60_000, ok([]), { signal: init?.signal ?? undefined });
+        calls.push(JSON.parse(String(init?.body)));
+        return ok({ message_id: nextId++ });
+      },
+    },
+    adapterId,
+    '1:fake',
+  );
+  await telegram.start({ emit: async () => {} });
+  t.after(() => telegram.stop());
+  await telegram.send({
+    approval: true,
+    chatId: '-1001',
+    text: prompt.text,
+    entities: prompt.entities.length ? prompt.entities : undefined,
+    parseTextMentions: false,
+    buttons: [
+      { id: 'approval:once:a', label: 'Approve' },
+      { id: 'approval:deny:a', label: 'Deny' },
+    ],
+  });
+  assert.ok(calls.length > 1);
+  assert.equal(calls.map(({ text }) => text).join(''), prompt.text);
+  assert.ok(calls.slice(0, -1).every(({ reply_markup }) => !reply_markup));
+  assert.ok(calls.at(-1)?.reply_markup);
 });
 
 test('a workspace.edit card collapses its context only where the card platform declares it can', async (t) => {
