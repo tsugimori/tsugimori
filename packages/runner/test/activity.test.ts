@@ -13,14 +13,16 @@ import {
   isFinalState,
   withoutCd,
 } from '../src/driver-claude.ts';
-import { driverDeps, runnerFixture, until } from './helpers.ts';
+import { driverDeps, runnerFixture, uniqueJobId, until } from './helpers.ts';
 
 type Event = Parameters<DriverDeps['emit']>[0];
 
 const minute = 60_000;
 const start = Date.parse('2026-01-05T10:00:00.000Z');
 
-function dispatch(jobId: string): RunnerDispatch {
+/** A dispatch for the job `name`, under a `uniqueJobId`. */
+function dispatch(name: string): RunnerDispatch {
+  const jobId = uniqueJobId(name);
   return {
     type: 'job.dispatch',
     requestId: `request-${jobId}`,
@@ -134,7 +136,7 @@ test('a foreground command with only heartbeats is quiet; liveness still counts 
     }),
   );
   assert.deepEqual(await at(1), {
-    jobId: 'fg',
+    jobId: job.id,
     quietMs: 0,
     stallId: '2',
     command: {
@@ -167,7 +169,7 @@ test('a foreground command with only heartbeats is quiet; liveness still counts 
 });
 
 test('background tasks count once the turn ended; the oldest is the one shown', async () => {
-  const { at, write } = await runningJob('bg');
+  const { at, job, write } = await runningJob('bg');
   await write(
     toolUse(1, 'bash-bg', 'Bash', {
       command: 'corepack pnpm check',
@@ -208,7 +210,7 @@ test('background tasks count once the turn ended; the oldest is the one shown', 
   await at(3);
   const activity = await at(20);
   assert.deepEqual(activity, {
-    jobId: 'bg',
+    jobId: job.id,
     quietMs: 17 * minute,
     stallId: activity?.stallId,
     command: {

@@ -20,7 +20,20 @@ import { driverLimits } from '../src/driver-claude.ts';
 import { directRunMinTimeoutMs } from '../src/exec.ts';
 import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
-import { hostIdentity, identity, runnerFixture, until } from './helpers.ts';
+import {
+  hostIdentity,
+  identity,
+  runnerFixture,
+  uniqueJobId,
+  until,
+} from './helpers.ts';
+
+/** The `uniqueJobId` of the job `name`, the same for every use in this file. */
+const ids = new Map<string, string>();
+const id = (name: string) => {
+  if (!ids.has(name)) ids.set(name, uniqueJobId(name));
+  return ids.get(name)!;
+};
 
 // A cancelled fake lead ends at once; check for that often instead of twice a
 // second.
@@ -152,7 +165,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
     gw.send({
       type: 'job.dispatch',
       requestId: 'request-1',
-      jobId: 'job-1',
+      jobId: id('job-1'),
       label: 'test',
       repo: fixture.repo,
       base: 'main',
@@ -197,7 +210,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
     gw.send({
       type: 'job.dispatch',
       requestId: 'request-1',
-      jobId: 'job-1',
+      jobId: id('job-1'),
       label: 'test',
       repo: fixture.repo,
       base: 'main',
@@ -232,7 +245,7 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
     assert.ok(secondHello?.type === 'hello');
     assert.deepEqual(
       secondHello.jobs.map((job) => [job.jobId, job.state]),
-      [['job-1', 'done']],
+      [[id('job-1'), 'done']],
     );
     const count = gw.received.length;
     gw.send({
@@ -242,13 +255,13 @@ test('the runner says hello, takes a dispatch, streams events and drops acked on
       gatewaySha: 'abc123',
       heartbeatSec: 30,
       locale: 'en',
-      reconcile: { keep: ['job-1'], cancel: [] },
+      reconcile: { keep: [id('job-1')], cancel: [] },
     });
     await until(() =>
       gw.received.slice(count).some((message) => message.type === 'job.result'),
     );
     const last = events.at(-1)!;
-    gw.send({ type: 'ack', jobId: 'job-1', seq: last.seq });
+    gw.send({ type: 'ack', jobId: id('job-1'), seq: last.seq });
     await until(async () => {
       const { Outbox } = await import('../src/outbox.ts');
       return (await new Outbox(fixture.paths.outbox).pending()).length === 0;
@@ -431,29 +444,29 @@ test('a pending update lets new jobs start beside a running one until the drain 
     await until(() => gw.sockets.length === 1);
     gw.send(welcome());
     await until(() => gw.received.some((m) => m.type === 'capacity'));
-    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
-    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    gw.send(dispatch(fixture.repo, id('long'), 'SLEEP'));
+    await until(() => jobEvent(gw.received, id('long'), 'job.started'));
     gw.send(welcome({ required: false, sha: 'def456' }));
     // A new job starts on the current revision while another runs.
-    gw.send(dispatch(fixture.repo, 'quick', 'Add the feature'));
-    await until(() => jobEvent(gw.received, 'quick', 'job.result'));
-    assert.equal(queuedUpdating(gw.received, 'quick'), false);
+    gw.send(dispatch(fixture.repo, id('quick'), 'Add the feature'));
+    await until(() => jobEvent(gw.received, id('quick'), 'job.result'));
+    assert.equal(queuedUpdating(gw.received, id('quick')), false);
     assert.deepEqual(held.calls, []);
     // Past the drain limit new jobs wait until the runner drained and updated.
     skew = 10_000;
-    gw.send(dispatch(fixture.repo, 'late', 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, 'late'));
-    assert.equal(jobEvent(gw.received, 'late', 'job.started'), false);
+    gw.send(dispatch(fixture.repo, id('late'), 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, id('late')));
+    assert.equal(jobEvent(gw.received, id('late'), 'job.started'), false);
     gw.send({
       type: 'job.cancel',
       requestId: 'cancel-long',
-      jobId: 'long',
+      jobId: id('long'),
       reason: 'user',
     });
     await until(() => held.calls.length === 1);
-    assert.equal(jobEvent(gw.received, 'late', 'job.started'), false);
+    assert.equal(jobEvent(gw.received, id('late'), 'job.started'), false);
     held.release();
-    await until(() => jobEvent(gw.received, 'late', 'job.result'));
+    await until(() => jobEvent(gw.received, id('late'), 'job.result'));
     assert.deepEqual(held.calls, ['def456']);
   } finally {
     held.release();
@@ -474,11 +487,11 @@ test('with no job running a pending update goes before new jobs', async () => {
     await until(() => gw.sockets.length === 1);
     gw.send(welcome({ required: false, sha: 'def456' }));
     await until(() => held.calls.length === 1);
-    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, 'next'));
-    assert.equal(jobEvent(gw.received, 'next', 'job.started'), false);
+    gw.send(dispatch(fixture.repo, id('next'), 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, id('next')));
+    assert.equal(jobEvent(gw.received, id('next'), 'job.started'), false);
     held.release();
-    await until(() => jobEvent(gw.received, 'next', 'job.result'));
+    await until(() => jobEvent(gw.received, id('next'), 'job.result'));
   } finally {
     held.release();
     loop.stop();
@@ -498,21 +511,21 @@ test('a required update holds new jobs even while others run', async () => {
     await until(() => gw.sockets.length === 1);
     gw.send(welcome());
     await until(() => gw.received.some((m) => m.type === 'capacity'));
-    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
-    await until(() => jobEvent(gw.received, 'long', 'job.started'));
+    gw.send(dispatch(fixture.repo, id('long'), 'SLEEP'));
+    await until(() => jobEvent(gw.received, id('long'), 'job.started'));
     gw.send(welcome({ required: true, sha: 'def456' }));
     // A required update does not wait for the running job.
     await until(() => held.calls.length === 1);
-    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, 'next'));
-    assert.equal(jobEvent(gw.received, 'next', 'job.started'), false);
+    gw.send(dispatch(fixture.repo, id('next'), 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, id('next')));
+    assert.equal(jobEvent(gw.received, id('next'), 'job.started'), false);
     gw.send({
       type: 'job.cancel',
       requestId: 'cancel-long',
-      jobId: 'long',
+      jobId: id('long'),
       reason: 'user',
     });
-    await until(() => jobEvent(gw.received, 'long', 'job.result'));
+    await until(() => jobEvent(gw.received, id('long'), 'job.result'));
   } finally {
     held.release();
     loop.stop();
@@ -566,8 +579,8 @@ test('runner.git changes runner.json and the identity of the next job', async ()
       (await readRunnerConfig(fixture.paths)).git.name,
       'Renamed Runner',
     );
-    gw.send(dispatch(fixture.repo, 'renamed', 'Add the feature'));
-    await until(() => jobEvent(gw.received, 'renamed', 'job.result'));
+    gw.send(dispatch(fixture.repo, id('renamed'), 'Add the feature'));
+    await until(() => jobEvent(gw.received, id('renamed'), 'job.result'));
     assert.equal(
       execFileSync(
         'git',
@@ -575,7 +588,7 @@ test('runner.git changes runner.json and the identity of the next job', async ()
           'log',
           '-1',
           '--format=%an <%ae>|%cn <%ce>',
-          'refs/heads/tsugimori/renamed',
+          `refs/heads/tsugimori/${id('renamed')}`,
         ],
         { cwd: fixture.origin, encoding: 'utf8' },
       ).trim(),
@@ -619,13 +632,13 @@ test('jobs continue their event numbers after the runner restarts for an update'
     gw.send(welcome());
     await until(() => gw.received.some((m) => m.type === 'capacity'));
     // One job runs and one waits for the update, as when a runner updates.
-    gw.send(dispatch(fixture.repo, 'long', 'SLEEP'));
+    gw.send(dispatch(fixture.repo, id('long'), 'SLEEP'));
     // The long job's last event before the restart is its first progress.
-    await until(() => jobEvent(gw.received, 'long', 'job.progress'));
+    await until(() => jobEvent(gw.received, id('long'), 'job.progress'));
     gw.send(welcome({ required: true, sha: 'def456' }));
     await until(() => held.calls.length === 1);
-    gw.send(dispatch(fixture.repo, 'next', 'Add the feature'));
-    await until(() => queuedUpdating(gw.received, 'next'));
+    gw.send(dispatch(fixture.repo, id('next'), 'Add the feature'));
+    await until(() => queuedUpdating(gw.received, id('next')));
     // The gateway acknowledged everything before the restart, also what the
     // running job sends meanwhile.
     await until(
@@ -658,28 +671,28 @@ test('jobs continue their event numbers after the runner restarts for an update'
       gatewaySha: 'def456',
       heartbeatSec: 30,
       locale: 'en',
-      reconcile: { keep: ['long', 'next'], cancel: [] },
+      reconcile: { keep: [id('long'), id('next')], cancel: [] },
     });
     await until(() =>
       events()
         .slice(before)
-        .some((e) => e.jobId === 'next' && e.type === 'job.result'),
+        .some((e) => e.jobId === id('next') && e.type === 'job.result'),
     );
     gw.send({
       type: 'job.cancel',
       requestId: 'cancel-long',
-      jobId: 'long',
+      jobId: id('long'),
       reason: 'user',
     });
     await until(() =>
       events()
         .slice(before)
-        .some((e) => e.jobId === 'long' && e.type === 'job.result'),
+        .some((e) => e.jobId === id('long') && e.type === 'job.result'),
     );
     // Every job's events are numbered 1, 2, 3, … and no number names two
     // events, so none collides with one the gateway stored before the restart.
     // A resent event repeats its number with the same type.
-    for (const jobId of ['long', 'next']) {
+    for (const jobId of [id('long'), id('next')]) {
       const types = new Map<number, string>();
       for (const event of events().filter((e) => e.jobId === jobId)) {
         assert.equal(
@@ -698,7 +711,7 @@ test('jobs continue their event numbers after the runner restarts for an update'
     assert.ok(
       events()
         .slice(before)
-        .some((e) => e.jobId === 'next' && e.type === 'job.started'),
+        .some((e) => e.jobId === id('next') && e.type === 'job.started'),
     );
     // The hello reports the numbers used before the restart: everything
     // received before it came from the first runner, which may have sent the
@@ -713,14 +726,16 @@ test('jobs continue their event numbers after the runner restarts for an update'
       );
     assert.deepEqual(
       hello.jobs.map((job) => [job.jobId, job.seq]).sort(),
-      ['long', 'next'].map((jobId) => [
-        jobId,
-        Math.max(
-          ...fromFirst
-            .filter((event) => event.jobId === jobId)
-            .map((event) => event.seq),
-        ),
-      ]),
+      [id('long'), id('next')]
+        .map((jobId) => [
+          jobId,
+          Math.max(
+            ...fromFirst
+              .filter((event) => event.jobId === jobId)
+              .map((event) => event.seq),
+          ),
+        ])
+        .sort(),
     );
   } finally {
     held.release();
@@ -740,9 +755,9 @@ test('activity reports running jobs with the command redacted before it is clipp
     await until(() => gw.sockets.length === 1);
     gw.send(welcome());
     await until(() => gw.received.some((m) => m.type === 'capacity'));
-    gw.send(dispatch(fixture.repo, 'quiet', 'SLEEP'));
-    await until(() => jobEvent(gw.received, 'quiet', 'job.started'));
-    const job = loop.jobs.get('quiet')!;
+    gw.send(dispatch(fixture.repo, id('quiet'), 'SLEEP'));
+    await until(() => jobEvent(gw.received, id('quiet'), 'job.started'));
+    const job = loop.jobs.get(id('quiet'))!;
     // The fake lead opens its own Bash call `t` and then only sleeps. Wait
     // until the runner has read it, so `b1` below is the latest open call.
     await until(
@@ -770,7 +785,7 @@ test('activity reports running jobs with the command redacted before it is clipp
     assert.ok(sent?.type === 'activity');
     assert.equal(sent.jobs.length, 1);
     const [activity] = sent.jobs;
-    assert.equal(activity?.jobId, 'quiet');
+    assert.equal(activity?.jobId, id('quiet'));
     assert.equal(activity?.turnEnded, false);
     assert.equal(activity?.command?.text, `${'x'.repeat(190)} [REDACTE…`);
     assert.equal([...(activity?.command?.text ?? '')].length, 200);
@@ -846,10 +861,10 @@ test('activity reports running jobs with the command redacted before it is clipp
     gw.send({
       type: 'job.cancel',
       requestId: 'cancel-quiet',
-      jobId: 'quiet',
+      jobId: id('quiet'),
       reason: 'user',
     });
-    await until(() => jobEvent(gw.received, 'quiet', 'job.result'));
+    await until(() => jobEvent(gw.received, id('quiet'), 'job.result'));
     // A finished job reports nothing.
     const count = gw.received.length;
     loop.reportActivity();

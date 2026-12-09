@@ -16,19 +16,21 @@ import {
   testTail,
 } from '../src/driver-claude.ts';
 import { mirrorPath, salvageRef } from '../src/git.ts';
-import { driverDeps, runnerFixture, until } from './helpers.ts';
+import { driverDeps, runnerFixture, uniqueJobId, until } from './helpers.ts';
 
 type Event = Parameters<DriverDeps['emit']>[0];
 
 const saved = { ...driverLimits };
 afterEach(() => Object.assign(driverLimits, saved));
 
+/** A dispatch for the job `name`, under a `uniqueJobId`. */
 function dispatch(
   repo: string,
-  jobId: string,
+  name: string,
   prompt: string,
   delivery: RunnerDispatch['delivery'] = 'branch',
 ): RunnerDispatch {
+  const jobId = uniqueJobId(name);
   return {
     type: 'job.dispatch',
     requestId: `request-${jobId}`,
@@ -36,7 +38,8 @@ function dispatch(
     label: 'test',
     repo,
     base: 'main',
-    branch: `tsugimori/test-${jobId}`,
+    // Each fixture has its own origin, so the name alone is unique there.
+    branch: `tsugimori/test-${name}`,
     prompt,
     agent: { kind: 'claude' },
     timeoutMs: 60_000,
@@ -120,7 +123,7 @@ test('a job runs to done, captures the session and reports what the lead pushed'
   const call = JSON.parse(
     (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
   ) as { tmpdir: string };
-  assert.equal(call.tmpdir, '/tmp/tsugimori-job-done');
+  assert.equal(call.tmpdir, `/tmp/tsugimori-${job.id.slice(0, 8)}`);
   await assert.rejects(access(call.tmpdir));
 });
 
@@ -211,7 +214,7 @@ test('a refused push reaches the result with the full error and keeps the work',
     /Permission to owner\/app\.git denied to deploy key\nfatal: Could not read from remote repository\./,
   );
   // Unpushed work is salvaged.
-  execFileSync('git', ['rev-parse', salvageRef('job-denied')], {
+  execFileSync('git', ['rev-parse', salvageRef(job.id)], {
     cwd: mirrorPath(fixture.paths, fixture.repo),
   });
 });
@@ -569,7 +572,7 @@ test('cancel kills the process group and salvages uncommitted work', async () =>
   const mirror = mirrorPath(fixture.paths, fixture.repo);
   const files = execFileSync(
     'git',
-    ['ls-tree', '-r', '--name-only', salvageRef('job-cancel')],
+    ['ls-tree', '-r', '--name-only', salvageRef(job.id)],
     { cwd: mirror },
   ).toString();
   assert.match(files, /unsaved\.txt/);

@@ -6,7 +6,6 @@ import type {
 import { coAuthorMissing } from '@tsugimori/core/runner-protocol';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import {
   access,
@@ -41,6 +40,7 @@ import {
   hostIdentity as host,
   identity,
   runnerFixture,
+  uniqueJobId,
   until,
 } from './helpers.ts';
 
@@ -504,11 +504,7 @@ function dispatch(
 }
 
 /**
- * Runs one job through the driver with the fake lead. The job ID starts with
- * a random part because the lead's `TMPDIR` is `/tmp/tsugimori-` plus the
- * first 8 characters of the ID: with the name alone, every job here would
- * share one directory with the same test in any other process on the host,
- * and that job's cleanup would delete it while this job's lead writes there.
+ * Runs one job through the driver with the fake lead, under a `uniqueJobId`.
  */
 async function runJob(
   name: string,
@@ -524,7 +520,7 @@ async function runJob(
     query?: boolean;
   } = {},
 ) {
-  const jobId = `${randomBytes(4).toString('hex')}-${name}`;
+  const jobId = uniqueJobId(name);
   const fixture = await runnerFixture();
   const events: Event[] = [];
   const base = dispatch(fixture.repo, jobId, prompt, commitIdentity, delivery);
