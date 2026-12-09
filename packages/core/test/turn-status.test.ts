@@ -5,6 +5,7 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { newJobRecord, runnerJobProvider } from '../src/jobs.ts';
 import { formatElapsed, TurnStatus } from '../src/turn-status.ts';
 import {
   chat,
@@ -24,7 +25,11 @@ type Step =
 async function statusFixture(
   t: TestContext,
   steps: Step[],
-  options: { keep?: boolean; locale?: 'en' | 'zh-TW' } = {},
+  options: {
+    credentials?: Record<string, string>;
+    keep?: boolean;
+    locale?: 'en' | 'zh-TW';
+  } = {},
 ) {
   const clock = manualClock();
   const calls: string[] = [];
@@ -47,6 +52,7 @@ async function statusFixture(
     }
   };
   const f = await fixture(t, run, true, {
+    credentials: options.credentials,
     locale: options.locale ?? 'zh-TW',
     now: clock.now,
     schedule: clock.schedule,
@@ -560,4 +566,264 @@ test('turns in one chat share the status edits, and the agent’s text does not 
   await f.gateway.idle();
   for (const id of ['a', 'b'])
     assert.ok(calls.some(({ call }) => call.endsWith(` Answer ${id}`)));
+});
+
+/** The progress spans of the chat's only task as the store keeps them. */
+async function progressSpans(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.trace.flush();
+  const task = f.store.listChatTasks(chat)[0]!;
+  return f.store
+    .taskTrace(task.id)
+    .filter(({ name }) => name.startsWith('outbound.progress_'))
+    .map(({ attrs, name, status }) => ({
+      step: `${name.slice('outbound.progress_'.length)} ${status}`,
+      kind: attrs.kind,
+      messageId: attrs.messageId,
+      text: attrs.text,
+      ...(attrs.error !== undefined && { error: attrs.error }),
+    }));
+}
+
+test('each send, edit, and deletion of the framework’s status records its text and message ID in order', async (t) => {
+  const pause = gate();
+  const { f, clock, calls, ask } = await statusFixture(
+    t,
+    [pause, { type: 'text.final', text: 'Answer' }],
+    { locale: 'en' },
+  );
+  await ask();
+  await clock.advance(10_000);
+  await until(t, () => calls.length === 1);
+  await clock.advance(5_000);
+  await until(t, () => calls.length === 2);
+  await clock.advance(5_000);
+  await until(t, () => calls.length === 3);
+  pause.wait.resolve();
+  await f.gateway.idle();
+  // The chat shows what it showed before.
+  assert.deepEqual(calls, [
+    'send Thinking… 0:10',
+    'edit bot-1 Thinking… 0:15',
+    'edit bot-1 Thinking… 0:20',
+    'send Answer',
+    'delete bot-1',
+  ]);
+  assert.deepEqual(await progressSpans(f), [
+    {
+      step: 'send ok',
+      kind: 'status',
+      messageId: 'bot-1',
+      text: 'Thinking… 0:10',
+    },
+    {
+      step: 'edit ok',
+      kind: 'status',
+      messageId: 'bot-1',
+      text: 'Thinking… 0:15',
+    },
+    {
+      step: 'edit ok',
+      kind: 'status',
+      messageId: 'bot-1',
+      text: 'Thinking… 0:20',
+    },
+    {
+      step: 'delete ok',
+      kind: 'status',
+      messageId: 'bot-1',
+      text: 'Thinking… 0:20',
+    },
+  ]);
+  // The status reaches neither the history nor the task record.
+  assert.deepEqual(
+    f.store
+      .listChatMessages(chat)
+      .filter(({ direction }) => direction === 'outbound')
+      .map(({ text }) => text),
+    ['Answer'],
+  );
+  const task = f.store.listChatTasks(chat)[0]!;
+  const record = await f.gateway.admin.task(task.id);
+  assert.deepEqual(
+    record?.events.filter(({ kind }) => kind === 'progress'),
+    [],
+  );
+});
+
+test('each send, edit, and deletion of the agent’s send.progress message records the whole text it shows in order', async (t) => {
+  const gates = [gate(), gate(), gate()];
+  const { f, calls, ask } = await statusFixture(
+    t,
+    [
+      { progress: 'Reading #25' },
+      gates[0]!,
+      { progress: 'Checking the tests' },
+      gates[1]!,
+      { progress: 'Writing the answer' },
+      gates[2]!,
+      { type: 'text.final', text: 'Answer' },
+    ],
+    { locale: 'en' },
+  );
+  await ask();
+  for (const [index, pause] of gates.entries()) {
+    await until(t, () => calls.length === index + 1);
+    pause.wait.resolve();
+  }
+  await f.gateway.idle();
+  assert.deepEqual(calls, [
+    'send Reading #25',
+    'edit bot-1 Checking the tests',
+    'edit bot-1 Writing the answer',
+    'send Answer',
+    'delete bot-1',
+  ]);
+  assert.deepEqual(await progressSpans(f), [
+    {
+      step: 'send ok',
+      kind: 'progress',
+      messageId: 'bot-1',
+      text: 'Reading #25',
+    },
+    {
+      step: 'edit ok',
+      kind: 'progress',
+      messageId: 'bot-1',
+      text: 'Checking the tests',
+    },
+    {
+      step: 'edit ok',
+      kind: 'progress',
+      messageId: 'bot-1',
+      text: 'Writing the answer',
+    },
+    {
+      step: 'delete ok',
+      kind: 'progress',
+      messageId: 'bot-1',
+      text: 'Writing the answer',
+    },
+  ]);
+  // The task record keeps the agent's lines as before.
+  const task = f.store.listChatTasks(chat)[0]!;
+  const record = await f.gateway.admin.task(task.id);
+  assert.deepEqual(
+    record?.events
+      .filter(({ kind }) => kind === 'progress')
+      .map(({ data }) => (data as { text: string }).text),
+    ['Reading #25', 'Checking the tests', 'Writing the answer'],
+  );
+  assert.deepEqual(
+    f.store
+      .listChatMessages(chat)
+      .filter(({ direction }) => direction === 'outbound')
+      .map(({ text }) => text),
+    ['Answer'],
+  );
+});
+
+test('a progress message whose edit fails records the failure and its error', async (t) => {
+  const pause = gate();
+  const { f, calls, ask } = await statusFixture(
+    t,
+    [
+      { progress: 'One' },
+      pause,
+      { progress: 'Two' },
+      { type: 'text.final', text: 'Answer' },
+    ],
+    { locale: 'en' },
+  );
+  f.platform.platform.editMessage = async (target, { text }) => {
+    calls.push(`edit ${target.messageId} ${text}`);
+    throw new Error('message to edit not found', {
+      cause: new Error('Bad Request: MESSAGE_ID_INVALID'),
+    });
+  };
+  await ask();
+  await until(t, () => calls.length === 1);
+  pause.wait.resolve();
+  await f.gateway.idle();
+  const edit = (await progressSpans(f)).find(({ step }) =>
+    step.startsWith('edit'),
+  );
+  assert.equal(edit?.step, 'edit error');
+  assert.equal(edit.messageId, 'bot-1');
+  assert.equal(edit.text, 'Two');
+  // The full error through describeError: message, stack, and cause chain.
+  assert.match(String(edit.error), /^Error: message to edit not found\n\s+at /);
+  assert.match(String(edit.error), /Bad Request: MESSAGE_ID_INVALID/);
+});
+
+test('a progress message records its text with secrets redacted', async (t) => {
+  const secret = 'fixture-credential-value';
+  const { f, calls, ask } = await statusFixture(
+    t,
+    [
+      { progress: `Signing in with ${secret}` },
+      { type: 'text.final', text: 'Answer' },
+    ],
+    { credentials: { apiKey: secret }, locale: 'en' },
+  );
+  await ask();
+  await f.gateway.idle();
+  assert.equal(calls.length, 3);
+  const spans = await progressSpans(f);
+  assert.deepEqual(
+    spans.map(({ step }) => step),
+    ['send ok', 'delete ok'],
+  );
+  assert.equal(JSON.stringify(spans).includes(secret), false);
+  assert.match(String(spans[0]!.text), /^Signing in with \[redacted\]/);
+});
+
+test('the admin trace of a task shows the progress spans of the runner jobs it started', async (t) => {
+  const { f, ask } = await statusFixture(
+    t,
+    [{ type: 'text.final', text: 'Answer' }],
+    { locale: 'en' },
+  );
+  await ask();
+  await f.gateway.idle();
+  const task = f.store.listChatTasks(chat)[0]!;
+  const job = (taskId: string | null) => {
+    const record = newJobRecord({
+      ...chat,
+      label: 'fix #52',
+      provider: runnerJobProvider,
+      runnerId: 'runner',
+      startedAt: Date.now(),
+      status: 'running',
+      taskId,
+      userId: 'owner',
+    });
+    assert.equal(f.store.createJob(record, { chat: 10, total: 10 }), 'created');
+    return record;
+  };
+  const own = job(task.id);
+  const other = job(null);
+  for (const { id } of [own, other])
+    f.trace.record('outbound.progress_edit', {
+      kind: 'job',
+      jobId: id,
+      messageId: `m-${id}`,
+      taskId: `job:${id}`,
+      text: `job ${id}`,
+    });
+  await f.trace.flush();
+  const spans = f.gateway.admin
+    .trace(task.id)!
+    .spans.filter(({ name }) => name === 'outbound.progress_edit');
+  assert.deepEqual(
+    spans.map(({ attrs }) => attrs),
+    [
+      {
+        kind: 'job',
+        jobId: own.id,
+        messageId: `m-${own.id}`,
+        taskId: `job:${own.id}`,
+        text: `job ${own.id}`,
+      },
+    ],
+  );
 });

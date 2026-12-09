@@ -31,7 +31,12 @@ function setup(
   {
     keep = false,
     locale = 'en',
-  }: { keep?: boolean; locale?: 'en' | 'zh-TW' } = {},
+    redact = (text: string) => text,
+  }: {
+    keep?: boolean;
+    locale?: 'en' | 'zh-TW';
+    redact?: (text: string) => string;
+  } = {},
 ) {
   const state: { activity?: Activity; failEdits: number } = { failEdits: 0 };
   const store = new SqliteStore(':memory:');
@@ -90,9 +95,10 @@ function setup(
     locale: () => locale,
     log: () => {},
     outbound,
-    redact: (text) => text,
+    redact,
     remember: () => {},
     target: () => ({ adapter, address: { chatId: 'room' } }),
+    trace,
   });
   t.after(async () => {
     await progress.close();
@@ -104,7 +110,15 @@ function setup(
     await edited.promise;
     edited = Promise.withResolvers<void>();
   };
-  return { deleted, edits, job, nextEdit, progress, sent, state };
+  /** The job's progress spans as the store keeps them, oldest first. */
+  const spans = async () => {
+    await trace.flush();
+    return store
+      .taskTrace(`job:${job.id}`)
+      .filter(({ name }) => name.startsWith('outbound.progress_'))
+      .map(({ attrs, name, status }) => ({ attrs, name, status }));
+  };
+  return { deleted, edits, job, nextEdit, progress, sent, spans, state };
 }
 
 test('a runner job’s progress shows its ID as inline code when sent and when edited', async (t) => {
@@ -473,4 +487,102 @@ test('a job that is not running, or has no report, shows no stall', async (t) =>
   progress.update(job, 'running again');
   await nextEdit();
   assert.doesNotMatch(plain(edits.at(-1)!.text), /output|running \S+ ·/);
+});
+
+test('each send, edit, and deletion of a runner job’s progress records its text and message ID in order', async (t) => {
+  const { deleted, job, nextEdit, progress, sent, spans } = setup(t);
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  progress.update(job, 'Cloning');
+  await nextEdit();
+  progress.update(job, 'Running the checks');
+  await nextEdit();
+  job.status = 'done';
+  job.endedAt = Date.now();
+  progress.update(job);
+  await t.waitFor(() => assert.equal(deleted.length, 1));
+  const recorded = await spans();
+  assert.deepEqual(
+    recorded.map(({ name, status }) => `${name} ${status}`),
+    [
+      'outbound.progress_send ok',
+      'outbound.progress_edit ok',
+      'outbound.progress_edit ok',
+      'outbound.progress_delete ok',
+    ],
+  );
+  for (const { attrs } of recorded) {
+    assert.equal(attrs.kind, 'job');
+    assert.equal(attrs.jobId, job.id);
+    assert.equal(attrs.messageId, 'm1');
+    assert.equal(attrs.chatId, 'room');
+    assert.equal(attrs.taskId, `job:${job.id}`);
+  }
+  const texts = recorded.map(({ attrs }) => plain(String(attrs.text)));
+  // The text before platform formatting: the ID's code marks stay.
+  assert.match(String(recorded[0]!.attrs.text), codeMarks);
+  assert.match(texts[0]!, /^job \S+ · fix #15 · runner · /);
+  assert.match(texts[1]!, /\nCloning$/);
+  assert.match(texts[2]!, /\nRunning the checks$/);
+  // The deletion records what the message showed.
+  assert.equal(texts[3], texts[2]);
+});
+
+test('a failed edit of a runner job’s progress records the failure and its error', async (t) => {
+  const { job, nextEdit, progress, sent, spans, state } = setup(t);
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  state.failEdits = 1;
+  progress.update(job, 'Cloning');
+  await nextEdit();
+  await t.waitFor(async () => {
+    const failed = (await spans()).find(
+      ({ name }) => name === 'outbound.progress_edit',
+    );
+    assert.equal(failed?.status, 'error');
+    assert.match(String(failed.attrs.error), /edit refused/);
+    assert.equal(failed.attrs.messageId, 'm1');
+    assert.match(String(failed.attrs.text), /\nCloning$/);
+  });
+});
+
+test('a runner job’s progress records its text redacted, and shows the same text as before', async (t) => {
+  const redact = (text: string) => text.replaceAll('s3cret', '[REDACTED]');
+  const { edits, job, nextEdit, progress, sent, spans } = setup(t, {
+    redact,
+  });
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  progress.update(job, 'token s3cret');
+  await nextEdit();
+  // The chat shows what it showed before: progress lines were redacted already.
+  assert.match(plain(edits[0]!.text), /\ntoken \[REDACTED\]$/);
+  const recorded = await spans();
+  assert.ok(
+    recorded.every(({ attrs }) => !String(attrs.text).includes('s3cret')),
+  );
+  assert.match(String(recorded[1]!.attrs.text), /\[REDACTED\]/);
+});
+
+test('a redactor that fails while recording does not stop the send or the edit', async (t) => {
+  // Fails only on the whole message text, which only the record redacts.
+  const { edits, job, nextEdit, progress, sent, spans } = setup(t, {
+    redact: (text) => {
+      if (text.includes(' · ')) throw new Error('redactor broke');
+      return text;
+    },
+  });
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  progress.update(job, 'Cloning');
+  await nextEdit();
+  assert.match(edits[0]!.text, /\nCloning$/);
+  const recorded = await spans();
+  assert.deepEqual(
+    recorded.map(({ attrs, status }) => [status, attrs.text, attrs.messageId]),
+    [
+      ['ok', undefined, 'm1'],
+      ['ok', undefined, 'm1'],
+    ],
+  );
 });

@@ -36,7 +36,32 @@ Reading the current state of #25, then assigning the work… · 1:05
 - A failed or rate-limited edit is skipped and the next update tries again; after a rate limit, the next edit also waits out the platform's retry delay. A status that fails to send before the agent writes anything does not stop the agent's own status, which then starts a new message. The task is not affected.
 - A turn the agent started only because the chat sends every message to it, without a mention or reply, gets no gateway status; the agent's own `send.progress` still shows.
 
-The trace records each progress send, edit, and deletion as `outbound.progress_send`, `outbound.progress_edit`, and `outbound.progress_delete` with the task and message ID. The task record keeps only the agent's lines.
+The trace records each send, edit, and deletion of a progress message as `outbound.progress_send`, `outbound.progress_edit`, and `outbound.progress_delete`, so what a chat showed can be checked without looking at it. This covers a task's progress message, its queued message, and the progress message of a background or runner job. Each span has these attributes:
+
+| Attribute             | Value                                                                                                                                                                                                                                                           |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                | `status` when the message shows only the gateway's status, such as `Thinking… 0:12` or the queue position; `progress` when it shows the agent's `send.progress` lines, with the gateway's status after them while it shows; `job` for a job's progress message. |
+| `text`                | The whole text the message shows or was asked to show, with secrets redacted, before it is converted to the platform's format. A deletion records the text the message last showed. Missing when redaction failed.                                              |
+| `messageId`           | The platform message ID. A send records the ID once the platform accepts it.                                                                                                                                                                                    |
+| `taskId`              | The task's ID, or `job:<jobId>` for a runner job's message. A job's span also has `jobId`.                                                                                                                                                                      |
+| `adapterId`, `chatId` | The platform and the conversation.                                                                                                                                                                                                                              |
+| `error`               | The redacted error, with its cause chain and stack, when the platform refused the call; the span's status is then `error`.                                                                                                                                      |
+
+The spans follow the retention of the other trace spans. Recording never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. The admin console shows them in a task's trace, together with the spans of the runner jobs the task started. To read them with SQL, for example every step of one runner job's message:
+
+```sql
+SELECT datetime(started_at / 1000, 'unixepoch') AS at, name, status,
+  json_extract(attrs, '$.kind') AS kind,
+  json_extract(attrs, '$.messageId') AS message_id,
+  json_extract(attrs, '$.text') AS text,
+  json_extract(attrs, '$.error') AS error
+FROM trace_spans
+WHERE name LIKE 'outbound.progress_%'
+  AND json_extract(attrs, '$.taskId') = 'job:<jobId>'
+ORDER BY started_at, id;
+```
+
+Use the task's ID for a task's progress and queued messages. The task record keeps only the agent's lines, and progress messages never enter the chat history.
 
 ### Send extra messages
 

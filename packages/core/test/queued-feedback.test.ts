@@ -212,3 +212,105 @@ test(
     assert.equal(agent.started.includes('queued'), false);
   },
 );
+
+test(
+  'the queued progress text records its send and deletion with its text and message ID',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = blockingAgent();
+    t.after(() => agent.release.resolve());
+    const { f, deleted } = await progressPlatform(t, agent, 'en');
+    await queueBehindFirst(t, f);
+    await until(t, () =>
+      f.platform.sent.some(({ replyTo }) => replyTo === 'queued'),
+    );
+    agent.release.resolve();
+    await f.gateway.idle();
+    await f.trace.flush();
+    const notice = f.platform.sent.find(({ replyTo }) => replyTo === 'queued');
+    assert.deepEqual(deleted, [notice!.messageId]);
+    assert.deepEqual(
+      f.store
+        .taskTrace(taskId(f, 'queued')!)
+        .filter(({ name }) => name.startsWith('outbound.progress_'))
+        .map(({ attrs, name, status }) => [
+          name,
+          status,
+          attrs.kind,
+          attrs.messageId,
+          attrs.text,
+        ]),
+      [
+        [
+          'outbound.progress_send',
+          'ok',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+        [
+          'outbound.progress_delete',
+          'ok',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+      ],
+    );
+  },
+);
+
+test(
+  'a cancelled queued task records the deletion of its queued progress text, and a refused deletion with its full error',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = blockingAgent();
+    t.after(() => agent.release.resolve());
+    const { f } = await progressPlatform(t, agent, 'en');
+    f.platform.platform.deleteMessage = async () => {
+      throw new Error('message to delete not found', {
+        cause: new Error('Bad Request: MESSAGE_ID_INVALID'),
+      });
+    };
+    await queueBehindFirst(t, f);
+    await until(t, () =>
+      f.platform.sent.some(({ replyTo }) => replyTo === 'queued'),
+    );
+    const notice = f.platform.sent.find(({ replyTo }) => replyTo === 'queued');
+    await f.platform.emit(inbound('stop', '/stop'));
+    await f.gateway.idle();
+    await f.trace.flush();
+    const spans = f.store
+      .taskTrace(taskId(f, 'queued')!)
+      .filter(({ name }) => name.startsWith('outbound.progress_'));
+    assert.deepEqual(
+      spans.map(({ attrs, name, status }) => [
+        name,
+        status,
+        attrs.kind,
+        attrs.messageId,
+        attrs.text,
+      ]),
+      [
+        [
+          'outbound.progress_send',
+          'ok',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+        [
+          'outbound.progress_delete',
+          'error',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+      ],
+    );
+    // The full error through describeError: message, stack, and cause chain.
+    const error = String(spans[1]!.attrs.error);
+    assert.match(error, /^Error: message to delete not found\n\s+at /);
+    assert.match(error, /Bad Request: MESSAGE_ID_INVALID/);
+  },
+);

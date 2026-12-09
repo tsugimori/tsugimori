@@ -4,6 +4,8 @@ import type {
   OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
+import type { TraceSpan } from '@tsugimori/storage';
+import type { Tracer } from '@tsugimori/trace';
 
 import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
 
@@ -11,7 +13,7 @@ import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 import type { RunnerJobActivity } from './runner-protocol.ts';
 
-import { describeError } from './errors.ts';
+import { describeError, recordError } from './errors.ts';
 import { jobDuration, jobStallLimits, shortJobId } from './jobs.ts';
 import { canShowProgress } from './send-tools.ts';
 import { systemMessages } from './system-messages.ts';
@@ -114,6 +116,8 @@ interface Dependencies {
   ):
     | { adapter: PlatformAdapter; address: Omit<OutboundMessage, 'text'> }
     | undefined;
+  /** Records each send, edit, and deletion of a job's progress message. */
+  trace?: Tracer;
 }
 
 /**
@@ -143,6 +147,7 @@ export class JobProgress {
       this.#deps.adapterSignal(adapter) ?? AbortSignal.abort(),
       () => {},
       this.#deps.keep(job),
+      { kind: 'job', jobId: job.id },
     );
     const show = () => {
       const text = systemMessages(this.#deps.locale()).jobs.progress(
@@ -271,6 +276,7 @@ export class RunnerJobProgress {
       this.#deps.adapterSignal(adapter) ?? AbortSignal.abort(),
       (_text, messageId) => this.#deps.remember(job.id, messageId),
       this.#deps.keep(job),
+      { kind: 'job', jobId: job.id },
     );
     const shown: Shown = {
       progress,
@@ -299,19 +305,38 @@ export class RunnerJobProgress {
     if (!target || !remove) return;
     const { adapter, address } = target;
     this.#deps.remember(job.id, null);
-    for (const messageId of ids)
+    for (const messageId of ids) {
+      const attrs: TraceSpan['attrs'] = {
+        adapterId: adapter.id,
+        chatId: address.chatId,
+        jobId: job.id,
+        kind: 'job',
+        messageId,
+        taskId: `job:${job.id}`,
+      };
+      const end = this.#deps.trace?.begin('outbound.progress_delete', attrs);
       void remove(
         { chatId: address.chatId, messageId, threadId: address.threadId },
         AbortSignal.timeout(10_000),
-      ).catch((error: unknown) =>
-        this.#deps.log({
-          level: 'warn',
-          event: 'outbound.progress_delete_failed',
-          jobId: job.id,
-          adapterId: adapter.id,
-          error: describeError(error, this.#deps.redact),
-        }),
-      );
+      )
+        .then(
+          () => end?.(),
+          (error: unknown) => {
+            recordError(attrs, error, this.#deps.redact);
+            end?.('error');
+            throw error;
+          },
+        )
+        .catch((error: unknown) =>
+          this.#deps.log({
+            level: 'warn',
+            event: 'outbound.progress_delete_failed',
+            jobId: job.id,
+            adapterId: adapter.id,
+            error: describeError(error, this.#deps.redact),
+          }),
+        );
+    }
   }
 
   async #close(id: string) {

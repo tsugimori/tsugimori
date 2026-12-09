@@ -3,6 +3,7 @@ import type {
   OutboundMessage,
   PlatformAdapter,
 } from '@tsugimori/plugin-sdk';
+import type { TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import { outboundRetryAfterMs, untilAborted } from '@tsugimori/plugin-sdk';
@@ -11,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 
-import { describeError } from './errors.ts';
+import { describeError, recordError } from './errors.ts';
 import { progressEditIntervalMs } from './outbound-rate.ts';
 import { conversationId } from './outbound.ts';
 
@@ -21,14 +22,32 @@ interface Dependencies {
   log: Logger;
   outbound: Outbound;
   redact(text: string): string;
-  /** Records each edit and deletion of the message. */
+  /** Records each send, edit, and deletion of the message. */
   trace?: Tracer;
 }
+
+/**
+ * What a progress message shows, as its trace spans name it: a runner or
+ * background job's status (`job`), or a task's message, which shows the
+ * framework's status alone (`status`) or the agent's `send.progress` lines,
+ * with the framework's status after them while it shows (`progress`).
+ */
+export type ProgressKind = 'job' | 'progress' | 'status';
+
+/**
+ * Which kind a progress message's spans record: a job's status, the
+ * framework's status alone (such as a queued task's), or a task's message,
+ * whose kind follows what it shows.
+ */
+export type ProgressSpans =
+  { jobId: string; kind: 'job' } | { kind: 'status' } | { kind: 'task' };
 
 /** One progress message in the chat and the lines it should show. */
 interface Slot {
   failed?: boolean;
   lines: string[];
+  /** The text of the last send or edit the platform accepted, for the deletion's span. */
+  platformText?: string;
   /** Lines already passed to the record callback. */
   recorded: number;
   /** The lines last passed to the record callback in `delete` mode. */
@@ -60,6 +79,7 @@ export class TaskProgress {
   readonly #taskId: string;
   readonly #keep: boolean;
   readonly #record: (text: string, messageId: string) => void;
+  readonly #spans: ProgressSpans;
   readonly #updates = new AbortController();
   readonly #signal: AbortSignal;
   readonly #session: AbortSignal;
@@ -79,6 +99,7 @@ export class TaskProgress {
     session: AbortSignal,
     record: (text: string, messageId: string) => void,
     keep = false,
+    spans: ProgressSpans = { kind: 'task' },
   ) {
     this.#deps = deps;
     this.#adapter = adapter;
@@ -86,6 +107,7 @@ export class TaskProgress {
     this.#taskId = taskId;
     this.#keep = keep;
     this.#record = record;
+    this.#spans = spans;
     this.#session = session;
     this.#signal = AbortSignal.any([signal, session, this.#updates.signal]);
   }
@@ -216,9 +238,11 @@ export class TaskProgress {
       { ...this.#address, text, parseTextMentions: false },
       AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       this.#taskId,
+      { attrs: this.#spanAttrs(slot, text), redact: this.#deps.redact },
     );
     try {
       slot.targets = await slot.sent;
+      slot.platformText = text;
     } catch (error) {
       slot.failed = true;
       if (!signal.aborted) this.#warn('outbound.progress_send_failed', error);
@@ -241,9 +265,10 @@ export class TaskProgress {
           const lines = [...slot.lines];
           slot.tried = text;
           if (text === slot.shown) return;
-          await this.#traced('outbound.progress_edit', target, () =>
+          await this.#traced('outbound.progress_edit', target, slot, text, () =>
             this.#deps.outbound.edit(this.#adapter, target, text, active),
           );
+          slot.platformText = text;
           active.throwIfAborted();
           this.#shown(slot, text, lines);
         },
@@ -295,19 +320,64 @@ export class TaskProgress {
     if (added.length) this.#record(added.join('\n'), messageId);
   }
 
-  #traced<T>(span: string, target: MessageTarget, run: () => Promise<T>) {
+  /**
+   * The span attributes of a slot's message: its kind and the redacted text
+   * it shows or was asked to show, before platform formatting. A text that
+   * cannot be redacted is left out, and the message is still sent.
+   */
+  #spanAttrs(slot: Slot, text: string | undefined): TraceSpan['attrs'] {
+    const kind: ProgressKind =
+      this.#spans.kind !== 'task'
+        ? this.#spans.kind
+        : slot.lines.length
+          ? 'progress'
+          : 'status';
+    const attrs: TraceSpan['attrs'] = {
+      kind,
+      ...(this.#spans.kind === 'job' && { jobId: this.#spans.jobId }),
+    };
+    if (text !== undefined)
+      try {
+        attrs.text = this.#deps.redact(text);
+      } catch (error) {
+        this.#deps.log({
+          level: 'warn',
+          event: 'outbound.progress_record_failed',
+          taskId: this.#taskId,
+          adapterId: this.#adapter.id,
+          // The redactor itself failed: the error is the redactor's own.
+          error: describeError(error),
+        });
+      }
+    return attrs;
+  }
+
+  async #traced<T>(
+    name: string,
+    target: MessageTarget,
+    slot: Slot,
+    text: string | undefined,
+    run: () => Promise<T>,
+  ) {
     const trace = this.#deps.trace;
     if (!trace) return run();
-    return trace.span(
-      span,
-      {
-        adapterId: this.#adapter.id,
-        chatId: target.chatId,
-        messageId: target.messageId,
-        taskId: this.#taskId,
-      },
-      run,
-    );
+    const attrs: TraceSpan['attrs'] = {
+      ...this.#spanAttrs(slot, text),
+      adapterId: this.#adapter.id,
+      chatId: target.chatId,
+      messageId: target.messageId,
+      taskId: this.#taskId,
+    };
+    const end = trace.begin(name, attrs);
+    try {
+      const result = await run();
+      end();
+      return result;
+    } catch (error) {
+      recordError(attrs, error, this.#deps.redact);
+      end('error');
+      throw error;
+    }
   }
 
   stopUpdates() {
@@ -341,23 +411,27 @@ export class TaskProgress {
       return;
     }
     this.#note = undefined;
-    const removed = this.#keep
-      ? this.#slots.flatMap((slot, index) =>
-          slot.lines.length ? [] : (sent[index] ?? []),
-        )
-      : sent.flat();
+    const removed = this.#slots.flatMap((slot, index) =>
+      this.#keep && slot.lines.length
+        ? []
+        : (sent[index] ?? []).map((target) => ({ slot, target })),
+    );
     // Kept messages show lines that waited for the edit interval, without the
     // note; a message that was never sent stays unsent.
     if (this.#keep) await this.#sync(signal, false);
-    for (const target of removed) {
+    for (const { slot, target } of removed) {
       const remove = () =>
         this.#deps.outbound.taskCall(
           this.#adapter,
           target.chatId,
           signal,
           (active) =>
-            this.#traced('outbound.progress_delete', target, () =>
-              this.#adapter.deleteMessage!(target, active),
+            this.#traced(
+              'outbound.progress_delete',
+              target,
+              slot,
+              slot.platformText,
+              () => this.#adapter.deleteMessage!(target, active),
             ),
           { timeoutMs: 10_000 },
         );

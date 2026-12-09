@@ -13,7 +13,7 @@ import type {
   SendReceipt,
   StatusReaction,
 } from '@tsugimori/plugin-sdk';
-import type { Store, TaskRecord } from '@tsugimori/storage';
+import type { Store, TaskRecord, TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import {
@@ -30,7 +30,7 @@ import type { HookRunner, Logger } from './hooks.ts';
 import type { SessionCommand } from './supplements.ts';
 import type { WebImageNetwork } from './web-image.ts';
 
-import { describeError } from './errors.ts';
+import { describeError, recordError } from './errors.ts';
 import { replaceMarkdownImages } from './markdown-images.ts';
 import { mediaUpload } from './media.ts';
 import { OutboundRate, type RateOptions } from './outbound-rate.ts';
@@ -100,6 +100,12 @@ export interface OutboundImage {
   sourceUrl?: string;
 }
 
+/** What a progress message's trace spans record besides the send itself. */
+export interface ProgressRecord {
+  attrs: TraceSpan['attrs'];
+  redact(text: string): string;
+}
+
 export type BeforeDelivery = () => (committed: boolean) => void;
 
 export function deliveryMayHaveSucceeded(error: unknown) {
@@ -160,11 +166,17 @@ export class Outbound {
     return adapter.editMessage(target, renderCodeMarks({ text }), signal);
   }
 
+  /**
+   * Sends a progress message. Each attempt's `outbound.progress_send` span
+   * adds `record.attrs`, the first message ID, and the redacted error of a
+   * failed attempt.
+   */
   async sendProgress(
     adapter: PlatformAdapter,
     message: OutboundMessage,
     signal: AbortSignal,
     taskId: string,
+    record?: ProgressRecord,
   ): Promise<MessageTarget[]> {
     const address = this.#address(adapter, renderCodeMarks(message));
     const { chatId, threadId } = address;
@@ -176,11 +188,27 @@ export class Outbound {
         adapter,
         chatId,
         signal,
-        (active, deadline) => {
+        async (active, deadline) => {
           attempted = true;
-          return this.#deps.trace.span('outbound.progress_send', attrs, () =>
-            adapter.send(address, { deadline, signal: active }),
-          );
+          const span: TraceSpan['attrs'] = { ...record?.attrs, ...attrs };
+          const end = this.#deps.trace.begin('outbound.progress_send', span);
+          try {
+            const sent = await adapter.send(address, {
+              deadline,
+              signal: active,
+            });
+            const messageId = sent.parts?.[0]?.messageId ?? sent.messageId;
+            if (messageId) span.messageId = messageId;
+            end();
+            return sent;
+          } catch (error) {
+            const first =
+              error instanceof SendFailure ? error.parts[0] : undefined;
+            if (first) span.messageId = first.messageId;
+            recordError(span, error, record?.redact);
+            end('error');
+            throw error;
+          }
         },
         { keepReceipt: true, timeoutMs: 10_000 },
       );
