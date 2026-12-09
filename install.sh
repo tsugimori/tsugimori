@@ -607,8 +607,12 @@ if [ "$no_runner" = no ]; then
     runner_state='not set up: the gateway service is not running'
     printf '%s\n' 'After the gateway starts, add the runner with /setup add runner in chat' >>"$remaining"
   else
+    # The runner's git identity, as for --runner above.
     connect_runner() {
-      "$node_path" --conditions=production "$cli" runner connect --local "$ws" $tools_flag
+      set -- runner connect --local "$ws" $tools_flag
+      if [ -n "$runner_git_name" ]; then set -- "$@" --git-name "$runner_git_name"; fi
+      if [ -n "$runner_git_email" ]; then set -- "$@" --git-email "$runner_git_email"; fi
+      "$node_path" --conditions=production "$cli" "$@"
     }
     if [ "$tty" = yes ] && [ "$yes" = no ]; then
       connect_runner </dev/tty >/dev/tty 2>/dev/tty && runner_state='set up' || runner_state=failed
