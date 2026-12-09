@@ -66,6 +66,8 @@ interface Running {
 interface Dependencies {
   activateLogin: NonNullable<SetupIO['activateLogin']>;
   auth: Auth;
+  /** How often a delegated setup checks that its operator still holds the grant. */
+  authorizationCheckMs?: number;
   canCancel(chat: ChatRef, userId: string): boolean;
   choices: ChatChoices;
   log: Logger;
@@ -409,7 +411,7 @@ export class ChatSetup {
     const watch = delegated
       ? setInterval(() => {
           if (!authorized()) cancel.abort();
-        }, 1_000)
+        }, this.#deps.authorizationCheckMs ?? 1_000)
       : undefined;
     watch?.unref();
     const origin = conversationId(message);

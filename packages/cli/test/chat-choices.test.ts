@@ -137,7 +137,14 @@ async function fixture(
       ],
     },
   ]);
-  const gateway = new Gateway({ registry, store, workspace, log: () => {} });
+  const gateway = new Gateway({
+    registry,
+    store,
+    workspace,
+    log: () => {},
+    // The test catalogs answer at once or never.
+    modelCatalogTimeoutMs: 100,
+  });
   t.after(async () => {
     try {
       await gateway.stop();

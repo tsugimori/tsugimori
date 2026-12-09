@@ -88,7 +88,7 @@ function fixturePlatform({
         [kind]: ({ id }) => ({
           id,
           kind,
-          capabilities: { inlineButtons },
+          capabilities: { inlineButtons, outboundRate: { minIntervalMs: 0 } },
           ...(inlineButtons && { async respondToApproval() {} }),
           async contactLink() {
             return contactLink;
@@ -200,6 +200,7 @@ async function fixture(
   const trace = new Tracer(store, { ringSize: 256 });
   const logs: Parameters<Logger>[0][] = [];
   const gateway = new Gateway({
+    delegatedSetupCheckMs: 20,
     setup: {
       runCommand: async (command) => {
         assert.deepEqual(command, ['git', '--version']);
@@ -1048,7 +1049,7 @@ test('guided setup names a webhook platform by its declared label when ingress i
   const hooky: PlatformFactory = ({ id }) => ({
     id,
     kind: 'hooky',
-    capabilities: {},
+    capabilities: { outboundRate: { minIntervalMs: 0 } },
     async start() {},
     async stop() {},
     async send() {
@@ -1097,7 +1098,7 @@ test('guided chat setup uses the original topic for progress and consumes secret
           return {
             id,
             kind: 'new',
-            capabilities: {},
+            capabilities: { outboundRate: { minIntervalMs: 0 } },
             async start() {
               attached++;
             },

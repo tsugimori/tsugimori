@@ -250,9 +250,13 @@ interface TicketRouting {
 interface GatewayDependencies {
   /** How long the classifier for mentions during a running task may take; tests shorten it. */
   classifierTimeoutMs?: number;
+  /** How often a delegated setup rechecks its operator's grant; tests shorten it. */
+  delegatedSetupCheckMs?: number;
   /** Runs git for project checks; tests replace it. */
   git?: GitRunner;
   log?: Logger;
+  /** How long a provider's model list may take for a model picker; tests shorten it. */
+  modelCatalogTimeoutMs?: number;
   now?: () => number;
   registry?: PluginRegistry;
   /** Runs a callback once after a delay, for a turn's status; tests drive it by hand. */
@@ -370,6 +374,7 @@ export class Gateway {
   readonly #outbound: Outbound;
   readonly #pushApprovals: PushApprovals;
   readonly #now: () => number;
+  readonly #modelCatalogTimeoutMs: number;
   readonly #tasks: Tasks;
   readonly #context: ContextAssembler;
   readonly #stickers: StickerIndex;
@@ -454,8 +459,11 @@ export class Gateway {
     log = logToStderr,
     git = runGit,
     classifierTimeoutMs,
+    delegatedSetupCheckMs,
+    modelCatalogTimeoutMs = 2_000,
   }: GatewayDependencies) {
     this.#deps = { store, workspace, log, setup, updates };
+    this.#modelCatalogTimeoutMs = modelCatalogTimeoutMs;
     this.#updateStartupHold = Boolean(updates?.connection.connected);
     this.#routes = new RouteTunnels(log);
     this.#now = now;
@@ -864,6 +872,7 @@ export class Gateway {
       activateLogin: (target, signal, write) =>
         this.activateLogin(target, signal, write),
       auth: this.#auth,
+      authorizationCheckMs: delegatedSetupCheckMs,
       canCancel: (chat, userId) =>
         this.#operators.has(chat, userId, '/cancel') ||
         this.#operators.has(chat, userId, 'setup'),
@@ -5227,7 +5236,7 @@ export class Gateway {
     try {
       models = agent.listModels
         ? await untilAborted(
-            AbortSignal.timeout(2_000),
+            AbortSignal.timeout(this.#modelCatalogTimeoutMs),
             async () => agent.listModels?.() ?? [],
           )
         : [];
