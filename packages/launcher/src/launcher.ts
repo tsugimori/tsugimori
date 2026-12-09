@@ -82,6 +82,10 @@ export class Launcher {
   #pending?: PendingApproval;
   #attemptedApproval?: string;
   #built?: { sha: string; slot: Slot };
+  /** Tasks that asked for a check during the running job, before it had an approval. */
+  #requesters: string[] = [];
+  /** The approval the running job builds, awaits, or deploys. */
+  #updating?: string;
 
   constructor(options: Options, timing = defaultTiming) {
     this.#options = options;
@@ -367,6 +371,8 @@ export class Launcher {
       })
       .finally(() => {
         this.#job = undefined;
+        this.#requesters = [];
+        this.#updating = undefined;
         if (this.#recovering || this.#options.signal.aborted) return;
         if (this.#checkQueued) {
           this.#checkQueued = false;
@@ -421,12 +427,16 @@ export class Launcher {
     if (this.#options.signal.aborted)
       return Promise.resolve({ status: 'busy', latest: this.#latest });
     if (this.#recovering || this.#job) {
-      if (requesterTask)
+      if (requesterTask) {
         void this.#report({ kind: 'check_in_progress' }, requesterTask);
-      else this.#checkQueued = true;
+        // A chat that asks while an update runs is woken with its result too.
+        if (this.#updating) this.#watch(this.#updating, [requesterTask]);
+        else if (this.#job) this.#requesters.push(requesterTask);
+      } else this.#checkQueued = true;
       return Promise.resolve({ status: 'busy', latest: this.#latest });
     }
     const result = Promise.withResolvers<CheckResult>();
+    if (requesterTask) this.#requesters.push(requesterTask);
     this.#run(async () => {
       try {
         const update = await this.#findUpdate(requesterTask, (latest) =>
@@ -480,6 +490,20 @@ export class Launcher {
       );
   }
 
+  /** Tells the gateway which chats asked for this update; never holds the update up. */
+  #watch(approvalId: string, requesterTasks: string[]) {
+    if (!requesterTasks.length || this.#options.signal.aborted) return;
+    void this.#gateway
+      .request('watch', { approvalId, requesterTasks }, this.#timeout(30_000))
+      .catch((error: unknown) => {
+        if (!this.#options.signal.aborted)
+          this.#log('update.watch_failed', {
+            approvalId,
+            reason: errorDetail(error),
+          });
+      });
+  }
+
   #timeout(ms = 5_000) {
     return AbortSignal.any([this.#options.signal, AbortSignal.timeout(ms)]);
   }
@@ -498,6 +522,8 @@ export class Launcher {
       return;
     }
     const { id } = decision;
+    this.#updating = id;
+    this.#watch(id, this.#requesters.splice(0));
     if (decision.status === 'pending') {
       void this.#report(
         { kind: 'awaiting_approval', sha: update.to },
@@ -568,6 +594,7 @@ export class Launcher {
   async #awaitApproval() {
     const pending = this.#pending;
     if (!pending) return;
+    this.#updating = pending.id;
     const decision = await this.#gateway
       .request('approval', { id: pending.id }, this.#timeout())
       .catch((error: unknown) => {

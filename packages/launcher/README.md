@@ -71,7 +71,7 @@ Each check fetches the configured branch from the remote into `app/repo.git` and
 | Previously failed | The revision has an entry in `app/failed/` and is skipped.                                                                                                                                        |
 | Update available  | The launcher proposes the update to the gateway with the commit count, up to 20 commit subjects, whether `packages/storage-sqlite/drizzle` changed, and a GitHub compare link for GitHub remotes. |
 
-The owner and operators with the `update` grant can send `/update` to check now. The reply shows the running and latest revisions, the automatic update setting, and the check interval. The agent can check with the `system.check_update` tool, which also returns the running revision. An up-to-date result names that revision. If a check or deployment is already running, the reply says so. The report about a tool check replies to the message that started the agent's turn; a turn that a job wake-up or a schedule started has no platform message, so the report goes to the same chat without replying. See the [command reference](../../docs/chat-commands.md#command-reference) for `/update` and [operators and grants](../../docs/chat-commands.md#operators-and-grants) for the `update` and `update.auto` grants.
+The owner and operators with the `update` grant can send `/update` to check now. The reply shows the running and latest revisions, the automatic update setting, and the check interval. The agent can check with the `system.check_update` tool, which also returns the running revision. An up-to-date result names that revision. If a check or deployment is already running, the reply says so. The report about a tool check replies to the message that started the agent's turn; a turn that a job wake-up, an update result, or a schedule started has no platform message, so the report goes to the same chat without replying. When the check leads to a deployment, the chat is woken with its final result; see [Waking the chats that asked](#waking-the-chats-that-asked). See the [command reference](../../docs/chat-commands.md#command-reference) for `/update` and [operators and grants](../../docs/chat-commands.md#operators-and-grants) for the `update` and `update.auto` grants.
 
 ## Approval and automatic updates
 
@@ -128,6 +128,14 @@ If the gateway is still held ten minutes after it started, it releases the hold 
 ## Update reports
 
 For manual updates, the gateway replies to the original approval card with the outcome. For automatic updates, the owner receives a direct message with the revision change and commit summary after a successful switch, or with the reason for a build failure, deploy failure, idle timeout, or rollback.
+
+### Waking the chats that asked
+
+When an agent turn calls `system.check_update` and that check finds the revision, or calls it while an update is already being built, approved, or deployed, the launcher tells the gateway which task asked (the `watch` request). The gateway stores the task's chat, thread, and user with the update's approval in SQLite, so the list survives the switch restart and a rollback, which restores the database from the backup taken after it was stored. The launcher does not wait for the gateway's answer, so this adds no wait to the update.
+
+When the launcher reports the attempt's final result (switched, build or check failed, rolled back, or another failure such as a deploy failure or idle timeout), the gateway wakes each of those chats once, in addition to the owner's notice, which does not change. The wake is a turn the gateway starts, like a job wake-up: it does not reply to any message, it is recorded in `trigger_decisions` with the reason `update`, and a repeated report does not wake the chat again. While the switch still holds the gateway, the wake waits for `resume`. The agent receives the result, the old and new revisions, the revision the gateway runs now, each paired runner's last reported revision and how many jobs it still runs before it can switch, and the launcher's report with secrets removed, such as the failing tests of a build. A wake that cannot start logs `update.wake_skipped` with the reason, for example `not-allowlisted` when the chat is no longer allowed and the user is not the owner.
+
+An update that a periodic or boot check found wakes no chat. No chat asked about that revision, so waking one would show deployment messages to a chat the update has nothing to do with; the owner receives the usual notice. A chat that calls `system.check_update` while that update is running is woken with its result. A manual approval that the owner denies or that expires has no result report, so it wakes no chat.
 
 ## Backups
 

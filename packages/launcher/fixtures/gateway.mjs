@@ -100,6 +100,11 @@ process.on('message', ({ id, type, body, ok }) => {
       log('report', { body });
       reply();
       break;
+    case 'watch':
+      log('watch', { body });
+      // With `hold-watch` the gateway never answers, so a test sees whether the launcher waits.
+      if (!flag('hold-watch')) reply();
+      break;
     case 'resume':
       log('resume');
       if (resumeFailures-- > 0) fail('gateway is still starting');

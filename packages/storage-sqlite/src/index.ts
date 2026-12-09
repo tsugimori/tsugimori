@@ -61,6 +61,7 @@ import type {
   ToolCallRecord,
   TraceSpan,
   TriggerMode,
+  UpdateWatcher,
   UserRecord,
   WorkspaceSettings,
 } from '@tsugimori/storage';
@@ -2578,8 +2579,8 @@ export class SqliteStore implements Store {
       .having(
         and(
           gte(receivedAt, since),
-          // Scheduled turns and job wakes have nobody waiting for a reply.
-          sql`count(*) filter (where ${triggerDecisions.reason} in ('scheduled', 'job')) = 0`,
+          // Scheduled turns and job and update wakes have nobody waiting for a reply.
+          sql`count(*) filter (where ${triggerDecisions.reason} in ('scheduled', 'job', 'update')) = 0`,
         ),
       )
       .orderBy(receivedAt)
@@ -5834,6 +5835,40 @@ export class SqliteStore implements Store {
 
   getApproval(id: string) {
     return this.#db.select().from(approvals).where(eq(approvals.id, id)).get();
+  }
+
+  addDeploymentWatchers(id: string, watchers: readonly UpdateWatcher[]) {
+    return this.#db.transaction(
+      (tx) => {
+        const row = tx
+          .select({ continuation: approvals.continuation })
+          .from(approvals)
+          .where(eq(approvals.id, id))
+          .get();
+        const continuation = row?.continuation;
+        if (continuation?.kind !== 'deployment') return false;
+        const key = (watcher: UpdateWatcher) =>
+          JSON.stringify([watcher.adapterId, watcher.chatId, watcher.threadId]);
+        const merged = new Map(
+          (continuation.watchers ?? []).map((watcher) => [
+            key(watcher),
+            watcher,
+          ]),
+        );
+        for (const watcher of watchers) {
+          const resolved = { ...watcher, ...this.resolveChat(watcher) };
+          if (!merged.has(key(resolved))) merged.set(key(resolved), resolved);
+        }
+        tx.update(approvals)
+          .set({
+            continuation: { ...continuation, watchers: [...merged.values()] },
+          })
+          .where(eq(approvals.id, id))
+          .run();
+        return true;
+      },
+      { behavior: 'immediate' },
+    );
   }
 
   findDeploymentApproval(action: string, revision: string) {

@@ -455,6 +455,12 @@ export interface ApprovalRecord extends ChatRef {
   taskId: string;
 }
 
+/** A chat, and its thread, to wake with a deployment's result, and the user the wake runs as. */
+export interface UpdateWatcher extends ChatRef {
+  threadId: string | null;
+  userId: string;
+}
+
 export type ApprovalPromptFormat = Pick<
   ApprovalFeedback,
   'entities' | 'image' | 'pre'
@@ -473,6 +479,8 @@ export type ApprovalContinuation =
         migrations: boolean;
         to: string;
       };
+      /** Chats whose turns called `system.check_update` for this update; each is woken once with its result. */
+      watchers?: UpdateWatcher[];
     }
   | {
       args: unknown;
@@ -758,6 +766,14 @@ export interface StickerSetStatus {
 export interface Store {
   /** Unfinished runner jobs, oldest first, optionally of one runner. */
   activeRunnerJobs(runnerId?: string): JobRecord[];
+  /**
+   * Adds chats to a deployment approval's watchers, once per chat and thread.
+   * Returns false when the approval is missing or not a deployment.
+   */
+  addDeploymentWatchers(
+    id: string,
+    watchers: readonly UpdateWatcher[],
+  ): boolean;
   /** Inserts the event unless `(jobId, seq)` is already stored. */
   addJobEvent(event: JobEvent): boolean;
   /** Returns false when the name is taken. */
@@ -863,12 +879,12 @@ export interface Store {
     limit: number,
     openedIn?: ChatRef,
   ): TicketRecord[];
+
   /** Arguments and results of one tool's recorded calls in a conversation's tasks. */
   chatToolCalls(
     ref: ChatRef,
     name: string,
   ): Pick<ToolCallRecord, 'args' | 'result'>[];
-
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   claimScheduleRun(
     schedule: ScheduleRecord,

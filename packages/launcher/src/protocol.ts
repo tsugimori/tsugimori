@@ -75,6 +75,8 @@ export type GatewayRequests = {
   ];
   resume: [undefined, void];
   status: [undefined, UpdateStatus];
+  /** Chats whose turns asked for this update; the gateway wakes each with its result. */
+  watch: [{ approvalId: string; requesterTasks: string[] }, void];
 };
 
 /** The latest revision is the last one fetched when a check is already running or fails. */
