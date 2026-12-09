@@ -86,13 +86,24 @@ export interface InboundAttachment extends AttachmentMetadata {
 export interface ReplyTarget {
   albumId?: string;
   attachments?: readonly InboundAttachment[];
-  id: string;
+  /**
+   * The replied message in this chat. A quote of a message outside this chat,
+   * such as a Telegram `external_reply` from another chat, has no ID and
+   * carries only `quote`.
+   */
+  id?: string;
+  /** The part of the replied message the sender quoted, as the sender's own text. */
   quote?: string;
   /** Resolved thread, oldest first, including the immediate reply target. */
-  replyChain?: readonly Omit<ReplyTarget, 'replyChain'>[];
+  replyChain?: readonly ReplyChainPart[];
   sender?: MessageSender;
   text?: string;
 }
+
+/** A message of a resolved reply thread, which is always in this chat. */
+export type ReplyChainPart = Omit<ReplyTarget, 'id' | 'replyChain'> & {
+  id: string;
+};
 
 export interface AttachmentContent {
   bytes: Uint8Array;
@@ -158,7 +169,9 @@ export interface ContextMessage {
   id: string;
   mentionsYou?: true;
   repliesToYou?: true;
-  replyTo?: ContextReply & { replyChain?: ContextReply[] };
+  replyTo?: ContextReply & {
+    replyChain?: (ContextReply & { id: string })[];
+  };
   sender: { id: string | null; name: string | null };
 }
 

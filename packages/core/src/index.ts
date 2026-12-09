@@ -3171,6 +3171,9 @@ export class Gateway {
     );
     const replyTo =
       event.replyTo || replyThread !== undefined ? resolvedReply : undefined;
+    // Raw platform data repeats the quote, so a sensitive one drops it too.
+    const sensitiveRaw =
+      sensitiveReply === true && (replyTo !== undefined || !!event.replyTo);
     const replyThreadId = incognitoPrompt ? undefined : replyThread;
     const incognitoThread =
       replyThreadId !== undefined ||
@@ -3219,10 +3222,7 @@ export class Gateway {
                 (event.attachments?.length
                   ? `[${event.attachments[0]!.kind}]`
                   : ''),
-          raw:
-            privateRaw || (replyTo && sensitiveReply)
-              ? null
-              : (event.raw ?? null),
+          raw: privateRaw || sensitiveRaw ? null : (event.raw ?? null),
         },
         event.edited,
       ),
@@ -3249,7 +3249,7 @@ export class Gateway {
     const message = {
       ...event,
       replyTo,
-      raw: privateRaw || (replyTo && sensitiveReply) ? undefined : event.raw,
+      raw: privateRaw || sensitiveRaw ? undefined : event.raw,
       text: stored.text,
     };
     if (event.edited) {
@@ -6925,7 +6925,8 @@ export class Gateway {
         if (name === 'review') {
           // Only a reply to one of the agent's replies in this chat has a record to review.
           const reviewed =
-            message.replyTo && store.deliveringTask(chat, message.replyTo.id);
+            message.replyTo?.id !== undefined &&
+            store.deliveringTask(chat, message.replyTo.id);
           if (reviewed)
             this.#tasks.dispatch(
               adapter,

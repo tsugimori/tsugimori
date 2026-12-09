@@ -577,6 +577,32 @@ export const taskTraceLimit = 2000;
  */
 export const workAdapterId = '~work';
 
+/** A message in a platform conversation, as referenced from a ticket work chat. */
+export interface OriginRef extends ChatRef {
+  messageId: string;
+}
+
+/**
+ * The platform message behind a work chat mirror ID, which URI-encodes the
+ * adapter, chat and message IDs as three `/`-separated parts.
+ */
+export function parseMirrorId(id: string): OriginRef | undefined {
+  const parts = id.split('/');
+  if (parts.length !== 3 || parts.some((part) => !part)) return;
+  try {
+    const [adapterId, chatId, messageId] = parts.map(decodeURIComponent) as [
+      string,
+      string,
+      string,
+    ];
+    if (adapterId === workAdapterId) return;
+    return { adapterId, chatId, messageId };
+  } catch {
+    // A malformed escape is not one of our IDs; it is not an error to record.
+    return;
+  }
+}
+
 export type NewMessage = Omit<
   MessageRecord,
   'seq' | 'deleted' | 'migratedFromChatId' | 'recordedAt'

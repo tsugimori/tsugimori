@@ -87,7 +87,7 @@ See [Chat commands](../../docs/chat-commands.md#command-reference) for the full 
 
 Media goes to the current chat and topic. The final reply can become the caption of uncaptioned images queued in the turn, including Markdown images in the reply. Text over the 1,024-character caption limit goes in a separate message after the images.
 
-Inbound files are subject to the Bot API's 20 MiB download limit, including files an agent loads with `attachment.get` or sends back from an inbound attachment. Chat context includes attachment metadata and quoted messages. See [Messages and media](../../docs/messages-and-media.md) for the cross-platform tools.
+Inbound files are subject to the Bot API's 20 MiB download limit, including files an agent loads with `attachment.get` or sends back from an inbound attachment. Chat context includes attachment metadata and quoted messages. A quote reply puts the highlighted text in `replyTo.quote`. Telegram sends a quote reply to a message in another topic or chat as `external_reply`: one in another topic of the same chat names that message like any reply, and one from another chat carries only the quoted text, without that message's ID, sender or content. An `external_reply` without a quote adds no reply target. See [Messages and media](../../docs/messages-and-media.md) for the cross-platform tools.
 
 ## Stickers
 

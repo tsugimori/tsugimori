@@ -60,6 +60,73 @@ test('drops a forum topic root from reply context and keeps an explicit reply', 
   assert.equal(explicit.repliesToBot, true);
 });
 
+test('maps a quote reply to another topic or chat from external_reply', () => {
+  const group = { chat: { id: -1001, type: 'supergroup' } };
+  const origin = {
+    type: 'user',
+    date: 100,
+    sender_user: { id: 2, is_bot: true, first_name: 'Helper' },
+  };
+  // Another topic of the same chat: the replied message is a target here.
+  const otherTopic = incoming({
+    ...group,
+    text: 'Give an example',
+    external_reply: {
+      origin,
+      chat: group.chat,
+      message_id: 40,
+      document: file,
+    },
+    quote: { text: 'the second step', position: 12 },
+  });
+  assert.deepEqual(
+    {
+      ...otherTopic.replyTo,
+      attachments: otherTopic.replyTo?.attachments?.map(({ fileId }) => ({
+        fileId,
+      })),
+    },
+    {
+      id: '40',
+      attachments: [{ fileId: 'remote-1' }],
+      quote: 'the second step',
+    },
+  );
+  // The reply-to-bot judgment stays with reply_to_message.
+  assert.equal(otherTopic.repliesToBot, false);
+
+  // Another chat: only the quoted text, nothing else of that message.
+  const otherChat = incoming({
+    ...group,
+    text: 'Give an example',
+    external_reply: {
+      origin,
+      chat: { id: -1009, type: 'supergroup', title: 'Elsewhere' },
+      message_id: 40,
+      document: file,
+    },
+    quote: { text: 'the second step', position: 12 },
+  });
+  assert.deepEqual(otherChat.replyTo, { quote: 'the second step' });
+
+  // Without a quote an external reply adds no reply target, as before.
+  const unquoted = incoming({
+    ...group,
+    text: 'Give an example',
+    external_reply: { origin, chat: group.chat, message_id: 40 },
+  });
+  assert.equal(unquoted.replyTo, undefined);
+});
+
+test('keeps a reply without a quote free of a quote field', () => {
+  const message = incoming({
+    text: 'Thanks',
+    reply_to_message: { message_id: 6, from: sender, text: 'Original' },
+  });
+  assert.equal(message.replyTo?.id, '6');
+  assert.equal(message.replyTo?.quote, undefined);
+});
+
 test('maps the reply snapshot and partial quote with the original document reference', () => {
   const message = incoming({
     text: 'Explain this extract',

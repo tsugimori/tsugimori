@@ -14,6 +14,7 @@ import type {
   ChatRecord,
   MessageMetadata,
   MessageRecord,
+  OriginRef,
   Store,
   TicketArtifactKind,
   TicketEvent,
@@ -34,7 +35,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
-import { workAdapterId } from '@tsugimori/storage';
+import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
 
 import type {
   DecisionFinding,
@@ -46,7 +47,6 @@ import type {
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
 import type { Projects, TicketCommit } from './projects.ts';
-import type { OriginRef } from './work-adapter.ts';
 
 import { waitedReviewTimeoutMs } from './decision-review.ts';
 import { describeError } from './errors.ts';
@@ -63,7 +63,6 @@ import {
   mirrorAttachment,
   mirrorId,
   mirrorPrefix,
-  parseMirrorId,
   ticketOfWorkChat,
   WorkAdapter,
   workChat,
@@ -836,7 +835,8 @@ export class Tickets {
       ...(origin.metadata?.replyTo && {
         replyTo: {
           ...origin.metadata.replyTo,
-          id: replyId ?? '',
+          // A quote from outside the platform chat has no target to name.
+          ...(replyId !== null && { id: replyId }),
           ...(replyAttachments && { attachments: replyAttachments }),
         },
       }),
@@ -1057,10 +1057,14 @@ export class Tickets {
     mirror: MessageRecord,
     origin: PrincipalRef,
   ): InboundMessage {
+    // A target outside the ticket is left out; the sender's quote of it stays.
+    const quote = message.replyTo?.quote;
     const replyTo =
       message.replyTo && mirror.replyTo
         ? { ...message.replyTo, id: mirror.replyTo, replyChain: undefined }
-        : undefined;
+        : quote !== undefined
+          ? { quote }
+          : undefined;
     return {
       type: 'message',
       chatId: mirror.chatId,

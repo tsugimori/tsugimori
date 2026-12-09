@@ -150,11 +150,12 @@ export class ChatSetup {
       eligible &&
       atPrompt &&
       prompt.chatId === chat.chatId &&
-      message.replyTo &&
+      message.replyTo?.id !== undefined &&
       message.replyTo.id === prompt.messageId;
     const previouslySecret = store.isSetupSecret(chat, message.messageId);
     const privateReply = Boolean(
-      message.replyTo && store.isSetupSecret(chat, message.replyTo.id),
+      message.replyTo?.id !== undefined &&
+      store.isSetupSecret(chat, message.replyTo.id),
     );
     const lateSecret = this.#cancelledSecretChats.size
       ? this.#cancelledSecretChats.get(

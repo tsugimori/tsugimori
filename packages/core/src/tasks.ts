@@ -765,8 +765,9 @@ export class Tasks {
       input.incognitoThreadId === undefined &&
       !input.message.migratedFromChatId &&
       store.messageVisible(chat, messageId, '') &&
-      replyTo
+      replyTo?.id !== undefined
     ) {
+      const replyId = replyTo.id;
       const work = [...running].findLast(
         (work) =>
           work.acceptsSupplements &&
@@ -774,7 +775,7 @@ export class Tasks {
           work.input.historySource === input.historySource &&
           !work.input.message.migratedFromChatId &&
           !work.abort.signal.aborted &&
-          work.messageIds.has(replyTo.id),
+          work.messageIds.has(replyId),
       );
       if (work) {
         this.#supplement(work, input, onTask);
@@ -783,7 +784,7 @@ export class Tasks {
     }
     const candidates =
       input.classify &&
-      !replyTo &&
+      replyTo?.id === undefined &&
       this.#deps.runtime.config.tasks?.classifier?.enabled !== false
         ? this.#classifiable(chat, input)
         : [];
@@ -1346,7 +1347,7 @@ export class Tasks {
         ? input.seq === work.input.seq ||
           work.supplements.hasContextMessage(input.seq)
         : input.seq > work.input.seq &&
-          (!replyTo ||
+          (replyTo?.id === undefined ||
             (work.messageIds.has(replyTo.id) &&
               migratedFromChatId === work.input.message.migratedFromChatId)));
     const running = queuedOnly ? [] : [...activity.running];

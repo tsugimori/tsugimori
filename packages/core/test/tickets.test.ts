@@ -6,7 +6,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import { isStableInstruction, renderTurnContext } from '@tsugimori/plugin-sdk';
-import { workAdapterId } from '@tsugimori/storage';
+import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ import { repositoryName, ticketTrailers } from '../src/projects.ts';
 import { ticketJobContext } from '../src/runner-tools.ts';
 import { questionsMessage, ticketMessages } from '../src/ticket-messages.ts';
 import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
-import { mirrorId, parseMirrorId } from '../src/work-adapter.ts';
+import { mirrorId } from '../src/work-adapter.ts';
 import {
   adapterId,
   chat,
@@ -383,6 +383,110 @@ test('a reply to a ticket message runs in the ticket work chat', async (t) => {
     .map(({ messageId }) => messageId);
   assert.ok(!history.includes(ref('m0')));
   assert.ok(history.includes(ref('m2')));
+});
+
+test('a quoted reply brings only its quote into the ticket work chat turn', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.settled();
+  const answer = f.sent('m1').at(-1)!;
+  // As the agent reads it: fields without a value are left out.
+  const replyOf = (request: AgentRequest) =>
+    JSON.parse(
+      JSON.stringify(
+        request.context.findLast(({ source }) => source === 'message')?.message
+          ?.replyTo,
+      ),
+    ) as unknown;
+
+  await f.send('m2', 'give an example', {
+    replyTo: { id: answer.messageId, text: answer.text, quote: 'Do' },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.deepEqual(replyOf(f.turns.at(-1)!), {
+    id: ref(answer.messageId),
+    attachments: [],
+    quote: 'Do',
+  });
+  // The platform chat keeps the replied text and chain next to the quote.
+  const stored = f.store.getMessage(chat, 'm2')?.metadata?.replyTo;
+  assert.equal(stored?.quote, 'Do');
+  assert.equal(stored?.text, answer.text);
+  assert.ok(stored?.replyChain?.length);
+
+  await f.send('m3', 'and without a quote', {
+    replyTo: { id: f.sent('m2').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.deepEqual(replyOf(f.turns.at(-1)!), {
+    id: ref(f.sent('m2').at(-1)!.messageId),
+    attachments: [],
+  });
+});
+
+test('an external quote reply carries its quote in its chat and in a ticket work chat', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.settled();
+  const answer = f.sent('m1').at(-1)!;
+  // As the agent reads it: fields without a value are left out.
+  const blockReply = (request: AgentRequest, id: string) => {
+    const replyTo = request.context.findLast(
+      ({ source, message }) => source === 'message' && message?.id === id,
+    )?.message?.replyTo;
+    return replyTo && (JSON.parse(JSON.stringify(replyTo)) as unknown);
+  };
+
+  // A quote of a message in another chat: only the quoted text.
+  await f.send('m2', 'give an example', {
+    replyTo: { quote: 'the second step' },
+  });
+  await f.settled();
+  assert.deepEqual(blockReply(f.turns.at(-1)!, 'm2'), {
+    attachments: [],
+    quote: 'the second step',
+  });
+  const stored = f.store.getMessage(chat, 'm2');
+  assert.equal(stored?.replyTo, null);
+  assert.deepEqual(stored?.metadata?.replyTo, { quote: 'the second step' });
+  // A quoted pairing code stays out, with the raw update that repeats it.
+  await f.send('m2b', 'what is this?', {
+    replyTo: { quote: 'run /setup pair abcdefghijklmnop' },
+    raw: { quote: { text: 'run /setup pair abcdefghijklmnop' } },
+  });
+  await f.settled();
+  assert.equal(blockReply(f.turns.at(-1)!, 'm2b'), undefined);
+  assert.equal(f.store.getMessage(chat, 'm2b')?.metadata?.replyTo, undefined);
+  assert.equal(f.store.getMessage(chat, 'm2b')?.raw, null);
+
+  await f.call('m3', 'ticket.attach_messages', {
+    ticket: 1,
+    messageIds: ['m2'],
+  });
+  await f.settled();
+  assert.deepEqual(f.store.getMessage(work(1), ref('m2'))?.metadata?.replyTo, {
+    quote: 'the second step',
+  });
+
+  // A quote of a ticket message from another topic of the same chat names it.
+  await f.send('m4', 'and this one', {
+    replyTo: { id: answer.messageId, attachments: [], quote: 'Do' },
+    repliesToBot: true,
+  });
+  await f.settled();
+  const turn = f.turns.at(-1)!;
+  assert.ok(hasBlock(turn, 'ticket work chat'));
+  assert.deepEqual(blockReply(turn, ref('m4')), {
+    id: ref(answer.messageId),
+    attachments: [],
+    quote: 'Do',
+  });
+  assert.deepEqual(blockReply(turn, ref('m2')), {
+    attachments: [],
+    quote: 'the second step',
+  });
 });
 
 test('ordinary turns list the chat’s open tickets and the agent tags messages', async (t) => {

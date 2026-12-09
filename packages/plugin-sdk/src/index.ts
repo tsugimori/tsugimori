@@ -146,6 +146,7 @@ export type {
   MessageSender,
   PlatformSticker,
   QueuedMedia,
+  ReplyChainPart,
   ReplyTarget,
   StickerChoice,
 } from './media.ts';
