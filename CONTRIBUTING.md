@@ -98,6 +98,10 @@ Tests live in the `test/` directory of each package and plugin and run under `no
 
 A test that waits for a condition must stop waiting when the test ends. Poll with `until(t, condition)` from `packages/core/test/fixtures/gateway.ts`, or pass `t.signal` to the delay, instead of a bare `setTimeout` loop: after a timeout the test runner marks the test failed but leaves its function running, and an endless timer loop keeps the test process, and with it the whole suite, from ending.
 
+Only files named `*.test.ts` or `*.test.mjs` run as test files. Put shared helpers and fixtures in other files, such as `test/fixtures/`.
+
+Keep tests from sitting through production waits, because every second runs on every check. Pass a shorter value through the option the code takes for it, such as `BrowserTiming` in the browser plugin, `approvalWaitMs` and the other gateway dependencies in `gatewayTimingDefaults`, or the runner loop's `limits`; use a fake clock for debounces and schedules; and start gateway stores from `migratedStore()` in `packages/core/test/fixtures/gateway.ts` instead of migrating a new database. A test in each package pins the production values, so add the default there when you add such an option.
+
 Tests that create git repositories must not depend on the git environment they run in, such as a runner job's `GIT_CONFIG_*` with a `core.hooksPath` that adds trailers. The runner's `test/helpers.ts` clears every `GIT_*` variable and the job hooks' inputs from `process.env` and turns off the global and system git configuration for the tests that import it.
 
 | To test                             | Use                                                                                                                   |

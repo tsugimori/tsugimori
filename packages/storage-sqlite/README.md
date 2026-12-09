@@ -8,9 +8,9 @@ The CLI opens one `SqliteStore` per workspace and passes it to the gateway. Core
 
 ## Public API
 
-| Export        | Purpose                                                                                            |
-| ------------- | -------------------------------------------------------------------------------------------------- |
-| `SqliteStore` | `new SqliteStore(path)` opens or creates the database, applies migrations, and implements `Store`. |
+| Export        | Purpose                                                                                                                                                                                                                                                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SqliteStore` | `new SqliteStore(path)` opens or creates the database, applies migrations, and implements `Store`. `new SqliteStore(':memory:', { snapshot })` starts an in-memory database from another store's `snapshot()`, which tests use to skip migrating each database from scratch. |
 
 ## Database file
 
