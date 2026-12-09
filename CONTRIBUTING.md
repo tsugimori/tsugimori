@@ -45,7 +45,7 @@ corepack pnpm check
 | `typecheck`    | `tsc --noEmit` for the workspace, then the admin UI's Nuxt type check.  |
 | `lint`         | ESLint with zero warnings allowed.                                      |
 | `format:check` | Prettier in check mode.                                                 |
-| `test`         | Node's test runner (`node --test`), two test files at a time.           |
+| `test`         | Node's test runner (`node --test`), four test files at a time.          |
 | `build`        | `tsc -b tsconfig.build.json` for the packages, then the admin UI build. |
 
 Run any of them on its own with `corepack pnpm <script>`.
