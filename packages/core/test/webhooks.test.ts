@@ -6,7 +6,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
-import { loadConfig, loadSettings } from '@tsugimori/config';
+import { loadConfig, loadSettings, updateSettings } from '@tsugimori/config';
 import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
@@ -212,6 +212,59 @@ test('ingress probes require the pending nonce, classify failures, and release t
   await release();
   await ingress.stop();
   await assert.rejects(fetch('http://' + listen + probePath + 'closed'));
+});
+
+test('a config reload read before a verified ingress save does not undo it', async (t) => {
+  const listen = await freeAddress();
+  const router = await freeAddress();
+  const registry = new PluginRegistry([fixtureIngress]);
+  const withoutHostname = {
+    provider: 'cloudflare',
+    listen: router,
+    webhookListen: listen,
+  };
+  const workspace = await workspaceWith(t, { ingress: withoutHostname });
+  const ingress = new Webhooks({
+    registry,
+    workspace,
+    fetch: (input, init) => forward(router, input, init),
+  });
+  t.after(() => ingress.stop());
+  const stale = await loadConfig(workspace, registry);
+  await ingress.configure(stale);
+  assert.equal(ingress.status().state, 'unconfigured');
+  // A reload notes the saves before it reads the file, then setup saves the
+  // verified hostname before the reload applies what it read.
+  const verifiedSaves = ingress.verifiedSaves;
+  const candidate = ingressConfig(router, listen);
+  await ingress.verifySetup(candidate, stale, new AbortController().signal, {
+    webhookOnly: true,
+    save: (verified) =>
+      updateSettings(workspace, registry, (current) => {
+        current.ingress = verified;
+      }),
+  });
+  assert.equal(ingress.status().state, 'ok');
+  await ingress.configure(stale, true, verifiedSaves);
+  assert.equal(ingress.status().state, 'ok');
+  // The reload the save triggers reads the saved hostname and keeps the probe.
+  await ingress.configure(
+    await loadConfig(workspace, registry),
+    true,
+    ingress.verifiedSaves,
+  );
+  assert.equal(ingress.status().state, 'ok');
+  // Without a save in between, a reload applies what it read, such as a
+  // hostname removed by hand.
+  await updateSettings(workspace, registry, (current) => {
+    current.ingress = withoutHostname;
+  });
+  await ingress.configure(
+    await loadConfig(workspace, registry),
+    true,
+    ingress.verifiedSaves,
+  );
+  assert.equal(ingress.status().state, 'unconfigured');
 });
 
 test('pending probe nonces expire after 60 seconds and the listener caps concurrent probes', async (t) => {
