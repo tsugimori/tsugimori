@@ -17,7 +17,8 @@ boolean() {
 root=${TSUGIMORI_DIR:-}
 runner_url=
 runner_code=
-repo=${TSUGIMORI_REPO:-https://github.com/tsugimori/tsugimori.git}
+default_repo=https://github.com/tsugimori/tsugimori.git
+repo=${TSUGIMORI_REPO:-$default_repo}
 ref=${TSUGIMORI_VERSION:-}
 browser=${TSUGIMORI_BROWSER:-}
 sandbox=${TSUGIMORI_SANDBOX:-}
@@ -369,14 +370,113 @@ if [ "$sandbox" = podman ]; then
   service_uid=$(id -u)
 fi
 
-# The shared planner also runs on hosts that do not have Git yet. A piped
-# installer loads the same standalone source from the official repository.
-planner=
-case "$0" in install.sh|*/install.sh) planner=$(dirname "$0")/packages/core/src/system-setup.ts ;; esac
-if [ ! -f "$planner" ]; then
+git_repo() {
+  git --git-dir="$app/repo.git" "$@"
+}
+
+clone_repo() {
+  mkdir -p "$app"
+  if [ ! -d "$app/repo.git" ]; then
+    git clone --bare -- "$repo" "$scratch/repo.git"
+    mv -T "$scratch/repo.git" "$app/repo.git"
+  fi
+}
+
+# Resolves the selected ref to a commit once, so the package planner and the
+# installed slot come from the same commit.
+resolved=no
+resolve_version() {
+  if [ "$resolved" = yes ]; then return 0; fi
+  clone_repo
+  git check-ref-format "refs/heads/$ref" || fail 'Invalid Git version ref.'
+  git_repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git_repo fetch --tags origin
+  case "$ref" in
+    refs/heads/*) candidate=refs/remotes/origin/${ref#refs/heads/} ;;
+    refs/tags/*) candidate=$ref ;;
+    *) candidate=refs/remotes/origin/$ref ;;
+  esac
+  if sha=$(git_repo rev-parse --verify --end-of-options "$candidate^{commit}" 2>/dev/null); then
+    case "$candidate" in refs/remotes/origin/*) branch=${candidate#refs/remotes/origin/} ;; esac
+  elif sha=$(git_repo rev-parse --verify --end-of-options "refs/tags/$ref^{commit}" 2>/dev/null); then
+    :
+  else
+    case "$ref" in
+      ''|*[!0-9a-fA-F]*) fail "Git version not found: $ref" ;;
+    esac
+    if ! sha=$(git_repo rev-parse --verify --end-of-options "$ref^{commit}" 2>/dev/null); then
+      git_repo fetch --no-tags origin "$ref" || fail "Git version not found: $ref"
+      sha=$(git_repo rev-parse --verify 'FETCH_HEAD^{commit}')
+    fi
+  fi
+  resolved=yes
+}
+
+# Prints owner/name for a GitHub repository URL, or nothing.
+github_slug() {
+  slug=$(printf '%s\n' "$1" |
+    sed -n -E 's#^(https://(www\.)?github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/?$#\3#p')
+  printf '%s' "${slug%.git}"
+}
+
+planner_path=packages/core/src/system-setup.ts
+download_planner() {
   planner=$scratch/system-setup.ts
-  curl -fsSL https://raw.githubusercontent.com/tsugimori/tsugimori/main/packages/core/src/system-setup.ts -o "$planner" ||
-    fail 'Could not download the Tsugimori system package planner.'
+  curl -fsSL "https://raw.githubusercontent.com/$1/$2/$planner_path" -o "$planner" ||
+    fail "Could not download the Tsugimori system package planner for version $3."
+}
+
+# Installs Git alone, so the planner of the selected version can be read from
+# a --repo that only Git can reach; the planner then installs the rest.
+git_installed=
+install_git() {
+  printf 'Installing Git to read version %s from %s.\n' "$ref" "$repo"
+  if apt-get --version >/dev/null 2>&1; then
+    set -- 'export DEBIAN_FRONTEND=noninteractive; apt-get update >&2 && apt-get install -y git >&2'
+  elif dnf --version >/dev/null 2>&1; then
+    set -- 'dnf install -y git >&2'
+  else
+    fail "Install git first, then use --repo to select a version: reading $ref from $repo needs Git."
+  fi
+  # The same user check as the planner, which also asks for sudo only when needed.
+  if [ "$("$node_path" -p 'process.getuid()')" != 0 ]; then set -- sudo /bin/sh -c "$1"; else set -- /bin/sh -c "$1"; fi
+  if [ "$tty" = yes ]; then "$@" </dev/tty; else "$@" </dev/null; fi &&
+    git --version >/dev/null 2>&1 ||
+    fail "Install git first, then use --repo to select a version: reading $ref from $repo needs Git."
+  git_installed=git
+}
+
+# The shared planner also runs on hosts that do not have Git yet. An installer
+# run from a checkout uses the checkout's planner. With --version the planner
+# comes from that version: from GitHub for the official repository or a GitHub
+# --repo without Git, else from the --repo repository, installing Git first
+# when it is missing. Without --version it comes from the official main branch.
+branch=main
+planner=
+case "$0" in install.sh|*/install.sh) planner=$(dirname "$0")/$planner_path ;; esac
+if [ -f "$planner" ]; then
+  :
+elif [ -z "$ref" ]; then
+  download_planner tsugimori/tsugimori main main
+else
+  case "/$ref/" in
+    *//*|*/./*|*/../*) fail 'Invalid Git version ref.' ;;
+  esac
+  slug=
+  if [ "$repo" = "$default_repo" ]; then
+    slug=tsugimori/tsugimori
+  elif ! git --version >/dev/null 2>&1; then
+    slug=$(github_slug "$repo")
+    if [ -z "$slug" ]; then install_git; fi
+  fi
+  if [ -n "$slug" ]; then
+    download_planner "$slug" "$("$node_path" -p 'process.argv[1].split("/").map(encodeURIComponent).join("/")' -- "$ref")" "$ref"
+  else
+    resolve_version
+    planner=$scratch/system-setup.ts
+    git_repo show "$sha:$planner_path" >"$planner" 2>/dev/null ||
+      fail "Version $ref has no system package planner ($planner_path)."
+  fi
 fi
 install_packages() {
   "$node_path" --input-type=module -e '
@@ -400,42 +500,14 @@ else
   system_result=$(install_packages </dev/null)
 fi
 installed=${system_result%%|*}
+if [ -n "$git_installed" ]; then installed="git${installed:+, $installed}"; fi
 subids_added=${system_result#*|}
 
-git_repo() {
-  git --git-dir="$app/repo.git" "$@"
-}
-
-mkdir -p "$app"
+clone_repo
 if [ "$runner" = no ]; then mkdir -p "$ws"; fi
-if [ ! -d "$app/repo.git" ]; then
-  git clone --bare -- "$repo" "$scratch/repo.git"
-  mv -T "$scratch/repo.git" "$app/repo.git"
-fi
-branch=main
 if [ ! -e "$app/current" ] || [ -n "$ref" ]; then
   ref=${ref:-main}
-  git check-ref-format "refs/heads/$ref" || fail 'Invalid Git version ref.'
-  git_repo config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-  git_repo fetch --tags origin
-  case "$ref" in
-    refs/heads/*) candidate=refs/remotes/origin/${ref#refs/heads/} ;;
-    refs/tags/*) candidate=$ref ;;
-    *) candidate=refs/remotes/origin/$ref ;;
-  esac
-  if sha=$(git_repo rev-parse --verify --end-of-options "$candidate^{commit}" 2>/dev/null); then
-    case "$candidate" in refs/remotes/origin/*) branch=${candidate#refs/remotes/origin/} ;; esac
-  elif sha=$(git_repo rev-parse --verify --end-of-options "refs/tags/$ref^{commit}" 2>/dev/null); then
-    :
-  else
-    case "$ref" in
-      ''|*[!0-9a-fA-F]*) fail "Git version not found: $ref" ;;
-    esac
-    if ! sha=$(git_repo rev-parse --verify --end-of-options "$ref^{commit}" 2>/dev/null); then
-      git_repo fetch --no-tags origin "$ref" || fail "Git version not found: $ref"
-      sha=$(git_repo rev-parse --verify 'FETCH_HEAD^{commit}')
-    fi
-  fi
+  resolve_version
 
   active=
   if [ -e "$app/current" ]; then active=$(cd "$app/current" && pwd -P); fi

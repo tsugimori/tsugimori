@@ -16,6 +16,13 @@ The installer prints one plan covering the system packages, Chromium, sandbox ba
 
 Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, and the selected Chromium libraries in one `apt-get` or `dnf` install command. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
 
+The package plan comes from `packages/core/src/system-setup.ts` of the version being installed:
+
+- An installer run from a checkout uses the checkout's file.
+- Without `--version`, it downloads the file from the official repository's `main` branch.
+- With `--version` and the official repository, it downloads the file at that branch, tag, or commit from GitHub.
+- With `--version` and `--repo`, it reads the file at the same commit it installs, from `--repo`, so a commit that exists only in a local bare repository works. Without Git, a GitHub `--repo` URL serves the file directly; any other repository makes the installer install Git alone first (`apt-get` or `dnf`), then batch the rest. A re-run reads from the existing `app/repo.git`, whose origin is the repository of the first install.
+
 ### Private runtime
 
 The installer uses a private Node.js and Corepack under `~/tsugimori/runtime/bin`. If the private runtime is missing or unsuitable, it downloads the latest Node.js 24 release for Linux x64 or arm64 from nodejs.org and verifies the archive checksum before extracting it. On other systems, install Node.js 24 or later with Corepack yourself.
