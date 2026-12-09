@@ -1157,6 +1157,7 @@ export class Tasks {
           log: this.#deps.log,
           outbound,
           redact: (text) => this.#deps.toolDetails.redactor()(text),
+          trace: this.#deps.trace,
         },
         target.adapter,
         target.address,
@@ -1164,6 +1165,8 @@ export class Tasks {
         work.cancel.signal,
         runtime.adapterSignal(target.adapter) ?? AbortSignal.abort(),
         () => feedback.record('progress'),
+        false,
+        { kind: 'status' },
       );
       feedback.progress = progress;
       work.progressMessage = progress;

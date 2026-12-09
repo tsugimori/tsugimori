@@ -644,7 +644,7 @@ export function adminReader({
       const task = store.getTask(taskId);
       const chat = task && getChat(task, Date.now());
       if (!task || !chat) return;
-      const spans = store.taskTrace(taskId);
+      const own = store.taskTrace(taskId);
       return {
         chat,
         task: taskDetails(
@@ -652,9 +652,13 @@ export function adminReader({
           task,
           store.taskToolCalls([taskId]).map(showTool),
           true,
-          spans,
+          own,
         ),
-        spans,
+        // With the spans of the runner jobs the task started, such as each
+        // send, edit, and deletion of their progress messages.
+        spans: [...own, ...store.taskJobTrace(taskId)].sort(
+          (a, b) => a.startedAt - b.startedAt,
+        ),
       };
     },
     schedules: () => {

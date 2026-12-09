@@ -2453,6 +2453,22 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  taskJobTrace(taskId: string) {
+    const jobIds = this.#db
+      .select({ id: sql<string>`'job:' || ${jobs.id}` })
+      .from(jobs)
+      .where(eq(jobs.taskId, taskId));
+    return this.#db
+      .select()
+      .from(traceSpans)
+      .where(
+        inArray(sql`json_extract(${traceSpans.attrs}, '$.taskId')`, jobIds),
+      )
+      .orderBy(traceSpans.startedAt, traceSpans.id)
+      .limit(taskTraceLimit)
+      .all();
+  }
+
   taskAgentSpans(taskId: string) {
     return this.#db
       .select()

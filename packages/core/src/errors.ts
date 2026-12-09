@@ -13,6 +13,23 @@ export function describeError(error: unknown, redact = (text: string) => text) {
 }
 
 /**
+ * Adds a failed call's described error to its span attributes. A record
+ * that cannot be made leaves the attributes as they are, so the call's own
+ * failure stays the one that is thrown.
+ */
+export function recordError(
+  attrs: Record<string, unknown>,
+  error: unknown,
+  redact?: (text: string) => string,
+) {
+  try {
+    attrs.error = describeError(error, redact);
+  } catch {
+    // The span still records the failure through its status.
+  }
+}
+
+/**
  * The error text that a failed tool call or job returns to the model: the
  * message followed by each cause's message and code, such as
  * `Web page download failed — caused by: getaddrinfo ENOTFOUND example.invalid (ENOTFOUND)`.

@@ -981,6 +981,7 @@ export class Gateway {
       outbound: this.#outbound,
       redact: (text: string) => toolDetails.redactor()(text),
       target: (job: JobRecord) => this.#jobProgressTarget(job),
+      trace: this.#trace,
     };
     const jobProgress = new JobProgress(progressDeps);
     this.#runnerJobProgress = new RunnerJobProgress({

@@ -212,3 +212,50 @@ test(
     assert.equal(agent.started.includes('queued'), false);
   },
 );
+
+test(
+  'the queued progress text records its send and deletion with its text and message ID',
+  { timeout: 5_000 },
+  async (t) => {
+    const agent = blockingAgent();
+    t.after(() => agent.release.resolve());
+    const { f, deleted } = await progressPlatform(t, agent, 'en');
+    await queueBehindFirst(t, f);
+    await until(t, () =>
+      f.platform.sent.some(({ replyTo }) => replyTo === 'queued'),
+    );
+    agent.release.resolve();
+    await f.gateway.idle();
+    await f.trace.flush();
+    const notice = f.platform.sent.find(({ replyTo }) => replyTo === 'queued');
+    assert.deepEqual(deleted, [notice!.messageId]);
+    assert.deepEqual(
+      f.store
+        .taskTrace(taskId(f, 'queued')!)
+        .filter(({ name }) => name.startsWith('outbound.progress_'))
+        .map(({ attrs, name, status }) => [
+          name,
+          status,
+          attrs.kind,
+          attrs.messageId,
+          attrs.text,
+        ]),
+      [
+        [
+          'outbound.progress_send',
+          'ok',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+        [
+          'outbound.progress_delete',
+          'ok',
+          'status',
+          notice!.messageId,
+          'Queued, 1 task ahead',
+        ],
+      ],
+    );
+  },
+);
