@@ -164,6 +164,31 @@ test('an adapter that does not report formatting is recorded as not reported', a
   ]);
 });
 
+test('a table reply sent as a rich message records its formatting as not reported', async (t) => {
+  // Like Telegram's native tables: the part names its message and text but
+  // not the formatting of its blocks.
+  const { adapter, outbound, trace } = unitOutbound(t, {
+    send: async () => ({
+      messageId: 'bot-1',
+      parts: [{ messageId: 'bot-1', text: 'Item  Cost\nPlan  $400' }],
+    }),
+  });
+  await outbound.send(adapter, {
+    chatId: 'room',
+    format: 'markdown',
+    text: '| Item | Cost |\n| --- | --- |\n| **Plan** | $400 |',
+  });
+  const [span] = spans(trace, 'outbound.send');
+  assert.equal(span?.attrs.messageId, 'bot-1');
+  assert.deepEqual(parts(span), [
+    {
+      messageId: 'bot-1',
+      text: 'Item  Cost\nPlan  $400',
+      entities: 'not reported',
+    },
+  ]);
+});
+
 test('a gateway edit records the edited text and formatting, and progress edits stay out of it', async (t) => {
   const { adapter, edits, outbound, trace } = unitOutbound(t);
   const target = { chatId: 'room', messageId: 'bot-7' };
@@ -435,9 +460,17 @@ test('the runner’s first connection notice records the public key as code', as
       parts(span).some(({ text }) => text.includes(key)),
     ),
   );
-  const notice = spans(f.trace, 'outbound.send')
-    .flatMap((span) => parts(span))
-    .find(({ text }) => text.includes(key))!;
+  const noticeSpan = spans(f.trace, 'outbound.send').find((span) =>
+    parts(span).some(({ text }) => text.includes(key)),
+  )!;
+  const notice = parts(noticeSpan).find(({ text }) => text.includes(key))!;
+  // The record names the platform message the chat shows.
+  const shown = f.platform.sent.find(({ text }) =>
+    text.includes(key.split(' ')[1]!),
+  );
+  assert.ok(shown);
+  assert.equal(noticeSpan.attrs.messageId, shown.messageId);
+  assert.equal(notice.messageId, shown.messageId);
   const entities = notice.entities as SendReceipt['approvalEntities'] & {};
   const start = notice.text.indexOf(key);
   assert.ok(
