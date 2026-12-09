@@ -8,7 +8,7 @@ import {
   taskAction,
   taskActionBlocks,
 } from '../src/task-activity.ts';
-import { chat, fixture, inbound } from './fixtures/gateway.ts';
+import { chat, fixture, inbound, until } from './fixtures/gateway.ts';
 
 interface Activity {
   actions: { action: string; request: string; taskId: string }[];
@@ -24,10 +24,6 @@ function activity(blocks: readonly ContextBlock[]): Activity | undefined {
 
 const opened =
   'ticket_open {"id":16} {"title":"Fix the co-author line","apiKey":"[redacted]"}';
-
-async function waitFor(condition: () => boolean) {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 10));
-}
 
 /**
  * `act` waits, then calls a tool with side effects, saves a memory and reads
@@ -146,9 +142,9 @@ test(
     await f.platform.emit(inbound('a', 'act'));
     await f.platform.emit(inbound('b', 'watch'));
     await f.platform.emit(inbound('d', 'watch elsewhere', { chatId: 'other' }));
-    await waitFor(() => f.watching() === 2);
+    await until(t, () => f.watching() === 2);
     f.act.resolve();
-    await waitFor(() => f.toldTo('watch').length === 2);
+    await until(t, () => f.toldTo('watch').length === 2);
     const [call, memory] = f.toldTo('watch');
     // The entry names the acting task, the tool and its target.
     assert.equal(call?.taskId, f.taskId('a'));
@@ -178,7 +174,7 @@ test(
 
     // A task started later sees the earlier side effects in its start snapshot.
     await f.platform.emit(inbound('c', 'late'));
-    await waitFor(() => f.requests.has('late'));
+    await until(t, () => f.requests.has('late'));
     const snapshot = f.requests
       .get('late')!
       .context.find(({ content }) =>
@@ -220,9 +216,9 @@ test(
     const f = await tasks(t, false);
     await f.platform.emit(inbound('a', 'act'));
     await f.platform.emit(inbound('b', 'watch'));
-    await waitFor(() => f.watching() === 1);
+    await until(t, () => f.watching() === 1);
     f.act.resolve();
-    await waitFor(() => f.toolResults.length === 2);
+    await until(t, () => f.toolResults.length === 2);
     const [first, second] = f.toolResults as {
       otherTasks?: Activity & { note: string };
     }[];

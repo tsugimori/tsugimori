@@ -22,6 +22,7 @@ import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
 import { systemMessages, updateReportText } from '../src/system-messages.ts';
@@ -948,7 +949,7 @@ test('update drain reports busy while a background job runs', async (t) => {
     userId: owner,
     text: 'start',
   });
-  while (!jobId) await new Promise((resolve) => setTimeout(resolve, 5));
+  while (!jobId) await delay(5, undefined, { signal: t.signal });
   await gateway.idle();
   f.store.setAutoUpdate(true);
   const approved = await f.ipc.request('propose', {
@@ -968,7 +969,7 @@ test('update drain reports busy while a background job runs', async (t) => {
     true,
   );
   while (!f.store.getJob(jobId)?.notifiedAt)
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await delay(5, undefined, { signal: t.signal });
   await gateway.idle();
   assert.ok(
     'database' in (await f.ipc.request('drain', { id: approved.id, sha })),
