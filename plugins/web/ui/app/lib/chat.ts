@@ -1,0 +1,172 @@
+import type {
+  AdminChat,
+  AdminConversation,
+  AdminTask,
+  ChatRef,
+} from '@tsugimori/plugin-sdk';
+
+import type { Tone } from './status.ts';
+
+export type ChatMessage = AdminConversation['messages'][number];
+
+/** The chat page route: `/chats/:adapter/:chat` with URL-encoded IDs. */
+export function chatHref({ adapterId, chatId }: ChatRef) {
+  return `/chats/${encodeURIComponent(adapterId)}/${encodeURIComponent(chatId)}`;
+}
+
+export function taskHref(id: string) {
+  return `/task/${encodeURIComponent(id)}`;
+}
+
+/** The tasks page filtered to one chat. */
+export function chatTasksHref({ adapterId, chatId }: ChatRef) {
+  return (
+    '/tasks?' + new URLSearchParams({ chat: chatKey({ adapterId, chatId }) })
+  );
+}
+
+export function chatKey({ adapterId, chatId }: ChatRef) {
+  return JSON.stringify([adapterId, chatId]);
+}
+
+export function platformName(kind: string) {
+  switch (kind) {
+    case 'telegram':
+      return 'Telegram';
+    case 'line':
+      return 'LINE';
+    default:
+      return kind;
+  }
+}
+
+/** Fresh (5 minutes), today (15 hours, as the design), stale, or no messages. */
+export function activity(chat: AdminChat, now: number) {
+  if (chat.lastActivity === null) return 'none' as const;
+  const age = now - chat.lastActivity;
+  if (age <= 5 * 60_000) return 'fresh' as const;
+  if (age < 15 * 60 * 60_000) return 'today' as const;
+  return 'stale' as const;
+}
+
+export function matchesSearch(chat: AdminChat, query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [chat.title, chat.chatId, chat.threadId, chat.platform]
+    .filter(Boolean)
+    .some((value) => value!.toLowerCase().includes(q));
+}
+
+/** The status label key of a task: a running task with a pending tool awaits approval. */
+export function taskState(
+  task: Pick<AdminTask, 'silent' | 'status' | 'tools'>,
+) {
+  if (
+    task.status === 'running' &&
+    task.tools.some(({ status }) => status === 'pending-approval')
+  )
+    return 'approval';
+  if (task.status === 'completed' && task.silent) return 'silent';
+  return task.status;
+}
+
+export function taskTone(state: string): Tone {
+  switch (state) {
+    case 'sent':
+    case 'completed':
+      return 'ok';
+    case 'running':
+    case 'queued':
+    case 'sending':
+      return 'run';
+    case 'approval':
+      return 'warn';
+    case 'failed':
+    case 'delivery-unknown':
+      return 'bad';
+    case 'silent':
+      return 'wait';
+    default:
+      return 'neutral';
+  }
+}
+
+/** Seconds below a minute, such as `14.2 秒`; otherwise minutes. */
+export function seconds(ms: number, locale: 'en' | 'zh-TW') {
+  const zh = locale === 'zh-TW';
+  if (ms < 60_000) {
+    const value = (ms / 1000).toFixed(1);
+    return zh ? `${value} 秒` : `${value}s`;
+  }
+  const minutes = Math.floor(ms / 60_000);
+  const rest = Math.floor((ms % 60_000) / 1000);
+  return zh ? `${minutes} 分 ${rest} 秒` : `${minutes}m ${rest}s`;
+}
+
+export function compact(value: number) {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+}
+
+export function cacheHit(
+  task: Pick<AdminTask, 'cachedInputTokens' | 'inputTokens'>,
+) {
+  if (!task.inputTokens || task.cachedInputTokens == null) return;
+  return `${Math.round((task.cachedInputTokens / task.inputTokens) * 100)}%`;
+}
+
+export interface TimelineItem {
+  day?: number;
+  message: ChatMessage;
+  /** For a bot message: the task whose run sent it. */
+  replyTask?: AdminTask;
+  /** The tasks this message started. */
+  tasks: AdminTask[];
+}
+
+/**
+ * Messages oldest first, each with the tasks it started and, for a bot
+ * message, the task whose run was active when it was sent. `day` marks the
+ * first message of each day as a start-of-day time.
+ */
+export function timeline(
+  messages: readonly ChatMessage[],
+  tasks: readonly AdminTask[],
+  dayOf: (at: number) => string,
+) {
+  const bySeq = new Map<number, AdminTask[]>();
+  for (const task of tasks)
+    if (task.sourceSeq != null)
+      bySeq.set(task.sourceSeq, [...(bySeq.get(task.sourceSeq) ?? []), task]);
+  for (const message of messages) {
+    const id = message.trigger?.taskId;
+    const task = id && tasks.find((item) => item.id === id);
+    if (task && !bySeq.get(message.seq)?.includes(task))
+      bySeq.set(message.seq, [...(bySeq.get(message.seq) ?? []), task]);
+  }
+  const runs = tasks.filter((task) => task.startedAt !== null);
+  let lastDay = '';
+  return [...messages]
+    .sort((a, b) => a.seq - b.seq)
+    .map((message): TimelineItem => {
+      const at = message.recordedAt;
+      const day = at === null ? '' : dayOf(at);
+      const first = day !== '' && day !== lastDay;
+      if (day) lastDay = day;
+      // The latest run that was active when the bot sent the message.
+      const replyTask =
+        message.direction === 'outbound' && at !== null
+          ? runs
+              .filter(
+                (task) =>
+                  at >= task.startedAt! && at <= (task.finishedAt ?? Infinity),
+              )
+              .sort((a, b) => b.startedAt! - a.startedAt!)[0]
+          : undefined;
+      return {
+        message,
+        tasks: bySeq.get(message.seq) ?? [],
+        ...(replyTask && { replyTask }),
+        ...(first && { day: at! }),
+      };
+    });
+}
