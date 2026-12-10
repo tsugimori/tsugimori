@@ -12,6 +12,7 @@ import type { TestContext } from 'node:test';
 import { loadSettings } from '@tsugimori/config';
 import { namedCredentialStore } from '@tsugimori/plugin-sdk';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
+import { Tracer } from '@tsugimori/trace';
 import assert from 'node:assert/strict';
 import {
   lstat,
@@ -729,6 +730,52 @@ for (const reason of [
       assert.equal(f.store.listChatTasks(ref).length, 0);
   });
 }
+
+test('trace spans recorded after the plan do not invalidate it and are still removed', async (t) => {
+  const { gateway, store, workspace } = await workspaceFixture(t, 'en');
+  const plan = await gateway.removal.plan({
+    category: 'platform',
+    id: 'fake-old',
+  });
+  // Activity on the platform, such as the gateway refusing a message because
+  // this removal runs, keeps adding spans until the removal detaches it.
+  const tracer = new Tracer(store);
+  tracer.record('test.after_plan', { adapterId: 'fake-old', chatId: '81' });
+  await tracer.flush();
+  await gateway.removeInstance(plan);
+  const db = new DatabaseSync(join(workspace, 'state.db'), { readOnly: true });
+  try {
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM trace_spans WHERE name = 'test.after_plan'",
+        )
+        .get()?.n,
+      0,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('a data change after the plan stops the removal before it changes anything', async (t) => {
+  const { gateway, registry, store, workspace } = await workspaceFixture(
+    t,
+    'en',
+  );
+  const plan = await gateway.removal.plan({
+    category: 'platform',
+    id: 'fake-old',
+  });
+  const chat = { adapterId: 'fake-old', chatId: 'late' };
+  seedChat(store, chat);
+  await assert.rejects(gateway.removeInstance(plan), /removal plan changed/);
+  assert.ok(store.getChat(chat));
+  assert.deepEqual(
+    (await loadSettings(workspace, registry)).platforms.map(({ id }) => id),
+    ['fake-console', 'fake-old'],
+  );
+});
 
 test('a failed SQLite purge reports completed work and preserves the backed-up data', async (t) => {
   const { gateway, registry, store, workspace } = await workspaceFixture(
