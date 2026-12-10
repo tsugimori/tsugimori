@@ -91,7 +91,11 @@ key, which must replace the old deploy key.
    chat that is edited in place; for a job started in a ticket work chat, it appears where the job's wake-up turn
    replies. Its header names the job: `job <id> · #13 <label> · <runner> · <state> · <elapsed>`, with the label
    clipped to 60 characters and the ticket number left out when the job has no ticket or the label already starts
-   with it.
+   with it. When a requirements review of the job's ticket finds that the version the job was given fixes only the
+   triggering case (`case_specific_fix`, see [Decision review](tickets.md#decision-review)), the gateway pauses the
+   running change job with `job.pause` (runner protocol 3): the lead's next tool call is refused, and when its turn
+   ends the job waits (`waiting_input`) with the finding as its question, keeping its branch and working tree and
+   pushing nothing. The agent continues it like any waiting job or cancels it.
 5. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
    chat. As the owner's decider it decides the question and answers with `job.reply`. It forwards the question with
    `job.escalate` only in a category that holds up the work (`irreversible`, `cost`, `security`, `deviation`) or for

@@ -43,6 +43,31 @@ const requirements = (selfDecided: string[]) =>
     selfDecided,
   }) as const;
 
+test('a case_specific_fix finding is read like the other types', () => {
+  assert.deepEqual(
+    parseDecisionReview(
+      JSON.stringify({
+        findings: [
+          {
+            type: 'case_specific_fix',
+            problem: 'Only the stuck job is fixed.',
+            fix: 'Change how cancelled work is decided.',
+            cites: ['Pain point'],
+          },
+        ],
+      }),
+    )?.findings,
+    [
+      {
+        type: 'case_specific_fix',
+        problem: 'Only the stuck job is fixed.',
+        fix: 'Change how cancelled work is decided.',
+        cites: ['Pain point'],
+      },
+    ],
+  );
+});
+
 test('decision review answers are parsed strictly', () => {
   assert.deepEqual(parseDecisionReview('{"findings":[]}'), {
     findings: [],
@@ -170,6 +195,7 @@ test('a requirements review checks the opening section and the principles every 
     /- off_opening: a requirement, including the decisions the assistant made itself, that does not trace back to the opening section; cite the section of the requirements;/u,
     /- unlisted_addition: the body adds something users see, fill in or learn, or a mechanism that costs time or tokens on each turn, that the opening section’s adds line does not list; cite the section;/u,
     /- unlisted_self_decision: the requirements contain a decision the assistant made itself that changes what users see, but action\.selfDecided does not list it; cite the section;/u,
+    /- case_specific_fix: the pain point is a correction of the assistant, an error or failure someone reported, or a message saying the assistant’s approach is wrong \(also when the fix adds a feature\), and the requirements lack a “Root cause” or “根因” heading that names the mechanism that made it happen and the other situations the same mechanism causes, or the approach changes only the triggering case’s specific action, value or chat instead of that mechanism, or the acceptance only reruns the triggering case without another case of the same mechanism or a note of where one was searched for; a new request the owner raised on their own needs no root cause\. In fix, name the mechanism the requirements should change instead;/u,
   ];
   const principle =
     /- principle: the action breaks a principle the project wrote down in principles\.files\. Check every principle line by line and report every violation; cite the principle line word for word and the section of the action it breaks\./u;
@@ -195,7 +221,11 @@ test('a requirements review checks the opening section and the principles every 
     job,
     /- off_opening: the job’s instructions go beyond the requirements or do something that does not trace back to the opening section;/u,
   );
-  assert.doesNotMatch(job, /unsupported_opening|objection/u);
+  assert.doesNotMatch(job, /unsupported_opening|objection|case_specific_fix/u);
+  assert.doesNotMatch(
+    prompt({ kind: 'decision', text: 'x', autonomous: true, questions: [] }),
+    /case_specific_fix/u,
+  );
 });
 
 test('a citation counts only by a whole ID of the record, in the forms the reviewer is told to use or common ones', () => {

@@ -59,7 +59,7 @@ import {
   questionButtons,
   questionsMessage,
   requirementsBody,
-  requirementsHeadings,
+  requirementsHeadingNames,
   ticketMessages,
 } from './ticket-messages.ts';
 import {
@@ -311,6 +311,14 @@ export interface TicketDependencies {
         address: { chatId: string; threadId?: string };
       }
     | undefined;
+  /**
+   * Pauses a running change job at its lead's next safe point, keeping its
+   * branch and working tree, and says why when it could not.
+   */
+  pauseJob(
+    id: string,
+    reason: string,
+  ): Promise<'needs_update' | 'not_running' | 'offline' | 'paused'>;
   projects: Projects;
   /**
    * Runs the decision reviewer: a one-shot request in a fresh context that
@@ -2012,6 +2020,7 @@ export class Tickets {
   #review(
     input: Omit<DecisionReviewInput, 'principles'>,
     waited?: { deliveredTo: string },
+    requirementsVersion?: number,
   ) {
     const { action, ticket } = input;
     if (this.#stopped.signal.aborted) return;
@@ -2065,6 +2074,13 @@ export class Tickets {
       );
       if (event && waited)
         this.#deps.store.deliverTicketEvents([event.seq], waited.deliveredTo);
+      if (
+        event &&
+        requirementsVersion !== undefined &&
+        result.status === 'ok' &&
+        result.findings.some(({ type }) => type === 'case_specific_fix')
+      )
+        await this.#pauseJobs(ticket.id, requirementsVersion, event.seq);
       return event && { event, result, principles };
     })()
       .catch((error: unknown) => {
@@ -2090,6 +2106,59 @@ export class Tickets {
         (this.#waitedReviews.get(ticket.id) ?? new Set()).add(running),
       );
     return running;
+  }
+
+  /**
+   * Pauses the running change jobs of a ticket that were given requirements
+   * `version` or older, after their review found that it only fixes the
+   * triggering case, and records which were paused and which could not be.
+   */
+  async #pauseJobs(ticketId: number, version: number, reviewSeq: number) {
+    const { store } = this.#deps;
+    const jobs = store
+      .listTicketJobs(ticketId, true)
+      .filter(
+        (job) =>
+          job.provider === 'runner' &&
+          job.status === 'running' &&
+          !job.request?.query &&
+          jobRequirementsVersion(store, job) <= version,
+      );
+    if (!jobs.length) return;
+    const findings = reviewFindings(store, ticketId)
+      .filter(
+        ({ id, type }) =>
+          type === 'case_specific_fix' && id.startsWith(`R${reviewSeq}.`),
+      )
+      .map(({ id, problem }) => `${id}: ${problem}`);
+    const reason = `The requirements v${version} this job works from only fix the triggering case (review findings ${findings.join('; ')}). Stop here: the owner's agent will continue this job with a new requirements version or cancel it.`;
+    const outcomes = await Promise.all(
+      jobs.map(async (job) => {
+        try {
+          return {
+            job: job.id,
+            outcome: await this.#deps.pauseJob(job.id, reason),
+          };
+        } catch (error) {
+          const described = describeError(error);
+          this.#deps.log({
+            level: 'error',
+            event: 'ticket.job_pause_failed',
+            target: `#${ticketId}`,
+            jobId: job.id,
+            error: described,
+          });
+          return { job: job.id, outcome: 'failed' as const, error: described };
+        }
+      }),
+    );
+    const paused = outcomes.filter(({ outcome }) => outcome === 'paused');
+    this.#event(
+      ticketId,
+      'jobs_paused',
+      `Requirements v${version} review paused ${paused.length} of ${outcomes.length} running job(s)`,
+      { version, review: reviewSeq, reason, jobs: outcomes },
+    );
   }
 
   /** Waits for the reviews of `ticketIds` in flight that may block change jobs. */
@@ -2900,6 +2969,7 @@ export class Tickets {
       this.#review(
         review,
         selfDecided.length ? { deliveredTo: `task:${taskId}` } : undefined,
+        artifact.kind === 'requirements' ? artifact.version : undefined,
       );
     this.#event(
       ticket.id,
@@ -4564,6 +4634,25 @@ export function decisionLog(
   }));
 }
 
+/**
+ * The newest requirements version a job was given: in the prompt it was
+ * started with or in a reply that carried a newer one; 0 when none.
+ */
+export function jobRequirementsVersion(
+  store: Pick<Store, 'jobEvents'>,
+  job: JobRecord,
+) {
+  return Math.max(
+    0,
+    ...[
+      ...(job.request?.prompt ?? '').matchAll(/^## Requirements v(\d+):/gmu),
+    ].map(([, version]) => Number(version)),
+    ...store
+      .jobEvents(job.id, { kinds: ['reply'] })
+      .map(({ data }) => Number(data?.requirements ?? 0)),
+  );
+}
+
 /** The ID of the `index`th finding of the review event `seq`, such as R12.1. */
 export function findingId(seq: number, index: number) {
   return `R${seq}.${index + 1}`;
@@ -4594,7 +4683,13 @@ export function reviewFindings(
           return {
             ...finding,
             id,
-            blocking: data.blocking === true,
+            // A requirements version that fixes only the triggering case
+            // blocks change jobs even when nobody waited for its review.
+            blocking:
+              data.blocking === true ||
+              (finding.type === 'case_specific_fix' &&
+                (data.action as { kind?: unknown } | undefined)?.kind ===
+                  'requirements'),
             handledBy: handled.get(id),
           };
         })
@@ -4687,22 +4782,15 @@ const ownerDecisions = [
   'In a report to the owner, list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.',
 ].join('\n');
 
-/** A fixed requirements heading as the guidance names it, in every workspace language. */
-function headingNames(key: 'existing' | 'premises' | 'untouched') {
-  return requirementsHeadings()
-    .map((names) => `“${names[key]}”`)
-    .join(' or ');
-}
-
 /**
  * Stable guidance on the format of requirements: the opening section, the
  * fixed body headings, and how the owner sees the opening section.
  */
 const requirementsFormat = [
-  'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket, so consider splitting a ticket that has several), after this ships (what the same situation shows when it is run again, which is also the test after release), adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn, such as another model call, another hand-off or another background process, also when users do not see it; quote the owner when they said how big this should be, otherwise the list is the limit you set for them) and not doing (only what someone would expect that is deliberately not done; leave it out otherwise). Detail that does not fit a line, such as several situations with their quotes, goes under headings at the start of your body; ticket.artifact places your body after the opening section and the sections it writes from whyNotExisting and selfDecided, and those detail headings count as part of the opening section. Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
-  'List in selfDecided every decision in a version that you made yourself and that changes what users see. Every version is reviewed against the owner’s messages, the opening section and the project’s principles; when selfDecided lists something, the review also raises the strongest objection from the users’ side, its findings come back in the ticket.artifact result, and change jobs of the ticket wait until each finding is handled. Findings of other versions reach you in a later turn and are handled the same way without holding up jobs.',
+  'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket, so consider splitting a ticket that has several), after this ships (what the same situation shows when it is run again, which is also the test after release; the acceptance in your body also covers at least one other case of the same mechanism, past or constructed, or says where you looked when you found none), adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn, such as another model call, another hand-off or another background process, also when users do not see it; quote the owner when they said how big this should be, otherwise the list is the limit you set for them) and not doing (only what someone would expect that is deliberately not done; leave it out otherwise). Detail that does not fit a line, such as several situations with their quotes, goes under headings at the start of your body; ticket.artifact places your body after the opening section and the sections it writes from whyNotExisting and selfDecided, and those detail headings count as part of the opening section. Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
+  'List in selfDecided every decision in a version that you made yourself and that changes what users see. Every version is reviewed against the owner’s messages, the opening section and the project’s principles; when selfDecided lists something, the review also raises the strongest objection from the users’ side, its findings come back in the ticket.artifact result, and change jobs of the ticket wait until each finding is handled. Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; continue each with a new version and continueJob, or cancel it, and say which in the chat.',
   'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives; this is the only case where the opening section stops work. Every later requirement, including what you decided yourself, must trace back to the opening section: drop one that does not, or ask the owner and add the answer to the section. The opening section is the owner’s goal you decide by and the standard the reviewer and the lead check against.',
-  `The body also has these fixed headings, in the workspace language: ${headingNames('existing')}, which ticket.artifact writes from whyNotExisting when adds lists something; ${headingNames('untouched')} when the requirements change an existing flow, listing the user-visible behavior that must stay as it is; and ${headingNames('premises')}, one entry per premise you did not check against the code, each saying which requirements change if it does not hold.`,
+  `The body also has these fixed headings, in the workspace language: ${requirementsHeadingNames('existing')}, which ticket.artifact writes from whyNotExisting when adds lists something; ${requirementsHeadingNames('untouched')} when the requirements change an existing flow, listing the user-visible behavior that must stay as it is; ${requirementsHeadingNames('premises')}, one entry per premise you did not check against the code, each saying which requirements change if it does not hold; and, right after the opening section, ${requirementsHeadingNames('rootCause')} when the pain point is a correction of you, an error or failure someone reported, or a message saying your approach is wrong, also when the fix adds a feature (not for a new request the owner raised on their own): the mechanism that made it happen and the other situations the same mechanism causes. The approach then changes that mechanism, not the triggering case’s specific action or value, nor an allowlist of chats.`,
   'The lead of a change job checks new requirements against the code and their opening section before it changes anything, and asks once with what it found. Answer with job.reply. When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
   'Confirm without stopping: your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner. When a later version changes the opening section, that turn’s reply starts with the new section too. When the owner says it is wrong, rewrite it and the requirements it affects as a new version.',
 ].join('\n');
