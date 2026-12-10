@@ -18,6 +18,7 @@ import type {
 import type {
   ActiveTaskRefs,
   AgentSession,
+  AllowlistChange,
   ApprovalRecord,
   ChatRecord,
   ChatRoute,
@@ -128,6 +129,7 @@ import { pruneRecords, recordUsage } from './record-retention.ts';
 import {
   adapterCursors,
   agentSessions,
+  allowlistChanges,
   approvals,
   chats,
   chatSummaries,
@@ -201,6 +203,7 @@ function secureDatabaseFile(path: string) {
 
 function chatScope(
   table:
+    | typeof allowlistChanges
     | typeof chats
     | typeof chatSummaries
     | typeof messages
@@ -304,6 +307,13 @@ function fromSource(prefix: string | undefined) {
   );
 }
 
+function triggerDecision<T extends { ownerAuthorized: boolean }>({
+  ownerAuthorized,
+  ...row
+}: T) {
+  return { ...row, ...(ownerAuthorized && { ownerAuthorized }) };
+}
+
 function visibleToAgent(
   incognitoId: number | null,
   incognitoThreadId?: number,
@@ -346,6 +356,7 @@ const platformTables = [
   adapterCursors,
   pairingCodes,
   standingGrantRecords,
+  allowlistChanges,
   chats,
 ] as const;
 
@@ -2531,6 +2542,24 @@ export class SqliteStore implements Store {
         grantedByUserId: grantedBy.userId,
         grantedAt,
       })
+      .run();
+  }
+
+  removeStandingGrantRecords(
+    kind: StandingGrantRecord['kind'],
+    scope: ChatRef | null,
+    subject: string,
+  ) {
+    this.#db
+      .delete(standingGrantRecords)
+      .where(
+        and(
+          eq(standingGrantRecords.adapterId, scope?.adapterId ?? ''),
+          eq(standingGrantRecords.chatId, scope?.chatId ?? ''),
+          eq(standingGrantRecords.kind, kind),
+          eq(standingGrantRecords.subject, subject),
+        ),
+      )
       .run();
   }
 
@@ -5994,6 +6023,7 @@ export class SqliteStore implements Store {
       triggered: columns.triggered,
       reason: columns.reason,
       taskId: columns.taskId,
+      ownerAuthorized: columns.ownerAuthorized,
     };
     const decision = this.#db
       .select(fields)
@@ -6001,7 +6031,7 @@ export class SqliteStore implements Store {
       .where(eq(triggerDecisions.taskId, id))
       .orderBy(triggerDecisions.id)
       .get();
-    if (decision) return decision;
+    if (decision) return triggerDecision(decision);
     const message = this.getMessage(ref, sourceMessageId, sourceChatId ?? '');
     return message && this.triggersForMessages([message.seq]).get(message.seq);
   }
@@ -6025,8 +6055,46 @@ export class SqliteStore implements Store {
       .all();
     for (const { messageSeq, ...row } of rows)
       if (messageSeq !== null && !result.has(messageSeq))
-        result.set(messageSeq, row);
+        result.set(messageSeq, triggerDecision(row));
     return result;
+  }
+
+  lastManualTrigger(seq: number) {
+    return this.#db
+      .select({ at: triggerDecisions.at, taskId: triggerDecisions.taskId })
+      .from(triggerDecisions)
+      .where(
+        and(
+          eq(triggerDecisions.messageSeq, seq),
+          eq(triggerDecisions.reason, 'manual'),
+        ),
+      )
+      .orderBy(desc(triggerDecisions.id))
+      .limit(1)
+      .get();
+  }
+
+  recordAllowlistChange(change: AllowlistChange) {
+    const { by, ...values } = change;
+    this.#db
+      .insert(allowlistChanges)
+      .values({ ...values, byAdapterId: by.adapterId, byUserId: by.userId })
+      .run();
+  }
+
+  listAllowlistChanges(ref: ChatRef, limit: number) {
+    const { id, ...fields } = getColumns(allowlistChanges);
+    return this.#db
+      .select(fields)
+      .from(allowlistChanges)
+      .where(chatScope(allowlistChanges, this.resolveChat(ref)))
+      .orderBy(desc(allowlistChanges.at), desc(id))
+      .limit(limit)
+      .all()
+      .map(({ byAdapterId, byUserId, ...row }): AllowlistChange => ({
+        ...row,
+        by: { adapterId: byAdapterId, userId: byUserId },
+      }));
   }
 
   recordUsage() {

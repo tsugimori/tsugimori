@@ -623,6 +623,7 @@ export function chatFixtures(now: number) {
         owner: false,
       },
       items: ['schedules'],
+      schedules: 2,
       granted: recorded(people.me, 30 * 86_400_000),
     },
   ];
@@ -700,6 +701,29 @@ export function chatFixtures(now: number) {
           '家庭行程一律加到 Google 日曆「家庭」。',
         ],
       },
+      allowlistLog: [
+        {
+          added: true,
+          at: day(1, 21, 31),
+          by: people.me,
+          cancelledApprovals: 0,
+          source: 'chat',
+        },
+        {
+          added: false,
+          at: now - 12 * 86_400_000,
+          by: people.me,
+          cancelledApprovals: 2,
+          source: 'console',
+        },
+        {
+          added: true,
+          at: now - 38 * 86_400_000,
+          by: people.me,
+          cancelledApprovals: 0,
+          source: 'chat',
+        },
+      ],
       unreadable: [],
     },
     [newcomers.chatId]: {
@@ -712,6 +736,7 @@ export function chatFixtures(now: number) {
         memory: [],
       })),
       memory: { global: [], chat: [] },
+      allowlistLog: [],
       unreadable: ['operators'],
     },
     [quiet.chatId]: {
@@ -719,6 +744,7 @@ export function chatFixtures(now: number) {
       grants: [],
       members: [],
       memory: { global: [], chat: [] },
+      allowlistLog: [],
       unreadable: [],
     },
   };

@@ -110,6 +110,7 @@ import {
   turnAttachments,
 } from './attachments.ts';
 import { recordCliAdditions } from './cli-additions.ts';
+import { ConsoleAdapter } from './console-adapter.ts';
 import {
   contentWriteAction,
   contentWriteApproval,
@@ -464,6 +465,10 @@ function chatKey({ adapterId, chatId }: ChatRef) {
 function activeWork(running: Iterable<Work>) {
   return [...running].filter(({ cancel }) => !cancel.signal.aborted);
 }
+
+/** Turn instructions of a private command the owner sent from the console as a member. */
+const memberCommandGuidance =
+  'The chat owner sent the latest message privately from the admin console, as its sender. Act on it with that sender’s rights and memory. Nobody in the chat sees the message. Your reply stays in the console, where only the owner sees it; use send.message only when the message asks you to post in the chat, and that message then appears in the chat.';
 
 function isEphemeral({ incognitoThreadId, sessionCommand }: TaskInput) {
   return sessionCommand !== undefined || incognitoThreadId !== undefined;
@@ -1866,6 +1871,7 @@ export class Tasks {
         approval.resolve();
     }
     for (const id of withdrawn) this.#deps.approvalWithdrawn(id);
+    return withdrawn.length;
   }
 
   async interrupt(
@@ -2381,8 +2387,10 @@ export class Tasks {
       const current = store.getChat(chat);
       work.incognitoId = incognitoThreadId ?? current?.incognitoId ?? undefined;
       const allowlisted = current?.allowlisted ?? false;
+      // A turn the owner started from the console needs no trigger rights.
       if (
-        input.compact
+        !input.ownerStarted &&
+        (input.compact
           ? !owner && !this.#deps.canCompact(chat, message.userId)
           : input.scheduled ||
               input.sessionCommand ||
@@ -2394,7 +2402,7 @@ export class Tasks {
                 allowlisted,
                 adapter.capabilities.ownerReplyTriggers,
                 input.triggerMode,
-              )
+              ))
       ) {
         finish('cancelled');
         return outcome;
@@ -2844,9 +2852,18 @@ export class Tasks {
     immediate = false,
   ) {
     signal.throwIfAborted();
-    const { input, adapter } = work;
+    const { input } = work;
     const scheduled = input.scheduled;
+    // A console member command replies in the console only; send.message,
+    // which the command asks for, posts in the chat as an ordinary bot message.
+    const chatPost =
+      input.sessionCommand?.mode === 'member' &&
+      work.adapter instanceof ConsoleAdapter
+        ? work.adapter.platform
+        : undefined;
+    const adapter = chatPost ?? work.adapter;
     if (
+      !chatPost &&
       !immediate &&
       (adapter.capabilities.outboundPush ?? 'free') !== 'free'
     ) {
@@ -2858,9 +2875,15 @@ export class Tasks {
       return { queued: true };
     }
     const message: OutboundMessage = {
-      ...(scheduled
-        ? { ...scheduled.target, text }
-        : reply(input.message, text)),
+      ...(chatPost
+        ? {
+            chatId: input.message.chatId,
+            threadId: input.message.threadId,
+            text,
+          }
+        : scheduled
+          ? { ...scheduled.target, text }
+          : reply(input.message, text)),
       ...(immediate ? { parseTextMentions: false } : { format: 'markdown' }),
     };
     const deadline = AbortSignal.any([
@@ -2869,6 +2892,8 @@ export class Tasks {
     ]);
     const receipt = await this.#deps.outbound.send(adapter, message, {
       ...this.#deliveryOptions(work, deadline),
+      // A post in the chat belongs to its ordinary history.
+      ...(chatPost && { sessionCommand: undefined, threadReplyTo: undefined }),
       intermediate: true,
       onDelivery: (ids, error) => {
         this.#recordDelivery(work, ids, error);
@@ -3312,6 +3337,7 @@ export class Tasks {
       (scheduled
         ? scheduled.memory && this.#deliversHere(work.chat, scheduled)
         : work.input.sessionCommand ||
+          work.input.ownerStarted ||
           canTrigger(
             message,
             auth.isOwner({ ...work.chat, userId: message.userId }),
@@ -3828,6 +3854,8 @@ export class Tasks {
     const ephemeral = isEphemeral(input);
     const tracksSession = continuesChatSession(input);
     const btw = sessionCommand?.mode === 'btw';
+    // A side question and a console member command branch from the session.
+    const branches = btw || sessionCommand?.mode === 'member';
     const { signal } = abort;
     await untilAborted(signal, this.#deps.pluginsReady);
     const { model } = settings;
@@ -4073,7 +4101,7 @@ export class Tasks {
             : undefined;
         // A rerun of a branched task branches again from the untouched parent.
         const useBranch =
-          (btw || (work.concurrent && tracksSession)) && !attempt.session;
+          (branches || (work.concurrent && tracksSession)) && !attempt.session;
         const forkSessionId =
           useBranch && agent.supportsSessionFork
             ? compatibleSession?.sessionId
@@ -4088,7 +4116,7 @@ export class Tasks {
         if (ephemeral) {
           if (!session) work.sideQuestionFallback = btw && !forkSessionId;
           recorder.session(
-            { mode: btw && !work.sideQuestionFallback ? 'fork' : 'ephemeral' },
+            { mode: branches && forkSessionId ? 'fork' : 'ephemeral' },
             forkSessionId ?? session?.sessionId,
           );
         } else {
@@ -4298,9 +4326,11 @@ export class Tasks {
                 content:
                   sessionCommand.mode === 'review'
                     ? reviewGuidance
-                    : sessionCommand.prompt
-                      ? `The latest message was sent to you with the /${sessionCommand.mode} command. Reply to it.`
-                      : `The user sent /${sessionCommand.mode} without text, replying to a message. Respond to the replied-to message.`,
+                    : sessionCommand.mode === 'member'
+                      ? memberCommandGuidance
+                      : sessionCommand.prompt
+                        ? `The latest message was sent to you with the /${sessionCommand.mode} command. Reply to it.`
+                        : `The user sent /${sessionCommand.mode} without text, replying to a message. Respond to the replied-to message.`,
               },
             },
             ...(reviewed

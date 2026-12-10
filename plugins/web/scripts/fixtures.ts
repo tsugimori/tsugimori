@@ -1077,6 +1077,7 @@ export function createFixtureReader(empty = false) {
         grants: [],
         members: [],
         memory: { chat: [], global: [] },
+        allowlistLog: [],
         unreadable: [],
       };
     },
@@ -1178,6 +1179,7 @@ export function createFixtureReader(empty = false) {
   };
   return {
     reader,
+    rooms,
     emit: (event: AdminEvent) => {
       for (const listener of listeners) listener(event);
     },

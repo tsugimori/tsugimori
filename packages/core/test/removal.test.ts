@@ -354,7 +354,7 @@ test('chat platform removal authorizes a linked owner reply and backs up only af
       '移入備份的目錄 (2) · chats/fake-old, data/adapters/fake-old',
       '刪除對話 (1) · removed-dm',
       '移除擁有者設定 (1) · owner.fake-old',
-      '資料庫筆數 · approvals=0, grants=0, messages=1, chat_summaries=0, agent_sessions=1, tasks=1, schedules=1, jobs=0, previews=0, chat_workspace_settings=0, setup_secrets=1, unavailable_command_scopes=0, users=1, owners=0, adapter_cursors=1, pairing_codes=0, standing_grant_records=0, chats=1, schedule_runs=0, setup_runs=1, trace_spans=1, tool_calls=1, job_events=0',
+      '資料庫筆數 · approvals=0, grants=0, messages=1, chat_summaries=0, agent_sessions=1, tasks=1, schedules=1, jobs=0, previews=0, chat_workspace_settings=0, setup_secrets=1, unavailable_command_scopes=0, users=1, owners=0, adapter_cursors=1, pairing_codes=0, standing_grant_records=0, allowlist_changes=0, chats=1, schedule_runs=0, setup_runs=1, trace_spans=1, tool_calls=1, job_events=0',
       '取消進行中的任務 (0) · —',
       '取消排程 (1) · fake-old',
       '',

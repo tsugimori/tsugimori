@@ -382,6 +382,24 @@ export const standingGrantRecords = sqliteTable(
   ],
 );
 
+/** Each allowlist change of a chat, from `/allowlist` or the admin console. */
+export const allowlistChanges = sqliteTable(
+  'allowlist_changes',
+  {
+    ...chatScope(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    added: integer('added', { mode: 'boolean' }).notNull(),
+    at: integer('at').notNull(),
+    byAdapterId: text('by_adapter_id').notNull(),
+    byUserId: text('by_user_id').notNull(),
+    cancelledApprovals: integer('cancelled_approvals').notNull().default(0),
+    source: text('source').$type<'chat' | 'console'>().notNull(),
+  },
+  (table) => [
+    index('allowlist_changes_chat').on(table.adapterId, table.chatId, table.at),
+  ],
+);
+
 export const owners = sqliteTable('owners', {
   adapterId: text('adapter_id').primaryKey().notNull(),
   userId: text('user_id').notNull(),
@@ -648,6 +666,9 @@ export const triggerDecisions = sqliteTable(
     taskId: text('task_id').references(() => tasks.id, {
       onDelete: 'set null',
     }),
+    ownerAuthorized: integer('owner_authorized', { mode: 'boolean' })
+      .notNull()
+      .default(false),
   },
   (table) => [
     index('trigger_decisions_message').on(table.messageSeq, table.id),

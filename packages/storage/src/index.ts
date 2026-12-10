@@ -84,6 +84,8 @@ export type MessageMetadata = Pick<
 > & {
   agentReply?: boolean;
   askReply?: boolean;
+  /** A private command the owner sent from the admin console as this member. */
+  consoleCommand?: boolean;
   /** Files of an outbound message on the gateway media host; see `SendPart.hostedMedia`. */
   hostedMedia?: string[];
   incognitoPrompt?: boolean;
@@ -581,6 +583,16 @@ export interface StandingGrantRecord {
   /** `null` for a global grant. */
   scope: ChatRef | null;
   subject: string;
+}
+
+/** One allowlist change of a chat, from `/allowlist` or the admin console. */
+export interface AllowlistChange extends ChatRef {
+  added: boolean;
+  at: number;
+  by: PrincipalRef;
+  /** Pending approvals of the chat that a removal cancelled. */
+  cancelledApprovals: number;
+  source: 'chat' | 'console';
 }
 
 /** A person who sent messages in a chat. */
@@ -1277,6 +1289,10 @@ export interface Store {
   ): JobEvent[];
   /** Runner jobs in all chats that are waiting to start or running. */
   jobStatusCounts(): { queued: number; running: number };
+  /** The latest console re-trigger of a stored message. */
+  lastManualTrigger(
+    seq: number,
+  ): { at: number; taskId: string | null } | undefined;
   latestSessionSpan(
     scope: string,
     metric: SessionMetric,
@@ -1288,6 +1304,9 @@ export interface Store {
   ): void;
   listAdminOverviewChats(): ChatRecord[];
   listAdminSchedules(): ScheduleRecord[];
+  /** The latest record of each standing grant in the scopes; `null` is global. */
+  /** A chat's allowlist changes, newest first. */
+  listAllowlistChanges(chat: ChatRef, limit: number): AllowlistChange[];
   listApprovals(now?: number, recentLimit?: number): ApprovalRecord[];
   listChatMessages(
     ref: ChatRef,
@@ -1325,7 +1344,6 @@ export interface Store {
     spans: TraceSpan[];
     turns: SpeedTurnRecord[];
   };
-  /** The latest record of each standing grant in the scopes; `null` is global. */
   listStandingGrantRecords(
     scopes: readonly (ChatRef | null)[],
   ): StandingGrantRecord[];
@@ -1421,6 +1439,7 @@ export interface Store {
       throughSeq: number;
     },
   ): MessageRecord[];
+  recordAllowlistChange(change: AllowlistChange): void;
   /** Record that a one-time data conversion outside the database finished. */
   recordDataMigration(name: string, at: number): void;
   recordInbound(
@@ -1447,6 +1466,12 @@ export interface Store {
   ): void;
   releaseRemoval(id: string, lease: string): void;
   removeProject(name: string): boolean;
+  /** Forgets who added a standing grant once the grant is removed. */
+  removeStandingGrantRecords(
+    kind: StandingGrantRecord['kind'],
+    scope: ChatRef | null,
+    subject: string,
+  ): void;
   /**
    * Rewrite platform instance IDs in every table in one transaction. Message
    * text, raw payloads, summaries, and task records keep their original

@@ -429,7 +429,10 @@ export class Outbound {
                 ? [...part.hostedMedia]
                 : undefined,
               sessionBoundary,
-              sideQuestion: sessionCommand === 'btw' || undefined,
+              sideQuestion:
+                sessionCommand === 'btw' ||
+                sessionCommand === 'member' ||
+                undefined,
               incognitoThread: incognitoThreadId !== undefined || undefined,
             },
           },

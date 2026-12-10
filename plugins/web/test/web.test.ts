@@ -1,6 +1,7 @@
 import type {
   AdminEvent,
   AdminReader,
+  ChatWriter,
   DevelopReader,
   DevelopWriter,
 } from '@tsugimori/plugin-sdk';
@@ -31,6 +32,54 @@ const tool = {
 };
 
 /** A development data fake that records the writes it receives. */
+/** Chat page writes that record their input; `missing` and `decided` IDs fail. */
+function chatFake() {
+  const writes: unknown[] = [];
+  const result = (id: string) =>
+    id === 'missing'
+      ? ({ ok: false, error: 'notFound' } as const)
+      : id === 'decided'
+        ? ({ ok: false, error: 'approvalDecided' } as const)
+        : ({ ok: true } as const);
+  const chat: ChatWriter = {
+    async decideApproval(input) {
+      writes.push(['approval', input]);
+      return result(input.id);
+    },
+    async changeSchedule(input) {
+      writes.push(['schedule', input]);
+      return input.id === 'closed'
+        ? {
+            ok: false,
+            error: 'scheduleClosed',
+            detail: 'Schedule is already closed',
+          }
+        : result(input.id);
+    },
+    async revokeGrant(input) {
+      writes.push(['grant', input]);
+      return input.kind === 'operator'
+        ? { ok: true, paused: 2 }
+        : result(input.name);
+    },
+    async setAllowlisted(input) {
+      writes.push(['allowlist', input]);
+      return result(input.chatId);
+    },
+    async retrigger(input) {
+      writes.push(['retrigger', input]);
+      return input.seq === 7
+        ? { ok: false, error: 'retriggered', at: 5 }
+        : { ok: true, at: 9, taskId: 'task' };
+    },
+    async commandAs(input) {
+      writes.push(['command', input]);
+      return result(input.chatId);
+    },
+  };
+  return { chat, writes };
+}
+
 function developFake() {
   const writes: unknown[] = [];
   const filters: unknown[] = [];
@@ -242,6 +291,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
             ],
             members: [],
             memory: { chat: [payload], global: [] },
+            allowlistLog: [],
             unreadable: [],
           }
         : undefined,
@@ -258,9 +308,11 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     ...overrides,
   };
   const { develop, filters, writes } = developFake();
+  const { chat: chatWrites, writes: chatWriteLog } = chatFake();
   const server = new AdminServer(
     {
       reader,
+      chat: chatWrites,
       develop,
       uiDirectory: directory,
       pingMs: 25,
@@ -294,6 +346,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     port,
     writes,
     filters,
+    chatWrites: chatWriteLog,
     directory,
     emit: (event: AdminEvent) => {
       for (const listener of listeners) listener(event);
@@ -1208,4 +1261,144 @@ test('the plain chat history is server-rendered, escaped and paged', async (t) =
     assert.equal(response.status, status, path);
     await response.text();
   }
+});
+
+const chatBody = { adapter: 'telegram-main', chat: 'room' };
+const chatWrites: [string, Record<string, unknown>][] = [
+  ['/api/chat/approval', { id: 'a1', decision: 'approve' }],
+  ['/api/chat/schedule', { id: 's1', action: 'pause' }],
+  [
+    '/api/chat/grant',
+    { ...chatBody, kind: 'egress', scope: 'global', name: 'a.example' },
+  ],
+  ['/api/chat/allowlist', { ...chatBody, allowlisted: true }],
+  ['/api/chat/retrigger', { ...chatBody, seq: 3 }],
+  ['/api/chat/command', { ...chatBody, userId: 'u1', text: 'hello' }],
+];
+
+test('the owner writes from the chat page with JSON', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const [path, body] of chatWrites) {
+    const response = await post(f.url + path, body);
+    assert.equal(response.status, 200, path);
+    assert.equal((await response.json()).ok, true, path);
+  }
+  assert.deepEqual(f.chatWrites, [
+    ['approval', { id: 'a1', decision: 'approve' }],
+    ['schedule', { id: 's1', action: 'pause' }],
+    [
+      'grant',
+      {
+        ...ref,
+        kind: 'egress',
+        scope: 'global',
+        name: 'a.example',
+      },
+    ],
+    ['allowlist', { ...ref, allowlisted: true }],
+    ['retrigger', { ...ref, seq: 3 }],
+    ['command', { ...ref, userId: 'u1', text: 'hello' }],
+  ]);
+  const retriggered = await post(f.url + '/api/chat/retrigger', {
+    ...chatBody,
+    seq: 3,
+  });
+  assert.deepEqual(await retriggered.json(), {
+    ok: true,
+    at: 9,
+    taskId: 'task',
+  });
+  const operator = await post(f.url + '/api/chat/grant', {
+    ...chatBody,
+    kind: 'operator',
+    scope: 'chat',
+    name: 'u1',
+    personAdapterId: 'telegram-main',
+  });
+  assert.deepEqual(await operator.json(), { ok: true, paused: 2 });
+});
+
+test('chat page writes report not found and conflicts', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  const missing = await post(f.url + '/api/chat/approval', {
+    id: 'missing',
+    decision: 'deny',
+  });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'notFound' });
+  const decided = await post(f.url + '/api/chat/approval', {
+    id: 'decided',
+    decision: 'approve',
+  });
+  assert.equal(decided.status, 409);
+  assert.deepEqual(await decided.json(), { error: 'approvalDecided' });
+  const closed = await post(f.url + '/api/chat/schedule', {
+    id: 'closed',
+    action: 'cancel',
+  });
+  assert.equal(closed.status, 409);
+  assert.deepEqual(await closed.json(), {
+    error: 'scheduleClosed',
+    detail: 'Schedule is already closed',
+  });
+  const again = await post(f.url + '/api/chat/retrigger', {
+    ...chatBody,
+    seq: 7,
+  });
+  assert.equal(again.status, 409);
+  assert.deepEqual(await again.json(), { error: 'retriggered', at: 5 });
+  const noChat = await post(f.url + '/api/chat/allowlist', {
+    adapter: 'telegram-main',
+    chat: 'missing',
+    allowlisted: false,
+  });
+  assert.equal(noChat.status, 404);
+});
+
+test('viewers cannot write from the chat page, and its writes take only valid JSON', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const [path, body] of chatWrites) {
+    const viewer = await post(f.url + path, body, viewerHeaders);
+    assert.equal(viewer.status, 403, path);
+    assert.deepEqual(await viewer.json(), { error: 'forbidden' });
+    const anonymous = await post(f.url + path, body, {});
+    assert.equal(anonymous.status, 403, path);
+    const form = await post(f.url + path, 'id=a1', headers, 'text/plain');
+    assert.equal(form.status, 415, path);
+    const read = await fetch(f.url + path, { headers });
+    assert.equal(read.status, 405, path);
+    assert.equal(read.headers.get('allow'), 'POST');
+  }
+  for (const [path, body] of [
+    ['/api/chat/approval', { id: 'a1', decision: 'maybe' }],
+    ['/api/chat/schedule', { id: 's1', action: 'delete' }],
+    [
+      '/api/chat/grant',
+      { ...chatBody, kind: 'package', scope: 'chat', name: 'x' },
+    ],
+    [
+      '/api/chat/grant',
+      { ...chatBody, kind: 'egress', scope: 'all', name: 'x' },
+    ],
+    ['/api/chat/allowlist', { ...chatBody, allowlisted: 'yes' }],
+    ['/api/chat/retrigger', { ...chatBody, seq: 0 }],
+    ['/api/chat/command', { ...chatBody, userId: 'u1', text: ' ' }],
+    [
+      '/api/chat/command',
+      { adapter: 'telegram-main', userId: 'u1', text: 'x' },
+    ],
+  ] as const) {
+    const response = await post(f.url + path, body);
+    assert.equal(response.status, 400, path);
+  }
+  const large = await post(f.url + '/api/chat/command', {
+    ...chatBody,
+    userId: 'u1',
+    text: 'x'.repeat(70_000),
+  });
+  assert.equal(large.status, 413);
+  assert.deepEqual(f.chatWrites, []);
 });
