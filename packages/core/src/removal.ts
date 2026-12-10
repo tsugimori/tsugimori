@@ -66,6 +66,15 @@ function entries(config: Config, category: RemovalTarget['category']) {
   return category === 'agent' ? config.agents : config.platforms;
 }
 
+// Trace spans are diagnostic records that any activity on the instance adds,
+// including the gateway refusing a message because this removal is running, so
+// a change in their count must not invalidate the confirmed plan.
+function reviewedPlan(plan: RemovalPlan) {
+  const counts = { ...plan.rows.counts };
+  delete counts.trace_spans;
+  return { ...plan, rows: { ...plan.rows, counts } };
+}
+
 export function defaultAgent(config: Config) {
   return (
     config.agents.find(({ id }) => id === config.defaultAgent)?.id ??
@@ -240,7 +249,7 @@ export class Removal {
         await trace.flush();
         const prepared = await this.#prepare(target, { ...options, locale });
         const { config, defaults, dirs, entry, plan, workspace } = prepared;
-        if (!isDeepStrictEqual(plan, confirmed))
+        if (!isDeepStrictEqual(reviewedPlan(plan), reviewedPlan(confirmed)))
           throw new SetupError(m.changed);
         const removeEntry = (settings: Config) => {
           const instances = entries(settings, category);

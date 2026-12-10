@@ -153,6 +153,8 @@ Before removing:
 - To remove the platform you are using, switch to another platform or use the CLI.
 - To remove the default agent, first set `defaultAgent` to another enabled agent in `tsugimori.json`. Without an explicit setting, the first enabled agent is the default.
 
+When you confirm, removal checks the plan again and stops without changing anything if the configuration or the data it would delete changed; run the command again to review the new plan. The `trace_spans` count is not part of that check, because activity on the instance keeps adding diagnostic spans until it is detached.
+
 The gateway detaches the instance without a restart and removes its configuration entry, its stored data, and its `owner` entry when no other platform relies on it. Chats whose agent override pointed at a removed agent fall back to the workspace default. Credentials and runtime directories that other configured instances use are kept, and credentials supplied through the process environment stay there; the plan lists them.
 
 ### Removal backups
