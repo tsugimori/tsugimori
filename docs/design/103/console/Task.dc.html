@@ -111,7 +111,7 @@ body{margin:0}
       </div>
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0">
         <span class="hd" style="line-height:20px">所屬 ticket</span>
-        <sc-if value="{{T.hasTicket}}" hint-placeholder-val="{{ true }}"><span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0"><a href="https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-FTicket" target="_blank" rel="noopener" class="tr1" style="min-width:0;font-weight:500"><span class="mono" style="font-size:13px">#60</span> 時間軸改用事件表儲存 →</a><span title="資料來源：工作聊天室、jobs、觸發訊息、ticket.* 呼叫四者的聯集" style="font:400 11px/16px var(--sans);color:var(--mut)">需 #103 新增</span></span></sc-if>
+        <sc-if value="{{T.hasTicket}}" hint-placeholder-val="{{ true }}"><span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0"><a href="FTicket.dc.html" class="tr1" style="min-width:0;font-weight:500"><span class="mono" style="font-size:13px">#60</span> 時間軸改用事件表儲存 →</a><span title="資料來源：工作聊天室、jobs、觸發訊息、ticket.* 呼叫四者的聯集" style="font:400 11px/16px var(--sans);color:var(--mut)">需 #103 新增</span></span></sc-if>
         <sc-if value="{{T.noTicket}}" hint-placeholder-val="{{ false }}"><span style="color:var(--mut)">沒有 ticket</span></sc-if>
         <span aria-hidden="true" style="width:1px;height:14px;background:var(--line2)"></span>
         <span style="color:var(--mut)">{{T.chat}} · {{T.sender}} · {{T.turn}}</span>
