@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>Design tokens</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width:1100px;box-sizing:border-box;padding:32px;background:#fbf9f9;color:#2b2427;font-family:Inter, 'Noto Sans TC', system-ui, sans-serif;display:flex;flex-direction:column;gap:24px">
+  <div style="display:flex;flex-direction:column;gap:4px">
+    <h1 style="margin:0;font:600 22px/30px Inter, 'Noto Sans TC', sans-serif">{{title}}</h1>
+    <p style="margin:0;font:400 13px/20px Inter, 'Noto Sans TC', sans-serif;color:#71666a">{{subtitle}}</p>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:16px">
+    <sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+      <section style="border:1px solid #e9e4e5;border-radius:12px;overflow:hidden;background:{{th.bg}};color:{{th.fg}}">
+        <div style="padding:10px 14px;font:600 14px/20px Inter, 'Noto Sans TC', sans-serif;border-bottom:1px solid {{th.line}}">{{th.name}}</div>
+        <div style="padding:12px 14px;display:flex;flex-direction:column;gap:12px">
+          <div style="font:600 12px/16px Inter, 'Noto Sans TC', sans-serif;color:{{th.mut}}">基礎色</div>
+          <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:8px">
+            <sc-for list="{{th.base}}" as="c" hint-placeholder-count="9"><div style="display:flex;gap:8px;align-items:center;min-width:0"><span style="flex:0 0 28px;height:28px;border-radius:6px;background:{{c.v}};box-shadow:inset 0 0 0 1px rgba(128,128,128,0.35)"></span><div style="min-width:0"><div style="font:500 12px/16px 'JetBrains Mono', monospace">{{c.k}}</div><div style="font:400 11px/14px 'JetBrains Mono', monospace;color:{{th.mut}};overflow-wrap:anywhere">{{c.v}}</div></div></div></sc-for>
+          </div>
+          <div style="font:600 12px/16px Inter, 'Noto Sans TC', sans-serif;color:{{th.mut}}">語意色（狀態一定搭配文字或圖示）</div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <sc-for list="{{th.sem}}" as="s" hint-placeholder-count="7"><div style="display:flex;gap:10px;align-items:center"><span style="display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:{{th.tagR}};font:500 12px/20px Inter, 'Noto Sans TC', sans-serif;color:{{s.fg}};background:{{s.bg}};min-width:64px;justify-content:center">{{s.label}}</span><span style="font:500 12px/16px 'JetBrains Mono', monospace;width:150px">{{s.k}}</span><span style="font:400 11px/14px 'JetBrains Mono', monospace;color:{{th.mut}}">{{s.fg}} / {{s.bg}}</span></div></sc-for>
+          </div>
+        </div>
+      </section>
+    </sc-for>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:16px">
+    <section style="border:1px solid #e9e4e5;border-radius:12px;background:#ffffff;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+      <div style="font:600 14px/20px Inter, 'Noto Sans TC', sans-serif">字體與字級</div>
+      <div style="font:400 12px/16px Inter, 'Noto Sans TC', sans-serif;color:#71666a">sans：Inter → Noto Sans TC · mono：JetBrains Mono（編號、SHA、分支、程式碼）</div>
+      <sc-for list="{{type}}" as="y" hint-placeholder-count="7"><div style="display:flex;gap:12px;align-items:baseline;border-top:1px solid #f1eded;padding-top:6px"><span style="flex:0 0 96px;font:500 12px/16px 'JetBrains Mono', monospace;color:#71666a">{{y.k}}</span><span style="flex:0 0 120px;font:400 11px/14px 'JetBrains Mono', monospace;color:#71666a">{{y.spec}}</span><span style="font:{{y.font}};min-width:0">{{y.sample}}</span></div></sc-for>
+    </section>
+    <section style="border:1px solid #e9e4e5;border-radius:12px;background:#ffffff;padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+      <div style="font:600 14px/20px Inter, 'Noto Sans TC', sans-serif">間距</div>
+      <sc-for list="{{space}}" as="p" hint-placeholder-count="7"><div style="display:flex;gap:12px;align-items:center"><span style="flex:0 0 96px;font:500 12px/16px 'JetBrains Mono', monospace;color:#71666a">{{p.k}}</span><span style="height:10px;width:{{p.v}};background:#ffa6c1;border-radius:2px"></span><span style="font:400 12px/16px 'JetBrains Mono', monospace">{{p.v}}</span><span style="font:400 12px/16px Inter, 'Noto Sans TC', sans-serif;color:#71666a">{{p.use}}</span></div></sc-for>
+      <div style="font:600 14px/20px Inter, 'Noto Sans TC', sans-serif;margin-top:6px">圓角</div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <sc-for list="{{radius}}" as="r" hint-placeholder-count="5"><div style="display:flex;flex-direction:column;gap:4px;align-items:center"><span style="width:56px;height:40px;border:1px solid #d8d0d2;background:#fbf9f9;border-radius:{{r.v}}"></span><span style="font:500 11px/14px 'JetBrains Mono', monospace">{{r.k}} {{r.v}}</span><span style="font:400 11px/14px Inter, 'Noto Sans TC', sans-serif;color:#71666a">{{r.use}}</span></div></sc-for>
+      </div>
+      <div style="font:600 14px/20px Inter, 'Noto Sans TC', sans-serif;margin-top:6px">陰影（只給浮層）</div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;padding:8px 0 12px">
+        <sc-for list="{{shadow}}" as="h" hint-placeholder-count="3"><div style="display:flex;flex-direction:column;gap:6px;width:140px"><span style="height:48px;border-radius:8px;background:#ffffff;box-shadow:{{h.v}};border:1px solid #e9e4e5"></span><span style="font:500 11px/14px 'JetBrains Mono', monospace">{{h.k}}</span><span style="font:400 11px/14px Inter, 'Noto Sans TC', sans-serif;color:#71666a">{{h.use}}</span></div></sc-for>
+      </div>
+    </section>
+  </div>
+
+  <section style="border:1px solid #e9e4e5;border-radius:12px;background:#ffffff;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+    <div style="font:600 14px/20px Inter, 'Noto Sans TC', sans-serif">對應 PrimeVue 元件</div>
+    <sc-for list="{{map}}" as="x" hint-placeholder-count="8"><div style="display:flex;gap:12px;border-top:1px solid #f1eded;padding-top:6px;font:400 13px/20px Inter, 'Noto Sans TC', sans-serif"><span style="flex:0 0 220px;font:500 12px/20px 'JetBrains Mono', monospace">{{x.c}}</span><span style="min-width:0">{{x.use}}</span></div></sc-for>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dir":{"editor":"enum","options":["a","b","f"],"default":"a"},"$preview":{"width":1100,"height":1700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dir = this.props.dir || 'a'; const b = dir === 'b'; const f = dir === 'f';
+    const sem = (o) => [
+      { label:'完成', k:'success', fg:o.ok, bg:o.okBg }, { label:'執行中', k:'info / running', fg:o.run, bg:o.runBg },
+      { label:'未上線', k:'warn', fg:o.warn, bg:o.warnBg }, { label:'失敗', k:'danger', fg:o.bad, bg:o.badBg },
+      { label:'等你回答', k:'waiting（help）', fg:o.wait, bg:o.waitBg }, { label:'待辦', k:'neutral', fg:o.neu, bg:o.neuBg },
+      { label:'討論中', k:'primary-soft', fg:o.priTx, bg:o.hl } ];
+    const base = (o) => [['page-bg',o.bg],['content-bg',o.card],['hover-bg',o.hover],['border',o.line],['border-strong',o.line2],['text',o.fg],['text-muted',o.mut],['primary',o.pri],['primary-text',o.priTx],['primary-contrast',o.priOn],['highlight-bg',o.hl],['accent-gold',o.gold]].map(([k, v]) => ({ k, v }));
+    const AL = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded' };
+    const AD = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)' };
+    const BL = { bg:'#ffffff', card:'#faf8f8', hover:'#f3f0f0', line:'#ebe6e7', line2:'#d6cdd0', fg:'#1f1a1c', mut:'#6b6165', pri:'#d42a68', priTx:'#b01f55', priOn:'#ffffff', hl:'#fdf0f4', gold:'#d4a437', ok:'#1a7f4b', okBg:'#e3f3ea', run:'#1b6aa8', runBg:'#e4eff9', warn:'#8f4d0b', warnBg:'#fbecd9', bad:'#b42318', badBg:'#fde8e6', wait:'#6941c6', waitBg:'#efe9fb', neu:'#57505a', neuBg:'#f0eded' };
+    const BD = { bg:'#0e0c0d', card:'#161314', hover:'#211c1e', line:'#2a2427', line2:'#453c40', fg:'#ede8ea', mut:'#9c9296', pri:'#ff8fb1', priTx:'#ff9fbc', priOn:'#1a0b11', hl:'rgba(255,143,177,0.12)', gold:'#e6bf62', ok:'#4cc38a', okBg:'rgba(76,195,138,0.13)', run:'#5aa9e6', runBg:'rgba(90,169,230,0.13)', warn:'#e8a04f', warnBg:'rgba(232,160,79,0.13)', bad:'#f07068', badBg:'rgba(240,112,104,0.13)', wait:'#a98be8', waitBg:'rgba(169,139,232,0.15)', neu:'#bdb3b7', neuBg:'rgba(255,255,255,0.06)' };
+    const mk = (name, o, tagR) => ({ name, bg:o.bg, fg:o.fg, mut:o.mut, line:o.line, tagR, base:base(o), sem:sem(o) });
+    const sans = "Inter, 'Noto Sans TC', sans-serif", mono = "'JetBrains Mono', monospace";
+    const ty = (k, size, lh, w, sample, ff) => ({ k, spec: size + '/' + lh + ' · ' + w, font: w + ' ' + size + 'px/' + lh + 'px ' + (ff || sans), sample });
+    const typeF = [
+      ty('h1', 20, 28, 600, '#60 時間軸改用事件表儲存'), ty('h2', 14, 20, 600, '等你回答 · 輪到你'), ty('body', 13, 20, 400, '列表列、表格、側欄與按鈕文字'),
+      ty('reading', 14, 22, 400, '需求長文、對話、題目內容'), ty('small', 12, 16, 400, '2 分鐘前 · runner-tpe-01'), ty('label', 11, 16, 500, '欄位標題 · 區塊小標'), ty('code', 12, 18, 400, 'a3f9c21 · #62-Q1 · lead/60-api', mono) ];
+    const type = f ? typeF : b ? [
+      ty('h1', 18, 26, 600, '#60 時間軸改用事件表儲存'), ty('h2', 13, 20, 600, '等你回答 · 執行中'), ty('body', 13, 20, 400, '搬遷腳本完成，跑整合測試中'),
+      ty('meta', 12, 16, 400, '2 分鐘前 · runner-tpe-01'), ty('label', 11, 16, 500, '狀態 · 交付 · RUNNER'), ty('code', 12, 18, 400, 'a3f9c21 lead/60-timeline-api', mono), ty('md-body', 14, 22, 400, '需求長文用較寬鬆的行高') ] : [
+      ty('h1', 22, 30, 600, '時間軸改用事件表儲存'), ty('h2', 15, 22, 600, '等你回答'), ty('body', 14, 22, 400, '需求、對話與報告內文'),
+      ty('table', 13, 20, 400, 'DataTable 儲存格'), ty('small', 12, 16, 400, '2 分鐘前更新 · runner-tpe-01'), ty('code', 12.5, 20, 400, 'a3f9c21 · #62-Q1', mono), ty('label', 13, 20, 500, '照建議 · 送出') ];
+    const space = (f ? [['space-0.5','2px','Tag 內縱向'],['space-1','4px','圖示與文字'],['space-2','8px','元素之間、列 padding-y'],['space-3','12px','列 padding-x、表單欄位'],['space-4','16px','區塊內距、頁面左右邊距'],['space-6','24px','區塊之間'],['space-8','32px','空狀態上下留白']] : b ? [['space-0.5','2px','Tag 內縱向'],['space-1','4px','圖示與文字'],['space-1.5','6px','列內元素'],['space-2','8px','列 padding-y'],['space-3','12px','列 padding-x、欄間'],['space-4','16px','區塊內距'],['space-6','24px','區塊之間']]
+      : [['space-1','4px','圖示與文字'],['space-2','8px','元素之間'],['space-3','12px','輸入框 padding-x'],['space-4','16px','Panel 內距'],['space-5','20px','區塊之間（密）'],['space-6','24px','區塊之間'],['space-8','32px','頁面邊距']]).map(([k, v, use]) => ({ k, v, use }));
+    const radius = (f ? [['sm','4px','Tag'],['md','6px','按鈕、輸入框、Select'],['lg','8px','Panel、表格外框、程式碼區塊、Popover'],['full','999px','Badge、狀態點']] : b ? [['xs','2px','Checkbox'],['sm','3px','Tag'],['md','4px','按鈕、輸入框'],['lg','6px','Popover、Menu'],['xl','8px','Panel、Dialog']]
+      : [['sm','4px','Tag'],['md','6px','按鈕、輸入框'],['lg','8px','Popover、程式碼區塊'],['xl','12px','Panel、DataTable 外框'],['full','999px','Badge']]).map(([k, v, use]) => ({ k, v, use }));
+    const shadow = (f ? [['shadow-none','none','Panel、列表、側欄（一律用邊框分層）'],['shadow-overlay','0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1)','Select、Menu、Popover'],['shadow-modal','0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1)','Dialog、Drawer']] : b ? [['shadow-none','none','Panel、列（一律用邊框）'],['shadow-overlay','0 8px 24px rgba(0,0,0,0.12)','Select、Menu、Popover'],['shadow-modal','0 16px 48px rgba(0,0,0,0.18)','Dialog、Drawer']]
+      : [['shadow-field','0 1px 2px rgba(18,18,23,0.05)','輸入框'],['shadow-overlay','0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1)','Select、Popover'],['shadow-modal','0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1)','Dialog']]).map(([k, v, use]) => ({ k, v, use }));
+    const mapF = [
+      { c:'Toolbar', use:'兩頁共用的頂部列：主選單、Runner 狀態、主題切換' }, { c:'DataTable (size="small")', use:'列表頁 ticket 依狀態分組；列高 32px' },
+      { c:'Tag / Badge', use:'狀態、類別、待答數；Tag 一定帶文字' }, { c:'SelectButton', use:'主題（淺／深／系統）、文件類型、工作提問的選項' },
+      { c:'Tabs', use:'單頁：對話、需求、決策紀錄、計畫、工作、時間軸' }, { c:'Stepper（唯讀）', use:'單頁交付進度：需求→實作→合併→上線→驗證' },
+      { c:'DataTable expansion / Accordion', use:'工作展開看每輪進度與報告；審查意見預設摺疊' }, { c:'Timeline', use:'時間軸' },
+      { c:'Skeleton', use:'載入中：列表列、側欄項目、單頁標頭與分頁' }, { c:'Message', use:'錯誤：整頁失敗、區塊失敗、送出失敗（附重試）' } ];
+    const map = f ? mapF : b ? [
+      { c:'Toolbar', use:'頂部列：搜尋、篩選、主題切換' }, { c:'Splitter', use:'列表頁左右分欄：ticket 清單｜注意力欄' },
+      { c:'DataTable (rowGroupMode)', use:'ticket 依狀態分組，size="small"，列高 32px' }, { c:'Tag / Badge', use:'狀態、類別、待答數' },
+      { c:'Panel (toggleable)', use:'單頁各區塊：需求、決策、計畫、工作、時間軸，可摺疊' }, { c:'Menu（錨點）', use:'單頁左側區塊目錄' },
+      { c:'DataTable (expandedRows)', use:'工作列展開看每輪進度與完整報告' }, { c:'Timeline', use:'時間軸' }, { c:'Inplace / Textarea', use:'在題目旁直接改答' } ] : [
+      { c:'Menu / PanelMenu', use:'左側主選單，含 Runner 狀態' }, { c:'DataTable', use:'等你回答、執行中工作、各狀態 ticket 群組；size="small"' },
+      { c:'Tag / Badge', use:'狀態、類別、待答數；Tag 一定帶文字' }, { c:'SelectButton', use:'主題（淺色／深色／跟隨系統）、文件類型' },
+      { c:'Select / IconField + InputText', use:'專案、聊天室、Runner 篩選與搜尋' }, { c:'Tabs', use:'單頁：對話、需求、決策紀錄、計畫、工作、時間軸' },
+      { c:'Stepper（唯讀）', use:'交付進度：需求→實作→合併→上線→驗證' }, { c:'Accordion / DataTable expansion', use:'工作展開看報告；審查意見預設摺疊' },
+      { c:'Timeline', use:'時間軸事件' }, { c:'RadioButton / Textarea / Button', use:'回答題目與工作提問' } ];
+    return {
+      title: f ? '定案｜列表 B＋單頁 A · Design tokens' : b ? '方向 B｜墨 Ledger · Design tokens' : '方向 A｜櫻 Console · Design tokens',
+      subtitle: f ? '一套 token 給兩頁用。顏色沿用 Sakura Aura（方向 A 的色票），密度採方向 B：介面文字 13px、長文 14px、列高 32px；圓角 4／6／8；面板一律用邊框，陰影只給浮層。' : b ? '以 Sakura Aura 為基礎，再壓縮一級：13px 內文、32px 列高、4px 圓角、面板不用陰影。主色只用在選取與「等你」的提示線。' : '沿用 Sakura Aura（PrimeVue Aura preset）：14px 內文、表格 13px、圓角 6／12px。主色只給主要動作、選取與「等你回答」區塊。',
+      themes: f ? [mk('淺色', AL, '4px'), mk('深色', AD, '4px')] : b ? [mk('淺色', BL, '3px'), mk('深色', BD, '3px')] : [mk('淺色', AL, '4px'), mk('深色', AD, '4px')],
+      type, space, radius, shadow, map };
+  }
+}
+</script>
+</body>
+</html>

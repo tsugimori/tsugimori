@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>導覽</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.nv-lb{margin:0;font:600 13px/20px Inter,"Noto Sans TC",system-ui,sans-serif;color:#2b2427}
+.nv-lb span{font-weight:400;color:#71666a}
+.nv-box{border:1px solid #d8d0d2;border-radius:8px;overflow:visible;background:#fbf9f9}
+.nv-ph{display:flex;flex-direction:column;gap:12px;padding:16px}
+.nv-blk{border:1px solid var(--line);border-radius:8px;background:var(--card)}
+</style>
+</helmet>
+<div style="width:1720px;height:1720px;box-sizing:border-box;padding:32px;display:flex;flex-direction:column;gap:32px;background:#f5f2f2;font-family:Inter,'Noto Sans TC',system-ui,sans-serif;color:#2b2427">
+  <div style="display:flex;flex-direction:column;gap:6px">
+    <h1 style="margin:0;font:600 22px/30px Inter,'Noto Sans TC',system-ui,sans-serif">導覽：主選單分兩組</h1>
+    <p style="margin:0;font:400 14px/20px Inter,'Noto Sans TC',system-ui,sans-serif;color:#71666a;max-width:1000px">營運（總覽、任務、聊天室）與開發（開發任務、工作、Runner，連到另一份稿、開新分頁）。桌機在頂部用組名小字＋分隔線分開，目前頁高亮；寬度不夠時「開發」收成下拉。手機用漢堡按鈕開抽屜，兩組各自收合，目前所在的組預設展開；聊天室旁的徽章（3）表示有待核准，收合時也看得到。</p>
+  </div>
+
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <h2 class="nv-lb">桌機 1440 · 在「總覽」<span>（營運組高亮，聊天室旁徽章 3＝有待核准）</span></h2>
+    <div class="nv-box" style="width:1440px">
+      <dc-import name="Shell" current="overview" min-h="auto" hint-size="1440px,120px">
+        <div class="nv-ph" style="flex-direction:row;align-items:center"><span style="font:600 20px/28px var(--sans)">總覽</span><span style="font:400 12px/16px var(--sans);color:var(--mut)">更新於 15:02:11 · 台北</span></div>
+      </dc-import>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <h2 class="nv-lb">桌機 1440 · 在「工作」<span>（開發組高亮）</span></h2>
+    <div class="nv-box" style="width:1440px">
+      <dc-import name="Shell" current="jobs" min-h="auto" hint-size="1440px,120px">
+        <div class="nv-ph" style="flex-direction:row;align-items:center"><span style="font:600 20px/28px var(--sans)">工作</span><span style="font:400 12px/16px var(--sans);color:var(--mut)">5 個 · 台北 15:02</span></div>
+      </dc-import>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <h2 class="nv-lb">桌機 1180 · 寬度不夠時「開發」收成下拉<span>（在「Runner」，下拉展開中）</span></h2>
+    <div class="nv-box" style="width:1180px">
+      <dc-import name="Shell" current="runner" collapse-dev="{{yes}}" dev-menu="{{yes}}" min-h="auto" hint-size="1180px,220px">
+        <div class="nv-ph" style="height:150px;box-sizing:border-box"><span style="font:600 20px/28px var(--sans)">Runner</span></div>
+      </dc-import>
+    </div>
+  </div>
+
+  <div style="display:flex;gap:32px;align-items:flex-start">
+    <sc-for list="{{phones}}" as="p" hint-placeholder-count="4">
+      <div style="display:flex;flex-direction:column;gap:8px;width:390px">
+        <h2 class="nv-lb" style="min-height:40px">{{p.title}}<span>{{p.sub}}</span></h2>
+        <div class="nv-box" style="width:390px;height:844px;overflow:hidden">
+          <dc-import name="Shell" mobile="{{yes}}" current="{{p.current}}" drawer="{{p.drawer}}" open="{{p.open}}" min-h="844px" hint-size="390px,844px">
+            <div class="nv-ph">
+              <span style="font:600 20px/28px var(--sans)">{{p.page}}</span>
+              <div class="nv-blk" style="height:84px"></div>
+              <div class="nv-blk" style="height:84px"></div>
+              <div class="nv-blk" style="height:220px"></div>
+              <div class="nv-blk" style="height:220px"></div>
+            </div>
+          </dc-import>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      yes: true,
+      phones: [
+        { title: '手機 390 · 收合頂列', sub: '（漢堡上的 3 是待核准）', current: 'overview', page: '總覽', drawer: false, open: 'auto' },
+        { title: '手機 · 抽屜展開兩組', sub: '（在總覽）', current: 'overview', page: '總覽', drawer: true, open: 'both' },
+        { title: '手機 · 抽屜：「開發」收合', sub: '（在任務，營運組預設展開）', current: 'tasks', page: '任務', drawer: true, open: 'auto' },
+        { title: '手機 · 抽屜：在「工作」', sub: '（營運收合，徽章仍看得到）', current: 'jobs', page: '工作', drawer: true, open: 'auto' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
