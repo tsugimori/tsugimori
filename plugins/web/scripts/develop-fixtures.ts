@@ -175,6 +175,7 @@ export function createFixtureDevelop(empty = false) {
           max: 3,
           offlineSince: null,
           revision: 'b27458a0c1d2e3f4',
+          loginExpiresAt: now + 3 * 24 * 60 * minute,
         },
         {
           id: 'runner-b',
@@ -183,6 +184,7 @@ export function createFixtureDevelop(empty = false) {
           max: 2,
           offlineSince: at(25 * minute),
           revision: '81ee66e0a1b2c3d4',
+          loginExpiresAt: null,
         },
       ];
   const questions: DevelopQuestion[] = empty

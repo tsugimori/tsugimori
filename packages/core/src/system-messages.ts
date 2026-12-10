@@ -29,6 +29,21 @@ const gitFlags = (git: GitIdentity | undefined, prefix: string) =>
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    loginExpiry: {
+      subject: (kind: 'agent' | 'runner', id: string) =>
+        `${kind === 'agent' ? 'Agent' : 'Runner'} ${c(id)}`,
+      soon: (subject: string, at: string, days: number) =>
+        `${subject}'s login expires on ${at}, in ${days} ${days === 1 ? 'day' : 'days'}.`,
+      expired: (subject: string, at: string) =>
+        `${subject}'s login expired on ${at}.`,
+      agentImpact: (runners: readonly string[], ended: boolean) =>
+        `${runners.length ? `Chats it answers and jobs on runner ${runners.map((id) => c(id)).join(', ')}, which shares this login,` : 'Chats it answers'} ${ended ? 'no longer work' : 'stop working then'} until you log in again.`,
+      runnerImpact: (ended: boolean) =>
+        `Jobs on this runner ${ended ? 'no longer start' : 'stop starting then'} until you log in again.`,
+      action: (id: string) =>
+        `Tap the button or run ${c(`/setup login ${id}`)} to log in again.`,
+      button: 'Log in again',
+    },
     otherChatsOwnerOnly:
       'Only the owner can have the agent read other chats. Tell the sender politely that reading another chat needs a quick request from the owner. This chat’s own history stays available through history.search and history.read.',
     workspaceLayout: {
@@ -484,7 +499,8 @@ const messages = {
         version: (sha: string) => c(sha),
         lastVersion: (sha: string) => `last reported ${c(sha)}`,
         versionUnknown: 'version unknown',
-        claude: (login: string) => `Claude ${login}`,
+        claude: (login: string, expiry?: { at: string; ended: boolean }) =>
+          `Claude ${login}${expiry ? `, login ${expiry.ended ? 'expired' : 'expires'} ${expiry.at}` : ''}`,
         claudeLoggedOut: 'Claude not logged in',
         journalMissing: (error: string) => `journal unavailable: ${error}`,
         tools: (names: string) => `tools ${names}`,
@@ -831,6 +847,21 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    loginExpiry: {
+      subject: (kind: 'agent' | 'runner', id: string) =>
+        `${kind === 'agent' ? '代理' : 'Runner'} ${c(id)}`,
+      soon: (subject: string, at: string, days: number) =>
+        `${subject} 的登入將於 ${at} 到期，剩 ${days} 天。`,
+      expired: (subject: string, at: string) =>
+        `${subject} 的登入已於 ${at} 到期。`,
+      agentImpact: (runners: readonly string[], ended: boolean) =>
+        `${ended ? '目前' : '到期後，'}它回覆的聊天${runners.length ? `和共用這份登入的 runner ${runners.map((id) => c(id)).join('、')} 的 job ` : ''}${ended ? '都無法運作' : '都會失效'}，要重新登入才會恢復。`,
+      runnerImpact: (ended: boolean) =>
+        `${ended ? '目前' : '到期後，'}這台 runner 的 job ${ended ? '無法啟動' : '會無法啟動'}，要重新登入才會恢復。`,
+      action: (id: string) =>
+        `按下按鈕或執行 ${c(`/setup login ${id}`)} 重新登入。`,
+      button: '重新登入',
+    },
     otherChatsOwnerOnly:
       '只有擁有者能讓代理程式讀取其他聊天室。請禮貌地告訴發送者，讀取其他聊天室需要擁有者提出。這個聊天室自己的紀錄仍可透過 history.search 和 history.read 查詢。',
     workspaceLayout: {
@@ -1249,7 +1280,8 @@ const messages = {
         version: (sha: string) => c(sha),
         lastVersion: (sha: string) => `最後回報 ${c(sha)}`,
         versionUnknown: '版本未知',
-        claude: (login: string) => `Claude ${login}`,
+        claude: (login: string, expiry?: { at: string; ended: boolean }) =>
+          `Claude ${login}${expiry ? `，登入${expiry.ended ? '已於' : '將於'} ${expiry.at} 到期` : ''}`,
         claudeLoggedOut: 'Claude 未登入',
         journalMissing: (error: string) => `journal 無法使用：${error}`,
         tools: (names: string) => `工具 ${names}`,

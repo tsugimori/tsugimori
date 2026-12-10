@@ -72,11 +72,7 @@ export const loopLimits: Readonly<LoopLimits> = {
   keepFinishedMs: 14 * 24 * 60 * 60_000,
 };
 
-export interface AgentStatus {
-  account?: string;
-  login: RunnerCapabilities['agents'][number]['login'];
-  version?: string;
-}
+export type AgentStatus = Omit<RunnerCapabilities['agents'][number], 'kind'>;
 
 export interface LoopDeps {
   /** Login state of Claude Code for jobs; checked before a job starts. */
@@ -180,6 +176,8 @@ export class RunnerLoop {
   #exit?: (code: number) => void;
   #timers: NodeJS.Timeout[] = [];
   #lastCapacity = '';
+  /** The agents as last reported to the gateway, as JSON. */
+  #agentsSent = '';
   #lastActiveAt: number;
   #containerStopped = false;
   #update?: { required: boolean; sha: string };
@@ -677,6 +675,7 @@ export class RunnerLoop {
             this.#send(reply),
           );
           void this.#startQueued();
+          await this.#reportAgents();
         });
       case 'login.answer':
         return this.#command(message, async () => {
@@ -743,13 +742,15 @@ export class RunnerLoop {
           if (this.#now() - this.#lastPing > 90_000) socket.terminate();
         }, 10_000);
         try {
+          const capabilities = await this.capabilities();
+          this.#agentsSent = JSON.stringify(capabilities.agents);
           socket.send(
             JSON.stringify({
               type: 'hello',
               protocol: runnerProtocol,
               sha: this.#deps.sha,
               version: this.#deps.version,
-              capabilities: await this.capabilities(),
+              capabilities,
               jobs: await this.#inventory(),
             } satisfies Outgoing),
           );
@@ -794,6 +795,22 @@ export class RunnerLoop {
         });
       });
     });
+  }
+
+  /**
+   * Tells the gateway when the agent's login state changed since the last
+   * report, such as a new login with a later expiry; checked hourly and
+   * after a relayed login.
+   */
+  async #reportAgents() {
+    if (!this.#ready) return;
+    const agents: RunnerCapabilities['agents'] = [
+      { kind: 'claude', ...(await this.#deps.agentStatus()) },
+    ];
+    const text = JSON.stringify(agents);
+    if (text === this.#agentsSent) return;
+    this.#agentsSent = text;
+    this.#send({ type: 'agents', agents });
   }
 
   #every(ms: number, work: () => Promise<void> | void) {
@@ -856,7 +873,10 @@ export class RunnerLoop {
       await this.#capacity();
       await this.#maybeUpdate();
     });
-    this.#every(60 * 60_000, () => this.#housekeeping());
+    this.#every(60 * 60_000, async () => {
+      await this.#housekeeping();
+      await this.#reportAgents();
+    });
     const exit = new Promise<number>((resolve) => (this.#exit = resolve));
     void (async () => {
       let attempt = 0;

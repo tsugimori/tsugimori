@@ -55,7 +55,7 @@ Only the owner writes, through the three [development writes](#development-write
 
 The owner sees answer buttons and boxes and a message box. A question with options lists each option's full text, the first marked as the proposal, and has one button per option (`(a) Proposal · short`, the first in the primary color) instead of **As proposed**, next to **Change answer** and **Open {platform}**; the buttons wrap on narrow screens. A question without options keeps **As proposed** and **Change answer**. A viewer sees a read-only version with an **Open {platform}** link to the question message or the ticket's chat instead. Platform names come from the ticket's chat; without one the console says "the chat". The link uses the platform adapter's optional `messageLink`; without a link there is no button. Pages reload their data after a write and when a task event arrives on `/api/events`; there is no other live update.
 
-The header shows each runner's free slots, the workspace time zone and clock, and the Light, Dark, and System themes. System follows the device preference. The console's theme is the Sakura PrimeVue preset in `ui/app/themes/primevue.ts`, with the matching tokens in `ui/app/assets/css/main.css`; every console string is in `ui/app/lib/i18n.ts` in `en` and `zh-TW`.
+The header shows each runner's free slots, its login's days left once 7 or fewer remain (the end time is in the runner's tooltip), the workspace time zone and clock, and the Light, Dark, and System themes. System follows the device preference. The console's theme is the Sakura PrimeVue preset in `ui/app/themes/primevue.ts`, with the matching tokens in `ui/app/assets/css/main.css`; every console string is in `ui/app/lib/i18n.ts` in `en` and `zh-TW`.
 
 ### Development writes
 
@@ -74,7 +74,7 @@ Read endpoints take `GET` and return JSON; the [development writes](#development
 | Path                                   | Returns                                                                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `/api/workspace`                       | Workspace details, the requester's `role` (`owner` or `viewer`), whether schedules are available, and pending approvals. |
-| `/api/runners`                         | Runners with their connection state and slots.                                                                           |
+| `/api/runners`                         | Runners with their connection state, slots and login end (`loginExpiresAt`).                                             |
 | `/api/develop`                         | Tickets with their counts and delivery, filter options, and jobs without a ticket.                                       |
 | `/api/develop/activity`                | Open questions, active and recently failed jobs, unfinished deliveries, and runners.                                     |
 | `/api/develop/ticket?id=`              | One ticket with everything the ticket page shows; 404 with the latest ticket ID when it does not exist.                  |

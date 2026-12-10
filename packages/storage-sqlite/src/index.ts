@@ -136,6 +136,7 @@ import {
   indexedStickers,
   jobEvents,
   jobs,
+  loginExpiryNotices,
   messageEdits,
   messages,
   owners,
@@ -2911,6 +2912,41 @@ export class SqliteStore implements Store {
 
   getRunner(id: string) {
     return this.#db.select().from(runners).where(eq(runners.id, id)).get();
+  }
+
+  loginExpiryNoticeSent(target: string, expiresAt: number, threshold: string) {
+    return (
+      this.#db
+        .select({ target: loginExpiryNotices.target })
+        .from(loginExpiryNotices)
+        .where(
+          and(
+            eq(loginExpiryNotices.target, target),
+            eq(loginExpiryNotices.expiresAt, expiresAt),
+            eq(loginExpiryNotices.threshold, threshold),
+          ),
+        )
+        .get() !== undefined
+    );
+  }
+
+  recordLoginExpiryNotice(notice: {
+    expiresAt: number;
+    sentAt: number;
+    target: string;
+    threshold: string;
+  }) {
+    this.#db.transaction((tx) => {
+      tx.delete(loginExpiryNotices)
+        .where(
+          and(
+            eq(loginExpiryNotices.target, notice.target),
+            ne(loginExpiryNotices.expiresAt, notice.expiresAt),
+          ),
+        )
+        .run();
+      tx.insert(loginExpiryNotices).values(notice).onConflictDoNothing().run();
+    });
   }
 
   listRunners() {

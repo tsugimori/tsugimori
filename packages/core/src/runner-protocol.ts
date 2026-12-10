@@ -191,6 +191,11 @@ export interface RunnerCapabilities {
     account?: string;
     kind: 'claude';
     login: 'expired' | 'missing' | 'ok' | 'shared';
+    /**
+     * When a browser login, the runner's own or the shared one, ends in Unix
+     * milliseconds; absent for a token, an API key or an unreadable file.
+     */
+    loginExpiresAt?: number;
     version?: string;
   }[];
   arch: string;
@@ -416,6 +421,8 @@ export type RunnerMessage =
       };
       type: 'capacity';
     }
+  /** The agents' login state, sent when it changed since the last report. */
+  | { agents: RunnerCapabilities['agents']; type: 'agents' }
   | { requestId: string; type: 'done' }
   | ({ requestId: string; type: 'error' } & RunnerError)
   | {

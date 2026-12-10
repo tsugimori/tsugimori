@@ -160,6 +160,8 @@ export interface DevelopJobDetail extends DevelopJob {
 export interface DevelopRunner {
   connected: boolean;
   id: string;
+  /** When the runner's agent login, its own or the shared one, ends; null when unknown. */
+  loginExpiresAt: number | null;
   /** Slots of the last advertised capacity; null when the runner never reported one. */
   max: number | null;
   /** When the runner went offline, if it is offline since this gateway started. */

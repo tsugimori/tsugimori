@@ -30,7 +30,10 @@ interface Dependencies {
   adapter(id: string): PlatformAdapter | undefined;
   config(): Config;
   platformLabel(kind: string): string | undefined;
-  runners: Pick<RunnerHub, 'load' | 'offlineSince' | 'summaries'>;
+  runners: Pick<
+    RunnerHub,
+    'capabilities' | 'load' | 'offlineSince' | 'summaries'
+  >;
   store: Store;
 }
 
@@ -280,6 +283,11 @@ export function developReader({
           ? null
           : (runners.offlineSince(runner.id) ?? null),
         revision: runner.revision,
+        loginExpiresAt:
+          runners
+            .capabilities(runner.id)
+            ?.agents.find(({ loginExpiresAt }) => loginExpiresAt !== undefined)
+            ?.loginExpiresAt ?? null,
       };
     });
 

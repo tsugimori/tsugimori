@@ -137,6 +137,18 @@ The task record keeps the refusal category, explanation, request ID, and model w
 
 `tsugimori doctor` checks that the platform-specific bundled CLI runs and that its home is writable or can be created. It checks for configured authentication and reports whether the CLI advertises a configurable native compaction window. With an explicit key or token, the authentication check confirms that the credential is present; guided setup's test turn exercises provider access.
 
+A browser login ends at the `refreshTokenExpiresAt` time in the home's `.credentials.json`; refreshing the access token does not move it, and only a new `/setup login <id>` does, for about 30 more days. `doctor` reads only that time field, never a token, and adds a **Claude login expiry** line in the workspace time zone:
+
+| State                                                                                     | Status | Detail                                                                |
+| ----------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------- |
+| More than 7 days left                                                                     | ok     | The end time and the days left.                                       |
+| 7 days or fewer left                                                                      | warn   | The end time and the days left, with `/setup login <id>` as the hint. |
+| Ended                                                                                     | fail   | When it ended, with `/setup login <id>` as the hint.                  |
+| A setup token, no `.credentials.json` (such as a login in the keychain), or no such field | warn   | "Cannot confirm when the Claude login expires" and the reason.        |
+| An API key                                                                                | —      | No line: an API key does not expire.                                  |
+
+The line does not stop the agent from starting, and startup checks leave it out, so an ended login is not repeated in the startup environment notice. The connector reports the same end through `loginExpiry()`, and the gateway reminds the owner before it; see [Login expiry reminders](../../docs/operations.md#login-expiry-reminders).
+
 For a chat routed to Claude, `/status` shows the effective model, reasoning, and speed when known, with context usage and the reported model window when available. It shows compaction timing and session count from traces. When the SDK reports subscription rate-limit events, the card shows cached five-hour and seven-day quota windows and reset times. The CLI sends them in successful turns too, with every window's usage in `unifiedWindows`; each event replaces the windows it names, so a window it names without usage shows as unknown instead of keeping an older percentage. The card uses cached state. **System** shows whether the Claude instance is attached.
 
 ## Execution records

@@ -14,6 +14,7 @@ import type {
   AgentEvent,
   AgentInstanceConfig,
   AgentIO,
+  AgentLoginExpiry,
   AgentQuota,
   AgentQuotaWindow,
   AgentRequest,
@@ -47,7 +48,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { readClaudeAdditions } from './cli-additions.ts';
-import { validateClaudeCredential } from './credentials.ts';
+import { claudeLoginExpiry, validateClaudeCredential } from './credentials.ts';
 import {
   askThroughHost,
   protectedDirectories,
@@ -249,6 +250,12 @@ interface QuotaReport {
   status?: unknown;
   utilization?: unknown;
 }
+
+const expiryReasons = {
+  token: 'A setup token does not record when it expires.',
+  'no-file': 'The Claude home has no .credentials.json.',
+  'no-field': 'The Claude login file has no refreshTokenExpiresAt field.',
+} as const;
 
 export class ClaudeAgent implements AgentConnector {
   readonly acceptsSupplements = true;
@@ -464,6 +471,18 @@ export class ClaudeAgent implements AgentConnector {
           ? session.info.serviceTier
           : undefined,
     };
+  }
+
+  async loginExpiry(): Promise<AgentLoginExpiry> {
+    if (!this.#home || !this.#workspace)
+      return { state: 'unknown', reason: 'The agent has no Claude home.' };
+    const expiry = await claudeLoginExpiry(this.#workspace, this.#home, {
+      apiKey: this.#apiKey,
+      token: this.#token,
+    });
+    return expiry.state === 'unknown'
+      ? { state: 'unknown', reason: expiryReasons[expiry.reason] }
+      : expiry;
   }
 
   describeQuota(): AgentQuota | undefined {

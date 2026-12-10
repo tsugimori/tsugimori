@@ -86,6 +86,7 @@ export class EnvironmentChecks {
       runtimeDir: pluginRuntimeDir(this.#workspace, pluginName),
       webhookIngress: this.#webhooks,
       ingress: config?.ingress,
+      ...(config && { timezone: config.timezone }),
     };
   }
 

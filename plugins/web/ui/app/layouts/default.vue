@@ -3,7 +3,7 @@ import type { DevelopRunner } from '@tsugimori/plugin-sdk';
 
 import { Monitor, Moon, Sun } from '@lucide/vue';
 
-import { clock, zoneName } from '../lib/time.ts';
+import { clock, dateTime, zoneName } from '../lib/time.ts';
 
 declare global {
   interface Window {
@@ -15,6 +15,34 @@ const route = useRoute();
 const { locale, m, now, workspace, zone } = useConsole();
 const runners = useApi<DevelopRunner[]>(() => '/api/runners');
 const theme = ref('system');
+const day = 86_400_000;
+
+/** Days left on a runner's login, shown once a week or less remains. */
+function loginDays({ loginExpiresAt }: DevelopRunner) {
+  if (loginExpiresAt === null || !now.value) return undefined;
+  const left = loginExpiresAt - now.value;
+  return left <= 7 * day ? Math.max(0, Math.ceil(left / day)) : undefined;
+}
+
+function runnerTitle(runner: DevelopRunner) {
+  return [
+    runner.connected && runner.max !== null
+      ? m.value.runner.title(
+          runner.id,
+          runner.max - (runner.used ?? 0),
+          runner.max,
+        )
+      : undefined,
+    runner.loginExpiresAt !== null
+      ? m.value.runner.loginTitle(
+          dateTime(runner.loginExpiresAt, zone.value),
+          !!now.value && runner.loginExpiresAt <= now.value,
+        )
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 /** Pages in the top navigation; later pages add themselves here. */
 const nav = computed(() => [{ to: '/develop', label: m.value.nav.develop }]);
@@ -62,21 +90,16 @@ useHead({
             :key="runner.id"
             class="pill"
             :class="{ offline: !runner.connected }"
-            :title="
-              runner.connected && runner.max !== null
-                ? m.runner.title(
-                    runner.id,
-                    runner.max - (runner.used ?? 0),
-                    runner.max,
-                  )
-                : undefined
-            "
+            :title="runnerTitle(runner) || undefined"
           >
             <span class="dot" aria-hidden="true" />
             <span class="mono">{{ runner.id }}</span>
             <span v-if="!runner.connected">{{ m.runner.offline }}</span>
             <span v-else-if="runner.max !== null" class="mono">{{
               m.runner.slots(runner.max - (runner.used ?? 0), runner.max)
+            }}</span>
+            <span v-if="loginDays(runner) !== undefined" class="text-warn">{{
+              m.runner.login(loginDays(runner)!)
             }}</span>
           </span>
         </div>

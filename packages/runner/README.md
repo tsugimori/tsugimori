@@ -310,6 +310,13 @@ failed attempt.
 - A login ends after 10 minutes without an answer. The result, with Claude's output when it fails, goes to the DM.
   Queued jobs start when it succeeds.
 
+A browser login also reports when it ends (`loginExpiresAt`), from the `refreshTokenExpiresAt` field of
+`.credentials.json`: the runner prints only that field (`grep -o`) where jobs run, and the gateway-host runner reads the
+shared file on the host. A stored token or API key reports no end. The runner sends its agents' state again
+(`agents`) when it changed, checked hourly and after a relayed login. The gateway shows the end in `/runner show` and
+the admin console and reminds the owner before it, with `/setup login <runner>` for a runner's own login; see
+[Login expiry reminders](../../docs/operations.md#login-expiry-reminders).
+
 ## Configuration (`runner.json`)
 
 | Key           | Default                                      | Meaning                                                                                      |

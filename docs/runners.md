@@ -378,7 +378,7 @@ missing host journal.
 or offline since when, backend, jobs in use and the maximum, installed `gh` and `glab`, and the runner's revision as a
 7-character SHA (`last reported` before it when the runner is offline, `version unknown` when it never reported one),
 followed by `Claude not logged in` when a connected runner reports no Claude login. `/runner show <id>` adds
-the revision, Claude login, whether `gh` and `glab` are logged in, unusable backends, the runner's framework git
+the revision, Claude login with when it ends (the gateway's own login for a runner that shares it), whether `gh` and `glab` are logged in, unusable backends, the runner's framework git
 identity (`commits as …`), and the runner's SSH public key as copyable code to add to a
 repository's Deploy keys with write access; an offline runner shows what it reported last. `/runner` alone or
 `/runner show` without an ID replies with the usage and a button per runner.

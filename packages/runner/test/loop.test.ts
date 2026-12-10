@@ -1059,3 +1059,62 @@ test('the runner keeps its production loop, kill-check and run limits', () => {
   assert.equal(killCheckMs, 500);
   assert.equal(directRunMinTimeoutMs, 1_000);
 });
+
+test('a relayed login that changes the agent status is reported once as agents', async () => {
+  const gw = await gateway();
+  let status: Awaited<ReturnType<LoopDeps['agentStatus']>> = {
+    login: 'ok',
+    loginExpiresAt: 1_000,
+  };
+  const { loop } = await loopFixture(gw.url, {
+    agentStatus: async () => status,
+    login: {
+      answer: async () => {},
+      start: async () => {
+        status = { login: 'ok', loginExpiresAt: 2_000 };
+      },
+    },
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    const hello = gw.received.find((m) => m.type === 'hello');
+    assert.deepEqual(hello?.type === 'hello' && hello.capabilities.agents, [
+      { kind: 'claude', login: 'ok', loginExpiresAt: 1_000 },
+    ]);
+    gw.send({
+      type: 'login.start',
+      requestId: 'login-1',
+      method: 'login',
+      tool: 'claude',
+    });
+    await until(() => gw.received.some((m) => m.type === 'agents'));
+    assert.deepEqual(
+      gw.received.filter((m) => m.type === 'agents'),
+      [
+        {
+          type: 'agents',
+          agents: [{ kind: 'claude', login: 'ok', loginExpiresAt: 2_000 }],
+        },
+      ],
+    );
+    // An unchanged status after another login is not sent again.
+    gw.send({
+      type: 'login.start',
+      requestId: 'login-2',
+      method: 'login',
+      tool: 'claude',
+    });
+    await until(() =>
+      gw.received.some((m) => m.type === 'done' && m.requestId === 'login-2'),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(gw.received.filter((m) => m.type === 'agents').length, 1);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});

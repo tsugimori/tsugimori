@@ -1593,6 +1593,17 @@ export interface AgentSettings {
   thinking?: readonly string[];
 }
 
+/**
+ * When the agent's login stops working unless the owner logs in again:
+ * `known` with the time in Unix milliseconds, `none` for a login that does
+ * not expire, such as an API key, and `unknown` with the reason, in English,
+ * when the end cannot be read.
+ */
+export type AgentLoginExpiry =
+  | { expiresAt: number; state: 'known' }
+  | { reason: string; state: 'unknown' }
+  | { state: 'none' };
+
 export interface AgentConnector {
   acceptsSession?(
     id: string,
@@ -1621,6 +1632,12 @@ export interface AgentConnector {
   kind: string;
   /** Return model IDs from a local catalog or an already-connected provider. */
   listModels?(): readonly string[] | Promise<readonly string[]>;
+  /**
+   * Reads when the login ends, without a model call or a network request.
+   * The gateway reads it at start, after each doctor run and hourly, and
+   * reminds the owner before the end.
+   */
+  loginExpiry?(): Promise<AgentLoginExpiry>;
   loop: 'framework' | 'external';
   /**
    * Read, after a turn's reply, what the CLI added to the model input of that

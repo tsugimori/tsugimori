@@ -1248,6 +1248,12 @@ export interface Store {
   listUnavailableCommandScopes(
     ref: Omit<CommandScopeChat, 'chatId'>,
   ): { chatId: string; scope: string }[];
+  /** Whether the login expiry reminder for this target, expiry and threshold was sent. */
+  loginExpiryNoticeSent(
+    target: string,
+    expiresAt: number,
+    threshold: string,
+  ): boolean;
   markCommandScopeUnavailable(ref: CommandScopeChat, scope: string): void;
   markDeleted(
     ref: ChatRef,
@@ -1333,6 +1339,16 @@ export interface Store {
     message: InboundRecord,
     edited?: boolean,
   ): MessageRecord | undefined;
+  /**
+   * Records a sent login expiry reminder and forgets the target's reminders
+   * for any other expiry, which a new login replaced.
+   */
+  recordLoginExpiryNotice(notice: {
+    expiresAt: number;
+    sentAt: number;
+    target: string;
+    threshold: string;
+  }): void;
   recordOutbound(message: NewMessage, taskId?: string): number | undefined;
   recordUsage(): { bytes: number; oldestFullTaskAt?: number };
   recordUser(
