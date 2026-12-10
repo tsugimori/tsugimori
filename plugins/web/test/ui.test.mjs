@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import {
+  chatHref,
+  chatTasksHref,
+  taskState,
+  timeline,
+} from '../ui/app/lib/chat.ts';
 import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
 import { catalogs } from '../ui/app/lib/i18n.ts';
 import {
@@ -35,6 +41,7 @@ test('task detail pages belong to the task list entry of the navigation', () => 
   assert.equal(navEntry('/overview')?.to, '/overview');
   assert.equal(navEntry('/jobs/7e624fda')?.to, '/jobs');
   assert.equal(navEntry('/runners')?.to, '/runners');
+  assert.equal(navEntry('/chats/telegram/-100')?.to, '/chats');
   assert.equal(navEntry('/nowhere'), undefined);
 });
 
@@ -285,4 +292,65 @@ test('job reasons say why a job waits or ended, in the design copy', () => {
   assert.equal(monthDay(now, 'Asia/Taipei'), '12/10 15:02');
   assert.equal(shortTime(now - 60_000, 'Asia/Taipei', now), '15:01');
   assert.equal(shortTime(now - 86_400_000, 'Asia/Taipei', now), '12/09 15:02');
+});
+
+test('chat links use the real routes with encoded IDs', () => {
+  const ref = { adapterId: 'line', chatId: 'C1/x?y' };
+  assert.equal(chatHref(ref), '/chats/line/C1%2Fx%3Fy');
+  assert.equal(
+    chatTasksHref(ref),
+    '/tasks?chat=' + encodeURIComponent('["line","C1/x?y"]'),
+  );
+});
+
+test('a chat timeline attaches tasks to their message and replies to the latest run', () => {
+  const task = (id, sourceSeq, startedAt, finishedAt) => ({
+    id,
+    sourceSeq,
+    startedAt,
+    finishedAt,
+    createdAt: startedAt,
+    status: 'sent',
+    tools: [],
+  });
+  const message = (seq, at, direction = 'inbound') => ({
+    seq,
+    recordedAt: at,
+    direction,
+    deleted: false,
+    displayName: null,
+    text: String(seq),
+    userId: direction === 'inbound' ? 'u' : null,
+  });
+  const long = task('long', 1, 10, null);
+  const short = task('short', 2, 20, 40);
+  const items = timeline(
+    [message(3, 30, 'outbound'), message(1, 5), message(2, 15)],
+    [long, short],
+    (at) => (at < 10 ? 'day-1' : 'day-2'),
+  );
+  assert.deepEqual(
+    items.map(({ message, tasks, replyTask, day }) => [
+      message.seq,
+      tasks.map(({ id }) => id),
+      replyTask?.id,
+      day,
+    ]),
+    [
+      [1, ['long'], undefined, 5],
+      [2, ['short'], undefined, 15],
+      [3, [], 'short', undefined],
+    ],
+  );
+  assert.equal(
+    taskState({
+      status: 'running',
+      tools: [{ status: 'pending-approval' }],
+    }),
+    'approval',
+  );
+  assert.equal(
+    taskState({ status: 'completed', silent: true, tools: [] }),
+    'silent',
+  );
 });

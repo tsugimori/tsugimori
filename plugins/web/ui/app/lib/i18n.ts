@@ -4,13 +4,17 @@ import type {
   JobStatus,
 } from '@tsugimori/plugin-sdk';
 
+import { chatCatalogs } from './i18n-chat.ts';
+
 export type Locale = 'en' | 'zh-TW';
 
 const en = {
   brand: 'tsugimori',
+  chat: chatCatalogs.en,
   nav: {
     overview: 'Overview',
     tasks: 'Tasks',
+    chats: 'Chats',
     develop: 'Development',
     jobs: 'Jobs',
     runnerPage: 'Runner',
@@ -1178,9 +1182,11 @@ export type Messages = typeof en;
 
 const zh: Messages = {
   brand: 'tsugimori',
+  chat: chatCatalogs['zh-TW'],
   nav: {
     overview: '總覽',
     tasks: '任務',
+    chats: '聊天室',
     develop: '開發任務',
     jobs: '工作',
     runnerPage: 'Runner',
