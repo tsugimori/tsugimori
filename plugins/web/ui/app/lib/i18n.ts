@@ -144,6 +144,9 @@ const en = {
     yourTurn: 'Your turn',
     oldest: (time: string) => `oldest ${time}`,
     proposal: 'Proposal:',
+    options: 'Options',
+    option: (label: string, short: string, proposed: boolean) =>
+      `(${label}) ${proposed ? 'Proposal · ' : ''}${short}`,
     accept: 'As proposed',
     change: 'Change answer',
     changePlaceholder: 'Your answer',
@@ -438,6 +441,9 @@ const zh: Messages = {
     yourTurn: '輪到你',
     oldest: (time) => `最久 ${time}`,
     proposal: '建議：',
+    options: '選項',
+    option: (label, short, proposed) =>
+      `(${label}) ${proposed ? '建議・' : ''}${short}`,
     accept: '照建議',
     change: '改答',
     changePlaceholder: '你的答案',

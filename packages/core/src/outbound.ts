@@ -11,6 +11,7 @@ import type {
   QueuedMedia,
   SendPart,
   SendReceipt,
+  SentText,
   StatusReaction,
 } from '@tsugimori/plugin-sdk';
 import type { Store, TaskRecord, TraceSpan } from '@tsugimori/storage';
@@ -162,24 +163,38 @@ export class Outbound {
    * the text become inline code where the platform formats text. The edit's
    * `outbound.edit` span records the text and formatting the platform
    * received, unless the caller records the edit itself with `record: false`.
+   * With `buttons`, the edit replaces the message's buttons too, which needs
+   * `updateChoices`; an empty list removes them.
    */
   edit(
     adapter: PlatformAdapter,
     target: MessageTarget,
     text: string,
     signal: AbortSignal,
-    { record = true }: { record?: boolean } = {},
+    {
+      buttons,
+      record = true,
+    }: { buttons?: OutboundMessage['buttons']; record?: boolean } = {},
   ) {
-    const editMessage = adapter.editMessage?.bind(adapter);
-    if (!editMessage) throw new Error('The platform cannot edit');
     const message = renderCodeMarks({ text });
-    if (!record) return editMessage(target, message, signal);
+    let edit: () => Promise<SentText | void>;
+    if (buttons) {
+      const updateChoices = adapter.updateChoices?.bind(adapter);
+      if (!updateChoices) throw new Error('The platform cannot edit buttons');
+      edit = () => updateChoices({ ...target, ...message, buttons }, signal);
+    } else {
+      const editMessage = adapter.editMessage?.bind(adapter);
+      if (!editMessage) throw new Error('The platform cannot edit');
+      edit = () => editMessage(target, message, signal);
+    }
+    if (!record) return edit();
     return recordSent(
       this.#deps,
       'outbound.edit',
       { adapterId: adapter.id, chatId: conversationId(target) },
-      () => editMessage(target, message, signal),
+      edit,
       {
+        ...(buttons && { buttons }),
         sent: (shown) => [
           { messageId: target.messageId, ...(shown ?? message) },
         ],

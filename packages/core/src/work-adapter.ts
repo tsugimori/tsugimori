@@ -353,6 +353,19 @@ export class WorkAdapter implements PlatformAdapter {
     return adapter.downloadAttachment(origin.attachment, signal, maxBytes);
   }
 
+  /**
+   * The platform adapter and native address of a relayed work chat message,
+   * for an edit the work chat cannot relay, such as one that replaces buttons.
+   */
+  origin(target: Pick<MessageTarget, 'messageId'>) {
+    const origin = this.#origin(target);
+    if (!origin) return;
+    return {
+      adapter: origin.adapter,
+      target: { ...origin.address, messageId: origin.origin.messageId },
+    };
+  }
+
   /** The platform message and adapter a work chat message refers to. */
   #origin(target: Pick<MessageTarget, 'messageId'>) {
     const origin = parseMirrorId(target.messageId);
@@ -500,9 +513,13 @@ export class WorkAdapter implements PlatformAdapter {
         ...message,
         ...address,
         replyTo,
-        buttons: adapter.capabilities.inlineButtons
-          ? message.buttons
-          : undefined,
+        // Buttons that do not fit are left out; the text still says how to answer.
+        buttons:
+          adapter.capabilities.inlineButtons &&
+          (message.buttons?.length ?? 0) <=
+            (adapter.capabilities.maxInlineButtons ?? Infinity)
+            ? message.buttons
+            : undefined,
       },
       {
         signal: options?.signal,

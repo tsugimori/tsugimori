@@ -553,6 +553,30 @@
     border-radius: 6px;
     background: var(--hover);
   }
+  .options {
+    margin-bottom: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .options li {
+    display: flex;
+    gap: 6px;
+  }
+  .option-label {
+    flex: none;
+    font-weight: 600;
+  }
+  .options li > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .option-button {
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
+  }
   .actions {
     display: flex;
     gap: 8px;

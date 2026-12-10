@@ -212,8 +212,13 @@ import {
 } from './system-messages.ts';
 import { sourceReplyTo, startedByGateway } from './task-source.ts';
 import { reply, Tasks } from './tasks.ts';
-import { ticketMessages } from './ticket-messages.ts';
-import { openTicketStatuses, questionId, Tickets } from './tickets.ts';
+import { parseOptionCallbackId, ticketMessages } from './ticket-messages.ts';
+import {
+  openTicketStatuses,
+  type QuestionAnswer,
+  questionId,
+  Tickets,
+} from './tickets.ts';
 import { ToolDetails } from './tool-details.ts';
 import {
   shouldTrigger as decideTrigger,
@@ -3108,6 +3113,8 @@ export class Gateway {
         )
       )
         return;
+      if (await this.#questionOption(adapter, chat, event, migratedFrom))
+        return;
       // Approval cards of ticket work chats are relayed platform messages.
       const relayed =
         migratedFrom === undefined
@@ -3849,9 +3856,9 @@ export class Gateway {
     const ticket = this.#tickets.get(ticketId);
     if (!ticket) return { ok: false, error: 'notFound' };
     if (this.#isStopping()) return { ok: false, error: 'unavailable' };
-    const stored = this.#tickets.webMessage(ticket, text);
+    const stored = this.#tickets.ownerMessage(ticket, text);
     if (!stored) return { ok: false, error: 'unavailable' };
-    this.#webTurn(ticket, stored);
+    this.#ownerTurn(ticket, stored);
     return { ok: true };
   }
 
@@ -3862,11 +3869,130 @@ export class Gateway {
   async #webAnswer({
     action,
     n,
+    option,
     text,
     ticketId,
   }: Parameters<
     DevelopWriter['answerQuestion']
   >[0]): Promise<DevelopWriteResult> {
+    const answer: QuestionAnswer | undefined =
+      action === 'accept'
+        ? { action }
+        : action === 'change'
+          ? text?.trim()
+            ? { action, text: text.trim() }
+            : undefined
+          : option
+            ? { action, option }
+            : undefined;
+    if (!answer) return { ok: false, error: 'invalid' };
+    return this.#ownerAnswer(ticketId, n, answer);
+  }
+
+  /**
+   * Handles a press of an option button on a questions message: the owner's
+   * press records that option as the answer, through the same flow as the
+   * console. Anyone else, and a press on a question that is no longer open
+   * or a message that no longer lists it, gets a short notice instead. Every
+   * press is traced with its outcome. Returns false for other callbacks.
+   */
+  async #questionOption(
+    adapter: PlatformAdapter,
+    chat: ChatRef,
+    event: Extract<PlatformInboundEvent, { type: 'callback' }>,
+    migratedFrom: string | undefined,
+  ) {
+    const pressed = parseOptionCallbackId(event.callbackId);
+    if (!pressed) return false;
+    const { ticketId, n, label } = pressed;
+    const owner = this.#auth.isOwner({
+      adapterId: adapter.id,
+      userId: event.userId,
+    });
+    const relayed =
+      migratedFrom === undefined
+        ? this.#tickets.relayed(chat, event.messageId)
+        : undefined;
+    const question = this.#deps.store
+      .ticketQuestions({ ticketId })
+      .find((item) => item.n === n);
+    const listed =
+      relayed !== undefined &&
+      relayed.chat.chatId === String(ticketId) &&
+      question?.messageRef === relayed.messageId;
+    const result: DevelopWriteResult | { error: 'ownerOnly'; ok: false } =
+      !listed
+        ? { ok: false, error: 'notOpen' }
+        : !owner
+          ? { ok: false, error: 'ownerOnly' }
+          : this.#ownerAnswer(
+              ticketId,
+              n,
+              { action: 'option', option: label },
+              adapter,
+            );
+    const outcome = {
+      ...chat,
+      ticketId,
+      n,
+      option: label,
+      userId: event.userId,
+      outcome: result.ok ? 'recorded' : result.error,
+    };
+    this.#trace.record('ticket.question_option', outcome);
+    // A press that records nothing says why in the log too.
+    if (!result.ok)
+      this.#deps.log({
+        level: 'info',
+        event: 'ticket.question_option_refused',
+        adapterId: adapter.id,
+        chatId: chat.chatId,
+        target: `${questionId(ticketId, n)} (${label})`,
+        userId: event.userId,
+        outcome: outcome.outcome,
+      });
+    const m = ticketMessages(this.#runtime.config.locale).questions;
+    const notice = result.ok
+      ? ''
+      : result.error === 'ownerOnly'
+        ? m.ownerOnly
+        : result.error === 'notOpen' || result.error === 'notFound'
+          ? m.notOpen
+          : systemMessages(this.#runtime.config.locale).choices.unavailable;
+    if (event.queryId && adapter.respondToApproval)
+      await adapter
+        .respondToApproval({
+          chatId: event.chatId,
+          messageId: event.messageId,
+          queryId: event.queryId,
+          notice,
+        })
+        .catch((error: unknown) =>
+          this.#deps.log({
+            level: 'warn',
+            event: 'ticket.question_option_feedback_failed',
+            adapterId: adapter.id,
+            error: describeError(error, (value) =>
+              this.#runtime.redactSecrets(value),
+            ),
+          }),
+        );
+    return true;
+  }
+
+  /**
+   * Records the owner's answer to one open question, from the admin console
+   * or, with `platform`, from an option button on that platform: a message
+   * in the ticket's work chat that says the answer, the answer itself, and
+   * the agent's turn that follows. The turn replies in the console, or on
+   * the platform of the button.
+   */
+  #ownerAnswer(
+    ticketId: number,
+    n: number,
+    answer: QuestionAnswer,
+    platform?: PlatformAdapter,
+  ): DevelopWriteResult {
     const ticket = this.#tickets.get(ticketId);
     const question = ticket
       ? this.#deps.store
@@ -3875,27 +4001,46 @@ export class Gateway {
       : undefined;
     if (!ticket || !question) return { ok: false, error: 'notFound' };
     if (question.status !== 'open') return { ok: false, error: 'notOpen' };
-    if (action === 'change' && !text?.trim())
-      return { ok: false, error: 'invalid' };
+    const option =
+      answer.action === 'option'
+        ? question.options?.findIndex(({ label }) => label === answer.option)
+        : undefined;
+    if (option === -1) return { ok: false, error: 'invalid' };
     if (this.#isStopping()) return { ok: false, error: 'unavailable' };
     const id = questionId(ticketId, n);
     const m = ticketMessages(this.#runtime.config.locale).webAnswer;
-    const stored = this.#tickets.webMessage(
+    const chosen =
+      option === undefined ? undefined : question.options![option]!;
+    const stored = this.#tickets.ownerMessage(
       ticket,
-      action === 'accept' ? m.accepted(id) : m.changed(id, text!.trim()),
+      answer.action === 'accept'
+        ? m.accepted(id)
+        : answer.action === 'change'
+          ? m.changed(id, answer.text)
+          : m.option(id, chosen!.label, chosen!.text, option === 0),
+      // A button press is no console message, so the console keeps it out of its conversation.
+      platform ? `option-${randomUUID()}` : undefined,
     );
     if (!stored) return { ok: false, error: 'unavailable' };
-    this.#tickets.answeredFromWeb(
+    this.#tickets.answeredByOwner(
       question,
       stored,
-      action === 'accept' ? { action } : { action, text: text!.trim() },
+      answer,
+      platform?.id ?? 'web',
     );
-    this.#webTurn(ticket, stored);
+    this.#ownerTurn(ticket, stored, platform);
     return { ok: true };
   }
 
-  /** Starts the turn for a console message in a ticket's work chat. */
-  #webTurn(ticket: TicketRecord, stored: MessageRecord) {
+  /**
+   * Starts the turn for the owner's message in a ticket's work chat: one from
+   * the console replies in the console, one from `platform` replies there.
+   */
+  #ownerTurn(
+    ticket: TicketRecord,
+    stored: MessageRecord,
+    platform?: PlatformAdapter,
+  ) {
     const chat = workChat(ticket.id);
     const at = stored.metadata?.at ?? this.#now();
     const message: InboundMessage = {
@@ -3908,14 +4053,19 @@ export class Gateway {
       at,
       mentionsBot: true,
     };
-    this.#trace.span('task.dispatch', { ...chat, source: 'web' }, () =>
-      this.#tasks.dispatch(
-        this.#tickets.workAdapter.forWeb(ticket.id),
-        chat,
-        { message, seq: stored.seq, receivedAt: at },
-        (taskId) =>
-          this.#tickets.turnStarted(taskId, chat, workOwnerId, ticket.id),
-      ),
+    this.#trace.span(
+      'task.dispatch',
+      { ...chat, source: platform?.id ?? 'web' },
+      () =>
+        this.#tasks.dispatch(
+          platform
+            ? this.#tickets.workAdapter.forTicket(ticket.id, platform.id)
+            : this.#tickets.workAdapter.forWeb(ticket.id),
+          chat,
+          { message, seq: stored.seq, receivedAt: at },
+          (taskId) =>
+            this.#tickets.turnStarted(taskId, chat, workOwnerId, ticket.id),
+        ),
     );
   }
 

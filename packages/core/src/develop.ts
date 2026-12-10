@@ -140,6 +140,7 @@ export function developReader({
       n: item.n,
       text: item.text,
       proposal: item.proposal,
+      options: item.options,
       category: item.category,
       checked: item.checked,
       status: item.status,

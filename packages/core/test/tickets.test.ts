@@ -776,6 +776,7 @@ test('the questions message is worded in the workspace locale', () => {
     messageRef: 'x',
     n: 1,
     proposal: 'CSV',
+    options: null,
     status: 'open' as const,
     category: 'no_direction' as const,
     checked: null,
@@ -1373,7 +1374,7 @@ test('the agent decides for the owner, asks only in six categories with its prop
     'no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal',
     'missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on.',
     'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable.',
-    'when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
+    'When a question has two or more options, give them in ticket.ask options, labelled a, b and so on, instead of writing them into the proposal; the one you recommend is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
     'list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket.',
     'Send one reply per turn, or one per ticket when the turn covers several',
   ];
@@ -1412,7 +1413,7 @@ test('the agent decides for the owner, asks only in six categories with its prop
     f.turns.at(-1)!.tools.find((tool) => tool.name === name)!.description;
   assert.match(
     description('ticket.ask'),
-    /each with your proposal and its category; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide/u,
+    /each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide/u,
   );
   assert.match(
     description('ticket.artifact'),
@@ -7961,6 +7962,311 @@ test('a console answer records a question like a reply to its questions message'
     }),
     { ok: false, error: 'notFound' },
   );
+});
+
+test('ticket.ask checks options, and a question without options needs a proposal', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  const option = (
+    label: string,
+    short = 'Short',
+    text = `Option ${label}`,
+  ) => ({
+    label,
+    short,
+    text,
+  });
+  let n = 0;
+  for (const [question, pattern] of [
+    [{}, /Question 1 needs proposal, or options/u],
+    [{ options: [option('a')] }, /fewer than 2 items/u],
+    [{ options: [option('a'), option('(A)')] }, /different labels/u],
+    [
+      { options: [option('a'), option('b', 'x'.repeat(17))] },
+      /more than 16 characters/u,
+    ],
+    [{ options: [option('a'), option('b', ' ')] }, /needs label, short/u],
+  ] as const) {
+    const refused = await f.call(`r${++n}`, 'ticket.ask', {
+      ticket: 1,
+      questions: [{ text: 'Which?', category: 'no_direction', ...question }],
+    });
+    assert.match(String(refused.error), pattern);
+  }
+  assert.deepEqual(f.store.ticketQuestions({ ticketId: 1 }), []);
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'Which format?',
+        category: 'no_direction',
+        options: [
+          { label: '(A)', short: 'CSV', text: 'CSV, one row per order' },
+          { label: 'b', short: 'JSON', text: 'JSON lines' },
+        ],
+      },
+    ],
+  });
+  const [stored] = f.store.ticketQuestions({ ticketId: 1 });
+  // Labels lose their parentheses, and the proposal is the first option.
+  assert.deepEqual(stored?.options, [
+    { label: 'a', short: 'CSV', text: 'CSV, one row per order' },
+    { label: 'b', short: 'JSON', text: 'JSON lines' },
+  ]);
+  assert.equal(stored?.proposal, 'CSV, one row per order');
+  assert.match(
+    f.turns.at(-1)!.tools.find(({ name }) => name === 'ticket.ask')!
+      .description,
+    /when a question has two or more options, give them in options, your proposal first/u,
+  );
+});
+
+test('options are listed in the questions message with a button each, and the owner’s press records the answer', async (t) => {
+  const f = await ticketsFixture(t);
+  const { edits } = editable(f);
+  const choices: {
+    buttons: readonly { id: string; label: string }[];
+    text: string;
+  }[] = [];
+  f.platform.platform.updateChoices = (update) => {
+    choices.push({ buttons: update.buttons, text: update.text });
+    return Promise.resolve();
+  };
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const asked = await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'Which format?',
+        category: 'no_direction',
+        options: [
+          { label: 'a', short: 'CSV', text: 'CSV, one row per order' },
+          { label: 'b', short: 'JSON', text: 'JSON lines' },
+        ],
+      },
+      {
+        text: 'How often?',
+        category: 'no_direction',
+        options: [
+          { label: 'a', short: 'Nightly', text: 'Every night' },
+          { label: 'b', short: 'Weekly', text: 'Every Monday' },
+          { label: 'c', short: 'Never', text: 'Only on request' },
+        ],
+      },
+    ],
+  });
+  await f.settled();
+  const message = f.platform.sent.find(
+    ({ messageId }) =>
+      messageId === parseMirrorId(asked.messageId as string)!.messageId,
+  )!;
+  assert.match(
+    message.text,
+    /#1-Q1 Which format\?\n\(a\) Proposal: CSV, one row per order\n\(b\) JSON lines/u,
+  );
+  assert.match(
+    message.text,
+    /#1-Q2 How often\?\n\(a\) Proposal: Every night\n\(b\) Every Monday\n\(c\) Only on request/u,
+  );
+  assert.deepEqual(message.buttons, [
+    { id: 'tq:1:1:a', label: 'Q1 (a) Proposal · CSV' },
+    { id: 'tq:1:1:b', label: 'Q1 (b) JSON' },
+    { id: 'tq:1:2:a', label: 'Q2 (a) Proposal · Nightly' },
+    { id: 'tq:1:2:b', label: 'Q2 (b) Weekly' },
+    { id: 'tq:1:2:c', label: 'Q2 (c) Never' },
+  ]);
+  // The agent reading the ticket gets the options too.
+  const view = (await f.call('m3', 'ticket.get', { ticket: 1 })) as {
+    questions: { options?: unknown }[];
+  };
+  assert.deepEqual(view.questions[0]!.options, [
+    { label: 'a', short: 'CSV', text: 'CSV, one row per order' },
+    { label: 'b', short: 'JSON', text: 'JSON lines' },
+  ]);
+  await f.settled();
+  const press = (callbackId: string, userId: string, query: string) =>
+    f.platform.emit({
+      type: 'callback',
+      chatId: message.chatId,
+      messageId: message.messageId,
+      callbackId,
+      queryId: query,
+      userId,
+    });
+  const notice = (query: string) =>
+    f.platform.feedback.find(({ queryId }) => queryId === query)?.notice;
+  // Someone else is told that only the owner answers; nothing is recorded.
+  let turns = f.turns.length;
+  await press('tq:1:1:b', 'stranger', 'q-stranger');
+  assert.equal(
+    notice('q-stranger'),
+    'Only the owner can answer this question.',
+  );
+  assert.equal(f.turns.length, turns);
+  assert.deepEqual(
+    f.store.ticketQuestions({ ticketId: 1 }).map(({ status }) => status),
+    ['open', 'open'],
+  );
+  assert.ok(
+    f.logs.some(
+      (entry) =>
+        entry.event === 'ticket.question_option_refused' &&
+        entry.outcome === 'ownerOnly' &&
+        entry.target === '#1-Q1 (b)' &&
+        entry.userId === 'stranger',
+    ),
+  );
+  // The owner's press of another option records it as changed to that option.
+  await press('tq:1:1:b', 'owner', 'q-owner');
+  assert.equal(notice('q-owner'), '');
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(lastMessage(f.turns.at(-1)!), '#1-Q1: (b) JSON lines');
+  // The turn answers on the platform of the button.
+  assert.ok(f.platform.sent.some(({ text }) => text === 'Done'));
+  turns = f.turns.length;
+  // The proposal's button records it as proposed.
+  await press('tq:1:2:a', 'owner', 'q-proposal');
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(
+    lastMessage(f.turns.at(-1)!),
+    '#1-Q2: (a) as proposed, Every night',
+  );
+  assert.deepEqual(
+    f.store
+      .ticketQuestions({ ticketId: 1 })
+      .map(({ status, answer, closedAt }) => [
+        status,
+        answer,
+        closedAt !== null,
+      ]),
+    [
+      ['changed', 'JSON lines', true],
+      ['accepted', null, true],
+    ],
+  );
+  assert.deepEqual(
+    f.store
+      .ticketEvents({ ticketId: 1, kind: 'answer' })
+      .map(({ data }) => data),
+    [
+      { questions: [1], status: 'changed', source: adapterId, option: 'b' },
+      { questions: [2], status: 'accepted', source: adapterId, option: 'a' },
+    ],
+  );
+  // The questions message shows each answer and drops the buttons of answered questions.
+  await until(t, () => choices.length === 2);
+  assert.equal(edits.length, 0);
+  assert.deepEqual(
+    choices[0]!.buttons.map(({ id }) => id),
+    ['tq:1:2:a', 'tq:1:2:b', 'tq:1:2:c'],
+  );
+  assert.match(choices[0]!.text, /\(b\) JSON lines\nAnswered: JSON lines/u);
+  assert.deepEqual(choices[1]!.buttons, []);
+  assert.match(choices[1]!.text, /All questions are answered\./u);
+  // A press on an answered question changes nothing.
+  turns = f.turns.length;
+  await press('tq:1:1:a', 'owner', 'q-again');
+  assert.equal(notice('q-again'), 'This question is already answered.');
+  assert.equal(f.turns.length, turns);
+});
+
+test('the console answers a question with options by option', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'Which format?',
+        category: 'no_direction',
+        options: [
+          { label: 'a', short: 'CSV', text: 'CSV' },
+          { label: 'b', short: 'JSON', text: 'JSON lines' },
+        ],
+      },
+    ],
+  });
+  await f.settled();
+  const [listed] = f.gateway.develop.activity(Date.now()).questions;
+  assert.deepEqual(listed?.options, [
+    { label: 'a', short: 'CSV', text: 'CSV' },
+    { label: 'b', short: 'JSON', text: 'JSON lines' },
+  ]);
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 1,
+      action: 'option',
+      option: 'z',
+    }),
+    { ok: false, error: 'invalid' },
+  );
+  const sent = f.platform.sent.length;
+  const turns = f.turns.length;
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 1,
+      action: 'option',
+      option: 'b',
+    }),
+    { ok: true },
+  );
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(lastMessage(f.turns.at(-1)!), '#1-Q1: (b) JSON lines');
+  assert.deepEqual(
+    f.store
+      .ticketQuestions({ ticketId: 1 })
+      .map(({ status, answer }) => [status, answer]),
+    [['changed', 'JSON lines']],
+  );
+  // The console's turn replies in the console only.
+  assert.equal(f.platform.sent.length, sent);
+});
+
+test('a question without options keeps its text-only message and the reply flow', async (t) => {
+  const f = await ticketsFixture(t);
+  const { edits } = editable(f);
+  const choices: unknown[] = [];
+  f.platform.platform.updateChoices = (update) => {
+    choices.push(update);
+    return Promise.resolve();
+  };
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const asked = await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'CSV or JSON? (a) CSV (b) JSON',
+        proposal: '(a) CSV',
+        category: 'no_direction',
+      },
+    ],
+  });
+  await f.settled();
+  const questionsMessageId = parseMirrorId(
+    asked.messageId as string,
+  )!.messageId;
+  const message = f.platform.sent.find(
+    ({ messageId }) => messageId === questionsMessageId,
+  )!;
+  // No options are guessed from the text.
+  assert.equal(message.buttons, undefined);
+  assert.equal(f.store.ticketQuestions({ ticketId: 1 })[0]!.options, null);
+  await f.send('m3', 'ok', {
+    replyTo: { id: questionsMessageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  assert.equal(f.store.ticketQuestions({ ticketId: 1 })[0]!.status, 'accepted');
+  await until(t, () => edits.length === 1);
+  assert.match(edits[0]!.text, /Proposal: \(a\) CSV\nAnswered: as proposed/u);
+  assert.deepEqual(choices, []);
 });
 
 test('the development pages read tickets, jobs, deliveries and runners', async (t) => {

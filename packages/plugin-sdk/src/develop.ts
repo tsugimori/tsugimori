@@ -78,6 +78,15 @@ export interface DevelopTicketSummary {
   updatedAt: number;
 }
 
+export interface DevelopQuestionOption {
+  /** Such as `a`. */
+  label: string;
+  /** The button text. */
+  short: string;
+  /** The full option. */
+  text: string;
+}
+
 export interface DevelopQuestion {
   answer: string | null;
   category: string | null;
@@ -89,6 +98,8 @@ export interface DevelopQuestion {
   /** Opens the questions message on its platform; else the ticket chat; null when neither has a link. */
   link: string | null;
   n: number;
+  /** The options to choose from, first the proposal; null for a question without options. */
+  options: DevelopQuestionOption[] | null;
   /** The platform the questions message is on, for "Open {platform}". */
   platformName: string | null;
   proposal: string | null;
@@ -279,11 +290,15 @@ export interface DevelopWriter {
   /**
    * Answers an open ticket question as if the owner replied to its questions
    * message: `accept` closes it as proposed, `change` records the text for the
-   * agent, which logs the decision. The ticket's agent wakes as usual.
+   * agent, which logs the decision, and `option` picks the option with that
+   * label: the first closes it as proposed, another as changed to that
+   * option. The ticket's agent wakes as usual.
    */
   answerQuestion(input: {
-    action: 'accept' | 'change';
+    action: 'accept' | 'change' | 'option';
     n: number;
+    /** The option's label, with `option`. */
+    option?: string;
     text?: string;
     ticketId: number;
   }): Promise<DevelopWriteResult>;

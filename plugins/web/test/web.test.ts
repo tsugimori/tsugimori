@@ -823,6 +823,14 @@ test('the owner writes from the development pages with JSON', async (t) => {
     text: 'ignored',
   });
   assert.equal(accept.status, 200);
+  const option = await post(f.url + '/api/develop/answer', {
+    ticketId: 60,
+    n: 3,
+    action: 'option',
+    option: 'b',
+    text: 'ignored',
+  });
+  assert.equal(option.status, 200);
   const job = await post(f.url + '/api/develop/job-reply', {
     jobId: 'job-1',
     text: 'Option A',
@@ -836,6 +844,7 @@ test('the owner writes from the development pages with JSON', async (t) => {
   assert.deepEqual(f.writes, [
     ['answer', { ticketId: 60, n: 2, action: 'change', text: 'Use B' }],
     ['answer', { ticketId: 60, n: 1, action: 'accept' }],
+    ['answer', { ticketId: 60, n: 3, action: 'option', option: 'b' }],
     ['job', { jobId: 'job-1', text: 'Option A' }],
     ['message', { ticketId: 60, text: 'Keep going' }],
   ]);
@@ -860,7 +869,13 @@ test('the owner writes from the development pages with JSON', async (t) => {
 test('viewers cannot write, and writes take only JSON', async (t) => {
   const f = await fixture();
   t.after(f.stop);
-  const body = { ticketId: 60, text: 'hello' };
+  const body = {
+    ticketId: 60,
+    n: 1,
+    action: 'option',
+    option: 'a',
+    text: 'hello',
+  };
   for (const path of [
     '/api/develop/answer',
     '/api/develop/job-reply',
@@ -891,6 +906,8 @@ test('viewers cannot write, and writes take only JSON', async (t) => {
   for (const invalid of [
     { ticketId: 60, n: 1, action: 'change' },
     { ticketId: 60, n: 1, action: 'reject' },
+    { ticketId: 60, n: 1, action: 'option' },
+    { ticketId: 60, n: 1, action: 'option', option: ' ' },
     { ticketId: '60', n: 1, action: 'accept' },
   ])
     assert.equal(
