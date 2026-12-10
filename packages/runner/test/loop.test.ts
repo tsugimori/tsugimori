@@ -637,6 +637,53 @@ test('a required update holds new jobs even while others run', async () => {
   }
 });
 
+test('job.pause pauses the running job, answers done and is a no-op for an unknown job', async () => {
+  const gw = await gateway();
+  const { fixture, loop } = await loopFixture(gw.url);
+  const exit = loop.run(() => {}, 'cleanup');
+  const done = (requestId: string) =>
+    gw.received.some((m) => m.type === 'done' && m.requestId === requestId);
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send(dispatch(fixture.repo, id('paused'), 'PAUSE now'));
+    await until(() => jobEvent(gw.received, id('paused'), 'job.started'));
+    gw.send({
+      type: 'job.pause',
+      requestId: 'pause-1',
+      jobId: id('paused'),
+      reason: 'Fix the general case.',
+    });
+    await until(() => done('pause-1'));
+    await until(() => jobEvent(gw.received, id('paused'), 'job.question'));
+    const question = gw.received.find((m) => m.type === 'job.question');
+    assert.equal(
+      question?.type === 'job.question' && question.text,
+      'Fix the general case.',
+    );
+    assert.equal(jobEvent(gw.received, id('paused'), 'job.result'), false);
+    gw.send({
+      type: 'job.pause',
+      requestId: 'pause-unknown',
+      jobId: 'no-such-job',
+      reason: 'Fix the general case.',
+    });
+    await until(() => done('pause-unknown'));
+    gw.send({
+      type: 'job.cancel',
+      requestId: 'cancel-paused',
+      jobId: id('paused'),
+      reason: 'user',
+    });
+    await until(() => jobEvent(gw.received, id('paused'), 'job.result'));
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
 test('runner.git changes runner.json and the identity of the next job', async () => {
   const gw = await gateway();
   const { config, fixture, loop } = await loopFixture(gw.url);

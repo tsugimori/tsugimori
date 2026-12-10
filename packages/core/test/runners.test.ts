@@ -120,6 +120,7 @@ export async function hubFixture(
   jobs.attachRunners({
     cancel: (job, options) => hub.cancel(job, options),
     isOwner: ({ userId }) => userId === 'owner',
+    pause: (job, reason) => hub.pause(job, reason),
     summaries: () => hub.summaries(),
   });
   const port = await freePort();
@@ -2937,5 +2938,65 @@ test('an agents report updates the runner’s stored login state without asking 
   assert.equal(
     runner.received.some(({ type }) => type === 'login.start'),
     false,
+  );
+});
+
+test('a paused job waits for an answer with its pause reason as the question and resumes with a reply', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  // A job that is not running yet cannot be paused.
+  assert.equal(
+    await f.hub.pause(f.store.getJob(job.id)!, 'Stop'),
+    'not_running',
+  );
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  const before = runner.received.length;
+  const paused = f.hub.pause(f.store.getJob(job.id)!, 'Fix covers one case');
+  const sent = await runner.next('job.pause', before);
+  assert.equal(sent.jobId, job.id);
+  assert.equal(sent.reason, 'Fix covers one case');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  assert.equal(await paused, 'paused');
+  // The runner reports the pause as a question; the job waits, nothing ends.
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'pause-1',
+    text: 'Fix covers one case',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  const reply = f.hub.reply(f.store.getJob(job.id)!, {
+    by: 'lead',
+    questionId: 'pause-1',
+    text: 'Go on with v2',
+  });
+  const answer = await runner.next('job.reply');
+  runner.send({ type: 'done', requestId: answer.requestId });
+  await reply;
+  // A runner from before job.pause is not asked.
+  f.store.saveRunner({ ...f.store.getRunner('box')!, protocol: 2 });
+  runner.send({ type: 'job.resumed', jobId: job.id, seq: 3, cause: 'reply' });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  assert.equal(
+    await f.hub.pause(f.store.getJob(job.id)!, 'Again'),
+    'needs_update',
   );
 });

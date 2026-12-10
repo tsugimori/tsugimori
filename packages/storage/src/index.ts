@@ -179,6 +179,7 @@ export type TicketEventKind =
   | 'relation'
   | 'job_started'
   | 'job_finished'
+  | 'jobs_paused'
   | 'jobs_voided'
   | 'delivery'
   | 'home'

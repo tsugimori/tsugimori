@@ -158,7 +158,10 @@ not check again.
 - Every turn passes `--settings` with Claude Code's `attribution` set to empty `commit` and `pr` text and
   `sessionUrl: false`, so the lead and its subagents add no Claude attribution (`Co-Authored-By` trailer,
   "Generated with Claude Code" line or session link) to commit messages and pull or merge request descriptions. The
-  setting is passed inline, so a running job picks it up on its next turn after a runner update.
+  setting is passed inline, so a running job picks it up on its next turn after a runner update. The same settings add
+  a `PreToolUse` hook for every tool (`matcher: "*"`, which also covers subagents' tool calls) that refuses the call
+  with exit status 2 while the job's `jobs/<jobId>/pause` file exists, printing the pause reason and an instruction to
+  end the turn, which Claude Code hands to the lead as the tool's error.
 - The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - The runner follows what the lead does in its stream and keeps it in `meta.json`, so a restart continues it: when
@@ -185,6 +188,15 @@ not check again.
   tries to resume every 15 minutes: a request the limit rejects uses no quota, the job keeps waiting without telling
   the gateway, and only a retry that gets through (an assistant reply without `error` or an `allowed`
   `rate_limit_event`) reports the job as resumed.
+- `job.pause` (protocol 3) pauses a running job at its lead's next tool call: the runner writes the reason to the
+  job's `pause` file and `meta.pause` and answers `done`; a job that is not running, or that this runner does not
+  have, ignores it. The hook above refuses the lead's tool calls from then on, so it ends its turn. When the turn ends
+  with a result, the job waits for input (`waiting_input`) with a `job.question` whose text is the reason and whose
+  ID is `pause-<turn>`, unless the lead asked its own question in that turn, which is sent instead. Nothing is
+  collected, pushed or cleaned up: the branch and working tree stay as they are. A turn that hit a usage limit waits
+  for the reset first and keeps the pause for the turn after it; a turn that ended without a result fails as before.
+  The pause survives a runner restart. The `job.reply` that answers removes the pause file and `meta.pause` before
+  its turn starts, so the resumed lead runs freely; `job.cancel` ends a paused job like any other.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
   and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH

@@ -25,6 +25,7 @@ interface EventTemplates {
   delivery(stage: DeliveryStage, sha: string): string;
   home(chat: string): string;
   jobFinished(label: string, status: string): string;
+  jobsPaused(paused: number, total: number, version: number): string;
   jobStarted(label: string): string;
   jobsVoided(count: number, version: number): string;
   mergedFrom(id: number): string;
@@ -116,6 +117,10 @@ const messages = {
       home: (chat) => `Now discussed in ${chat}`,
       jobFinished: (label, status) => `Job ${status}: ${label}`,
       jobStarted: (label) => `Job started: ${label}`,
+      jobsPaused: (paused, total, version) =>
+        paused === total
+          ? `Review of requirements v${version} paused ${total} running ${total === 1 ? 'job' : 'jobs'}: the fix covers only the triggering case`
+          : `Review of requirements v${version} paused ${paused} of ${total} running jobs: the fix covers only the triggering case`,
       jobsVoided: (count, version) =>
         `Requirements v${version} cancelled ${count} running ${count === 1 ? 'job' : 'jobs'}`,
       mergedFrom: (id) => `#${id} merged in`,
@@ -164,6 +169,7 @@ const messages = {
       existing: 'Can what exists do it?',
       untouched: 'Behavior that must not change',
       premises: 'Premises for the lead to check',
+      rootCause: 'Root cause',
       selfDecided: 'Decided by me, visible to users',
       line: (label: string, text: string) => `**${label}:** ${text}`,
       separator: '; ',
@@ -313,6 +319,10 @@ const messages = {
       home: (chat) => `改在 ${chat} 討論`,
       jobFinished: (label, status) => `背景工作${status}：${label}`,
       jobStarted: (label) => `背景工作開始：${label}`,
+      jobsPaused: (paused, total, version) =>
+        paused === total
+          ? `需求 v${version} 的審查暫停了 ${total} 個執行中的背景工作：做法只涵蓋觸發的案例`
+          : `需求 v${version} 的審查暫停了 ${total} 個執行中背景工作中的 ${paused} 個：做法只涵蓋觸發的案例`,
       jobsVoided: (count, version) =>
         `需求 v${version} 取消了 ${count} 個執行中的背景工作`,
       mergedFrom: (id) => `#${id} 已併入`,
@@ -358,6 +368,7 @@ const messages = {
       existing: '用現有的東西能不能做到',
       untouched: '不能被動到的行為',
       premises: '給 lead 先查的前提',
+      rootCause: '根因',
       selfDecided: '自己定、會改變使用者看到什麼的項目',
       line: (label: string, text: string) => `**${label}**：${text}`,
       separator: '；',
@@ -452,10 +463,20 @@ export interface RequirementsOpening {
 }
 
 /** The fixed body headings of requirements in every workspace language. */
+/** A fixed requirements heading as guidance names it, in every workspace language. */
+export function requirementsHeadingNames(
+  key: 'existing' | 'premises' | 'rootCause' | 'untouched',
+) {
+  return requirementsHeadings()
+    .map((names) => `“${names[key]}”`)
+    .join(' or ');
+}
+
 export function requirementsHeadings() {
   return Object.values(messages).map(({ requirements: r }) => ({
     existing: r.existing,
     premises: r.premises,
+    rootCause: r.rootCause,
     untouched: r.untouched,
   }));
 }
@@ -580,6 +601,16 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
       return e.jobFinished(
         string(data.label) || event.text,
         m.jobStatus[value] ?? value,
+      );
+    }
+    case 'jobs_paused': {
+      const jobs = Array.isArray(data.jobs)
+        ? (data.jobs as { outcome?: unknown }[])
+        : [];
+      return e.jobsPaused(
+        jobs.filter(({ outcome }) => outcome === 'paused').length,
+        jobs.length,
+        number(data.version),
       );
     }
     case 'jobs_voided':

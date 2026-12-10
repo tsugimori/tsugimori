@@ -42,6 +42,7 @@ import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
 import {
   decisionLog,
+  jobRequirementsVersion,
   questionCategory,
   questionCategorySchema,
 } from './tickets.ts';
@@ -161,15 +162,7 @@ function newerRequirements(store: Store, job: JobRecord) {
     .ticketArtifacts(ticket.id, true)
     .find(({ kind }) => kind === 'requirements');
   if (!current) return;
-  const given = Math.max(
-    0,
-    ...[
-      ...(job.request?.prompt ?? '').matchAll(/^## Requirements v(\d+):/gmu),
-    ].map(([, version]) => Number(version)),
-    ...store
-      .jobEvents(job.id, { kinds: ['reply'] })
-      .map(({ data }) => Number(data?.requirements ?? 0)),
-  );
+  const given = jobRequirementsVersion(store, job);
   return current.version > given
     ? { version: current.version, context: ticketJobContext(store, ticket) }
     : undefined;

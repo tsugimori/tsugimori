@@ -13,6 +13,7 @@ import type { Logger } from './hooks.ts';
 
 import { oneShotText } from './approval-review.ts';
 import { describeError } from './errors.ts';
+import { requirementsHeadingNames } from './ticket-messages.ts';
 
 /**
  * The longest a decision review may take. Most run next to the action, which
@@ -166,6 +167,7 @@ export const findingTypes = [
   'off_opening',
   'unlisted_addition',
   'unlisted_self_decision',
+  'case_specific_fix',
 ] as const;
 export type FindingType = (typeof findingTypes)[number];
 
@@ -231,6 +233,7 @@ export function decisionReviewPrompt(
                 '- off_opening: a requirement, including the decisions the assistant made itself, that does not trace back to the opening section; cite the section of the requirements;',
                 '- unlisted_addition: the body adds something users see, fill in or learn, or a mechanism that costs time or tokens on each turn, that the opening section’s adds line does not list; cite the section;',
                 '- unlisted_self_decision: the requirements contain a decision the assistant made itself that changes what users see, but action.selfDecided does not list it; cite the section;',
+                `- case_specific_fix: the pain point is a correction of the assistant, an error or failure someone reported, or a message saying the assistant’s approach is wrong (also when the fix adds a feature), and the requirements lack a ${requirementsHeadingNames('rootCause')} heading that names the mechanism that made it happen and the other situations the same mechanism causes, or the approach changes only the triggering case’s specific action, value or chat instead of that mechanism, or the acceptance only reruns the triggering case without another case of the same mechanism or a note of where one was searched for; a new request the owner raised on their own needs no root cause. In fix, name the mechanism the requirements should change instead;`,
               ]),
         ...(principles
           ? [

@@ -48,14 +48,37 @@ import { errorDetail } from './redact.ts';
 import { leadRules } from './rules.ts';
 
 /**
- * Claude Code settings for every lead turn (`--settings`, which also covers its
- * subagents): no Claude attribution in commit messages or pull request
- * descriptions, since the work is delivered as the owner's. Passed inline, so a
- * job that was already running picks them up on its next turn.
+ * Claude Code settings for every lead turn of the job in `dir` (`--settings`,
+ * which also covers its subagents). No Claude attribution in commit messages
+ * or pull request descriptions, since the work is delivered as the owner's.
+ * A `PreToolUse` hook refuses every tool call while the job's `pause` file
+ * exists (exit status 2 blocks the call and hands stderr to the agent), so a
+ * paused lead stops at its next tool call and ends its turn. Passed inline,
+ * so a job that was already running picks them up on its next turn.
  */
-export const leadSettings = {
-  attribution: { commit: '', pr: '', sessionUrl: false },
-};
+export function leadSettings(dir: string) {
+  const pause = shellQuote(join(dir, 'pause'));
+  return {
+    attribution: { commit: '', pr: '', sessionUrl: false },
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: '*',
+          hooks: [
+            {
+              type: 'command',
+              command: `test ! -e ${pause} || { cat ${pause}; echo; echo ${shellQuote(pauseInstruction)}; exit 2; } >&2`,
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+/** Follows the pause reason in what the hook tells a paused lead. */
+export const pauseInstruction =
+  'This job is paused until the owner’s agent answers. End your turn now without further tool calls: say briefly where you stopped. Your work, branch and working tree are kept, nothing is pushed, and the job resumes with that answer.';
 
 /**
  * What the lead is doing, read from its stream for `activity`. Kept in
@@ -110,6 +133,12 @@ export interface JobMeta {
   offset: number;
   /** Once the agent used `progress`, commentary no longer becomes progress. */
   ownProgress: boolean;
+  /**
+   * Why the gateway paused the job (`job.pause`), until the reply that
+   * resumes it. Also in the job's `pause` file, which the lead's tool hook
+   * checks.
+   */
+  pause?: string;
   question?: { options?: string[]; questionId: string; text: string };
   /**
    * Set while a turn that tries again after a usage limit has not shown yet
@@ -662,7 +691,7 @@ export class ClaudeJob {
       '--dangerously-skip-permissions',
       `--append-system-prompt "$(cat ${dir}/rules.md)"`,
       `--mcp-config ${dir}/mcp.json`,
-      `--settings ${shellQuote(JSON.stringify(leadSettings))}`,
+      `--settings ${shellQuote(JSON.stringify(leadSettings(this.#dir)))}`,
       ...(model ? [`--model ${shellQuote(model)}`] : []),
       ...(this.meta.sessionId
         ? [`--resume ${shellQuote(this.meta.sessionId)}`]
@@ -1071,11 +1100,20 @@ export class ClaudeJob {
   }
 
   async #turnEnded(code: number) {
-    const { question, turnResult, rateLimitResetAt } = this.meta;
+    const { pause, turnResult, rateLimitResetAt } = this.meta;
+    let { question } = this.meta;
     const limited =
       rateLimitResetAt !== undefined && (turnResult?.isError ?? code !== 0);
     // A retry that ended for another reason reports that reason as it runs.
     if (!limited) await this.#quotaPassed();
+    // A paused turn that ended on its own waits for the owner's agent, with
+    // the pause reason as the question unless the lead asked its own. A usage
+    // limit waits first and keeps the pause for the turn after it.
+    if (!question && pause !== undefined && turnResult && !limited)
+      question = this.meta.question = {
+        questionId: `pause-${this.meta.turn}`,
+        text: pause,
+      };
     if (question) {
       this.meta.state = 'waiting_input';
       await this.save();
@@ -1163,6 +1201,9 @@ export class ClaudeJob {
         throw Object.assign(new Error('The question was already answered'), {
           code: 'stale_question',
         });
+      // The answer resumes a paused lead: its tool calls run again.
+      await rm(join(this.#dir, 'pause'), { force: true });
+      delete this.meta.pause;
       this.meta.state = 'running';
       await this.#deps.emit({
         type: 'job.resumed',
@@ -1170,6 +1211,26 @@ export class ClaudeJob {
         cause: 'reply',
       });
       await this.#startTurn(text);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /**
+   * Pauses the running job (`job.pause`): the lead's tool hook refuses its
+   * next tool call with `reason`, and the end of its turn waits for an answer
+   * instead of finishing, keeping the branch and working tree. A job that is
+   * not running ignores it.
+   */
+  async pause(reason: string) {
+    while (this.#busy) await new Promise((resolve) => setTimeout(resolve, 100));
+    this.#busy = true;
+    try {
+      if (this.meta.state !== 'running') return;
+      await writeFile(join(this.#dir, 'pause'), reason);
+      this.meta.pause = reason;
+      await this.save();
+      this.#deps.log('info', 'runner.job_paused', { jobId: this.id, reason });
     } finally {
       this.#busy = false;
     }

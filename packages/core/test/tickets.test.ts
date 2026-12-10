@@ -1828,7 +1828,7 @@ test('the agent’s guidance says how to write the opening section and the fixed
   const f = await ticketsFixture(t);
   const rules = [
     'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket',
-    'after this ships (what the same situation shows when it is run again, which is also the test after release)',
+    'after this ships (what the same situation shows when it is run again, which is also the test after release; the acceptance in your body also covers at least one other case of the same mechanism, past or constructed, or says where you looked when you found none)',
     'adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn',
     'quote the owner when they said how big this should be, otherwise the list is the limit you set for them',
     'not doing (only what someone would expect that is deliberately not done; leave it out otherwise)',
@@ -1837,7 +1837,9 @@ test('the agent’s guidance says how to write the opening section and the fixed
     'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives',
     'Every later requirement, including what you decided yourself, must trace back to the opening section',
     'The body also has these fixed headings, in the workspace language: “Can what exists do it?” or “用現有的東西能不能做到”, which ticket.artifact writes from whyNotExisting when adds lists something; “Behavior that must not change” or “不能被動到的行為” when the requirements change an existing flow',
-    '“Premises for the lead to check” or “給 lead 先查的前提”, one entry per premise you did not check against the code, each saying which requirements change if it does not hold.',
+    '“Premises for the lead to check” or “給 lead 先查的前提”, one entry per premise you did not check against the code, each saying which requirements change if it does not hold;',
+    'right after the opening section, “Root cause” or “根因” when the pain point is a correction of you, an error or failure someone reported, or a message saying your approach is wrong, also when the fix adds a feature (not for a new request the owner raised on their own): the mechanism that made it happen and the other situations the same mechanism causes. The approach then changes that mechanism, not the triggering case’s specific action or value, nor an allowlist of chats.',
+    'Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; continue each with a new version and continueJob, or cancel it, and say which in the chat.',
     'your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner.',
   ];
   const guided = () => rules.every((rule) => hasBlock(f.turns.at(-1)!, rule));
@@ -6249,6 +6251,143 @@ test('a version without its own user-visible decisions is reviewed in the backgr
   assert.ok(items.includes('unlisted_addition'));
   // An objection needs decisions of the agent's own to object to.
   assert.ok(!items.includes('objection'));
+});
+
+/** A running runner job of #1 given requirements `version`. */
+function runningJob(
+  f: Awaited<ReturnType<typeof ticketsFixture>>,
+  version: number,
+  query = false,
+) {
+  const record = newJobRecord({
+    ...chat,
+    label: query ? 'look' : 'build',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'running',
+    ticketId: 1,
+    userId: 'owner',
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: query ? null : `tsugimori/1-${version}`,
+      continue: null,
+      delivery: query ? null : 'pr',
+      isolated: false,
+      model: null,
+      prompt: `Build it\n\n# Ticket #1: Export\n\n## Requirements v${version}: Export\n\nOne.`,
+      query,
+      repo: 'https://example.com/app.git',
+    },
+  });
+  f.store.createJob(record, { chat: 10, total: 10 });
+  return record.id;
+}
+
+const caseSpecific = JSON.stringify({
+  findings: [
+    {
+      type: 'case_specific_fix',
+      problem: 'Only the read-only job that got stuck is fixed.',
+      fix: 'Change how cancelled runner work is decided for every job.',
+      cites: ['Pain point'],
+    },
+  ],
+});
+
+test('a fix that covers only the triggering case blocks change jobs from a background review and pauses the running jobs of that version', async (t) => {
+  const f = await ticketsFixture(t);
+  await readyTicket(f);
+  // Another finding type that arrives late pauses nothing.
+  f.state.review = finding('Dark mode does not trace back.');
+  await f.rewrite('w0', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: 'Zero.',
+  });
+  await until(t, () => reviewEvents(f, 1).length === 1);
+  const hold = Promise.withResolvers<void>();
+  f.state.reviewHold = hold.promise;
+  f.state.review = caseSpecific;
+  const reviews = f.reviews.length;
+  const written = await f.rewrite('w1', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: 'One.',
+  });
+  // Nobody waits for this review, and it stays the version's one model call.
+  assert.equal(written.review, undefined);
+  // Jobs went out before the review came back, as #107 v2's did.
+  const change = runningJob(f, 2);
+  const query = runningJob(f, 2, true);
+  hold.resolve();
+  f.state.reviewHold = undefined;
+  await until(t, () => reviewEvents(f, 1).length === 2);
+  assert.equal(f.reviews.length, reviews + 1);
+  await until(
+    t,
+    () =>
+      f.store.ticketEvents({ ticketId: 1, kind: 'jobs_paused' }).length === 1,
+  );
+  const [paused] = f.store.ticketEvents({ ticketId: 1, kind: 'jobs_paused' });
+  const id = `R${reviewEvents(f, 1).at(-1)!.seq}.1`;
+  // Only the change job is paused; the runner is not connected here, which
+  // the record says.
+  assert.deepEqual(paused!.data?.jobs, [{ job: change, outcome: 'offline' }]);
+  assert.equal(paused!.data?.version, 2);
+  assert.equal(f.store.getJob(query)?.status, 'running');
+  // A new change job is refused until the finding is handled; a query is not.
+  const refused = await startJob(f, 'j1');
+  assert.match(
+    refused.jobs[0]!.error ?? '',
+    new RegExp(`${id.replace('.', '\\.')}: Only the read-only job`, 'u'),
+  );
+  // The same finding type on another action's review blocks nothing.
+  const look = await startJob(f, 'j2', { query: true, label: 'look' });
+  assert.ok(look.jobs[0]!.jobId, JSON.stringify(look));
+  // The paused job waits for an answer and goes on with a new version.
+  f.store.updateJob(change, { status: 'waiting_input' });
+  f.store.addJobEvent({
+    jobId: change,
+    seq: 1,
+    kind: 'question',
+    text: 'paused',
+    data: { questionId: 'pause-1' },
+    at: Date.now(),
+  });
+  f.state.review = '{"findings":[]}';
+  const next = (await f.rewrite('w2', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: '## Root cause\n\nOne mechanism.',
+    continueJob: change,
+  })) as { voidedJobs?: string[] };
+  assert.ok(!next.voidedJobs?.includes(change), JSON.stringify(next));
+  assert.equal(f.store.getJob(change)?.status, 'waiting_input');
+  // The new version reaches the paused lead only once the finding is handled.
+  const reply = async (id: string) =>
+    (
+      (await f.call(id, 'job.reply', {
+        replies: [{ jobId: change, text: 'Go on with v3.' }],
+      })) as { replies: { error?: string }[] }
+    ).replies[0]!.error ?? '';
+  assert.match(await reply('r1'), /Only the read-only job/u);
+  await f.call('d1', 'ticket.decide', {
+    ticket: 1,
+    text: 'v3 changes the mechanism behind every such job.',
+    handles: [id],
+    autonomous: true,
+  });
+  assert.doesNotMatch(await reply('r2'), /finding/u);
+  const started = await startJob(f, 'j3');
+  assert.ok(started.jobs[0]!.jobId, JSON.stringify(started));
 });
 
 test('a waited review that fails, times out or has no principles blocks nothing and says so', async (t) => {

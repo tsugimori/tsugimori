@@ -39,6 +39,7 @@ import {
   runnerCloseCodes,
   runnerFrameBytes,
   runnerPaths,
+  runnerPauseProtocol,
   runnerProtocol,
 } from './runner-protocol.ts';
 import { systemMessages } from './system-messages.ts';
@@ -1600,6 +1601,29 @@ export class RunnerHub {
     });
     if (updated) this.#deps.progress(updated);
     return updated !== undefined;
+  }
+
+  /**
+   * Pauses a running job at its lead's next safe point; the runner then
+   * reports a question and the job waits for an answer with its branch and
+   * working tree kept. Says why when it could not ask the runner.
+   */
+  async pause(
+    job: JobRecord,
+    reason: string,
+  ): Promise<'needs_update' | 'not_running' | 'offline' | 'paused'> {
+    if (job.status !== 'running') return 'not_running';
+    const runner = this.#deps.store.getRunner(job.runnerId ?? '');
+    if (runner?.protocol != null && runner.protocol < runnerPauseProtocol)
+      return 'needs_update';
+    if (!this.#connections.get(job.runnerId ?? '')?.ready) return 'offline';
+    await this.request(job.runnerId!, {
+      type: 'job.pause',
+      requestId: randomUUID(),
+      jobId: job.id,
+      reason,
+    });
+    return 'paused';
   }
 
   /** Answers a job's open question; the runner resumes the agent with it. */

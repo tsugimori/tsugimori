@@ -92,6 +92,11 @@ export interface RunnerJobControl {
   cancel(job: JobRecord, options: { wake: boolean }): Promise<boolean>;
   /** Runner jobs and runners are the owner's only. */
   isOwner(principal: ToolContext['principal']): boolean;
+  /** Pauses a running job at its lead's next safe point (see `RunnerHub.pause`). */
+  pause(
+    job: JobRecord,
+    reason: string,
+  ): Promise<'needs_update' | 'not_running' | 'offline' | 'paused'>;
   summaries(): RunnerSummary[];
 }
 
@@ -1235,6 +1240,18 @@ export class Jobs {
     if (!wake) entry.silent = true;
     await this.#stop(id, entry);
     return true;
+  }
+
+  /**
+   * Pauses a running runner job at its lead's next safe point, keeping its
+   * branch and working tree; it then waits for an answer like a lead's
+   * question. Other jobs cannot be paused.
+   */
+  async pause(id: string, reason: string) {
+    const job = this.get(id);
+    if (job?.provider !== runnerJobProvider || !this.#runners)
+      return 'not_running' as const;
+    return this.#runners.pause(job, reason);
   }
 
   async #finish(id: string, result: JobResult) {
