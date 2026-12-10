@@ -207,26 +207,22 @@ export function formatElapsed(ms: number) {
 export const jobProgressChars = 120;
 
 /**
- * A job's last progress line, on one line and clipped to `jobProgressChars`,
- * and how many whole minutes ago it came; nothing before the first one.
+ * What `job.list` and the ticket state show as a running job's latest step:
+ * `text` on one line, clipped to `jobProgressChars`, how many whole minutes
+ * ago it happened, and `by: 'subagent'` when it is a subagent's activity
+ * rather than the lead's progress line.
  */
-export function lastProgress(
-  store: Pick<Store, 'jobEvents'>,
-  jobId: string,
-  now: number,
-): { lastProgress?: { minutesAgo: number; text: string } } {
-  const [event] = store.jobEvents(jobId, { kinds: ['progress'], limit: 1 });
-  if (!event) return {};
-  const text = event.text.replace(/\s+/gu, ' ').trim();
-  return {
-    lastProgress: {
-      text:
-        [...text].length > jobProgressChars
-          ? `${[...text].slice(0, jobProgressChars - 1).join('')}…`
-          : text,
-      minutesAgo: Math.max(0, Math.floor((now - event.at) / 60_000)),
-    },
-  };
+export interface JobStep {
+  by?: 'subagent';
+  minutesAgo: number;
+  text: string;
+}
+
+function stepText(text: string) {
+  const chars = [...text.replace(/\s+/gu, ' ').trim()];
+  return chars.length > jobProgressChars
+    ? `${chars.slice(0, jobProgressChars - 1).join('')}…`
+    : chars.join('');
 }
 
 export function jobDuration(
@@ -1089,6 +1085,44 @@ export class Jobs {
   }
 
   /**
+   * A running job's latest step for `job.list` and the ticket state: the
+   * lead's last progress line, or, while the lead waits on subagents and one
+   * of them was active after that line, that subagent's task with its open
+   * tool, else its latest output line, and the time since its last line.
+   * Nothing before the first of either.
+   */
+  latestStep(job: JobRecord): { lastProgress?: JobStep } {
+    const now = this.#now();
+    const [progress] = this.#deps.store.jobEvents(job.id, {
+      kinds: ['progress'],
+      limit: 1,
+    });
+    const subagent = this.activity(job)?.subagents?.reduce((latest, other) =>
+      other.quietMs < latest.quietMs ? other : latest,
+    );
+    const minutes = (ms: number) => Math.max(0, Math.floor(ms / 60_000));
+    if (subagent && (!progress || now - subagent.quietMs > progress.at)) {
+      const doing = subagent.tool ?? subagent.output;
+      return {
+        lastProgress: {
+          text: stepText(
+            doing ? `${subagent.title}: ${doing}` : subagent.title,
+          ),
+          minutesAgo: minutes(subagent.quietMs),
+          by: 'subagent',
+        },
+      };
+    }
+    if (!progress) return {};
+    return {
+      lastProgress: {
+        text: stepText(progress.text),
+        minutesAgo: minutes(now - progress.at),
+      },
+    };
+  }
+
+  /**
    * Asks the lead of a running runner job for a progress line, once per
    * stall, after `jobStallLimits.askAfterMs` without new output from it or
    * its subagents: a supplement (`jobProgressRequest`) that its next own tool
@@ -1672,9 +1706,7 @@ export class Jobs {
           },
         }),
       }),
-      ...(runner &&
-        job.endedAt === null &&
-        lastProgress(this.#deps.store, job.id, this.#now())),
+      ...(runner && job.endedAt === null && this.latestStep(job)),
       ...(detail &&
         activity?.subagents && {
           subagents: activity.subagents.map(
@@ -1731,7 +1763,7 @@ export class Jobs {
       {
         name: 'job.list',
         description:
-          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
+          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
         schema: object({}, []),
         run: (_args, task) => {
           this.#checkTicketOwner(task.chat, task.principal.userId);

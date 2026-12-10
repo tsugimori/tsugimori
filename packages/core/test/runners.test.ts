@@ -2540,8 +2540,10 @@ test('a lead quiet for 5 minutes is asked once per stall for a progress line, by
   assert.deepEqual(undeliveredSupplements(f.store, job.id), []);
 });
 
-test('a lead waiting 6 minutes on a subagent that keeps working is not asked', async (t) => {
-  const { f, job, report, runner } = await stallFixture(t);
+test('a lead waiting 6 minutes on a subagent that keeps working is not asked, and job.list shows the subagent’s step', async (t) => {
+  const fixture = await stallFixture(t);
+  const { f, job, report, runner } = fixture;
+  const { list } = jobTools(fixture);
   const { accepted, stop } = acceptSupplements(runner);
   t.after(stop);
   // The subagent's lines count as output, so the runner reports the lead as
@@ -2559,6 +2561,105 @@ test('a lead waiting 6 minutes on a subagent that keeps working is not asked', a
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(progressRequests(f, job.id).length, 0);
   assert.equal(accepted.length, 0);
+  assert.deepEqual((await list())?.lastProgress, {
+    text: 'Run the tests: corepack pnpm test',
+    minutesAgo: 0,
+    by: 'subagent',
+  });
+});
+
+test('job.list shows the step of the subagent active last when it came after the lead’s progress line, else the lead’s line', async (t) => {
+  const fixture = await stallFixture(t);
+  const { clock, event, f, report } = fixture;
+  const { get, list } = jobTools(fixture);
+  event({
+    type: 'job.progress',
+    at: clock.now,
+    text: 'Handing the review to subagents',
+  });
+  await f.until(() =>
+    f.progress.some(({ text }) => text === 'Handing the review to subagents'),
+  );
+  clock.now += 10 * minute;
+  // Of two subagents, the one with the newest line; its open tool first.
+  await report({
+    quietMs: 0,
+    stallId: '2',
+    turnEnded: true,
+    subagents: [
+      { title: 'Review the console', tool: 'Read', quietMs: 4 * minute },
+      {
+        title: 'Review the chat page',
+        tool: `corepack pnpm test:related ${'z'.repeat(200)}`,
+        output: 'ok 3',
+        quietMs: 2 * minute,
+      },
+    ],
+  });
+  clock.now += minute;
+  const step = (await list())?.lastProgress as {
+    by?: string;
+    minutesAgo: number;
+    text: string;
+  };
+  assert.equal(step.by, 'subagent');
+  assert.equal(step.minutesAgo, 3);
+  assert.equal([...step.text].length, 120);
+  assert.match(
+    step.text,
+    /^Review the chat page: corepack pnpm test:related z+…$/u,
+  );
+  // job.get carries the same line next to the lead's own progress lines.
+  const got = await get();
+  assert.deepEqual(got.lastProgress, step);
+  assert.deepEqual(
+    (got.progress as { text: string }[]).map(({ text }) => text),
+    ['Handing the review to subagents'],
+  );
+  // Without an open tool its latest output shows, else its task alone.
+  await report({
+    quietMs: 0,
+    stallId: '3',
+    turnEnded: true,
+    subagents: [{ title: 'Review the chat page', output: 'ok 3', quietMs: 0 }],
+  });
+  assert.equal(
+    ((await list())?.lastProgress as { text: string }).text,
+    'Review the chat page: ok 3',
+  );
+  await report({
+    quietMs: 0,
+    stallId: '4',
+    turnEnded: true,
+    subagents: [{ title: 'Review the chat page', quietMs: 0 }],
+  });
+  assert.equal(
+    ((await list())?.lastProgress as { text: string }).text,
+    'Review the chat page',
+  );
+  // A progress line of the lead after the subagent's last line is shown.
+  clock.now += minute;
+  event({ type: 'job.progress', at: clock.now, text: 'Merging the reviews' });
+  await f.until(() =>
+    f.progress.some(({ text }) => text === 'Merging the reviews'),
+  );
+  await report({
+    quietMs: 0,
+    stallId: '5',
+    turnEnded: false,
+    subagents: [{ title: 'Review the chat page', quietMs: 30_000 }],
+  });
+  assert.deepEqual((await list())?.lastProgress, {
+    text: 'Merging the reviews',
+    minutesAgo: 0,
+  });
+  // Once the subagents have ended, the lead's line shows as before.
+  clock.now += 2 * minute;
+  await report({ quietMs: 2 * minute, stallId: '5', turnEnded: false });
+  assert.deepEqual((await list())?.lastProgress, {
+    text: 'Merging the reviews',
+    minutesAgo: 2,
+  });
 });
 
 test('a job that reports progress regularly is never asked', async (t) => {
