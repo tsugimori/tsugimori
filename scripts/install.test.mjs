@@ -53,7 +53,7 @@ const corepack = `
     printf "corepack %s (%s)\\n" "$*" "$(command -v node)" >>"$INSTALL_LOG"
     if [ "$*" = 'pnpm -s build' ]; then
       mkdir -p packages/cli/dist
-      cp cli.mjs packages/cli/dist/index.js
+      cp "$INSTALL_CLI" packages/cli/dist/index.js
     fi
   `;
 const node = `
@@ -136,6 +136,11 @@ try {
 }
 `,
   );
+  // Loading the CLI sources costs about a second of CPU per run, which a
+  // loaded host stretches past the terminal timeout. A test that only checks
+  // the installer around setup builds this empty CLI; the node stub still
+  // records the setup call.
+  await writeFile(join(project, 'cli-skipped.mjs'), '');
   await mkdir(join(project, 'packages/core/src'), { recursive: true });
   await writeFile(join(project, plannerPath), await plannerText('v1.0'));
   git(project, 'init', '-b', 'release');
@@ -202,6 +207,7 @@ async function fixture(
     podmanMissing = false,
     subidsMissing = [],
     platform = 'Linux',
+    cli = true,
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'tsugimori-install-'));
@@ -417,6 +423,7 @@ async function fixture(
     INSTALL_LINGER: join(dir, 'linger'),
     INSTALL_LOG: log,
     INSTALL_ACTIVE: join(dir, 'active'),
+    INSTALL_CLI: cli ? 'cli.mjs' : 'cli-skipped.mjs',
     NODE_COMPILE_CACHE: shared.compileCache,
     TSUGIMORI_NO_RUNNER: 'yes',
   };
@@ -953,7 +960,7 @@ test(
       ['Choose an agent (1. codex, 2. claude-sdk)', '1'],
       ['Choices: default', 'codex-test'],
     ]);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.ok(!result.stdout.includes(fakeToken));
     assert.match(result.stdout, /Verify the fixture agent/);
     assert.match(result.stdout, /Installation complete/);
@@ -988,7 +995,7 @@ test(
       ['Sandbox backend [podman/bubblewrap, default podman]', ''],
       ['Proceed with installation? [y/N]', 'no'],
     ]);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /Chromium browser: yes/);
     assert.match(result.stdout, /Sandbox backend: podman/);
     assert.match(result.stdout, /Installation cancelled/);
@@ -1005,7 +1012,7 @@ test(
   async (t) => {
     const f = await fixture(t, { podmanMissing: true });
     const result = await f.terminal([], {}, ['--yes', '--no-browser']);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.doesNotMatch(
       result.stdout,
       /Proceed with installation|Set up Telegram\?|Set up the Chromium browser\?|Sandbox backend \[/,
@@ -1030,7 +1037,7 @@ test(
       { TSUGIMORI_NO_ONBOARD: 'yes', TSUGIMORI_SANDBOX: 'bubblewrap' },
       ['--no-browser'],
     );
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.doesNotMatch(result.stdout, /Set up Telegram\?|Choose an agent/);
     assert.match(result.stdout, /Setup wizards: skipped/);
     assert.match(result.stdout, /System packages installed: bubblewrap/);
@@ -1288,14 +1295,18 @@ test(
     skip: process.platform !== 'linux',
   },
   async (t) => {
-    const f = await fixture(t, { gitMissing: true, bubblewrapMissing: true });
+    const f = await fixture(t, {
+      gitMissing: true,
+      bubblewrapMissing: true,
+      cli: false,
+    });
     const extra = ['--no-browser', '--sandbox', 'bubblewrap', '--no-service'];
     const declined = await f.terminal(
       [['Proceed with installation? [y/N]', 'no']],
       {},
       extra,
     );
-    assert.equal(declined.status, 0, declined.stderr);
+    assert.equal(declined.status, 0, declined.stdout + declined.stderr);
     assert.match(declined.stdout, /System packages: git, bubblewrap/);
     assert.match(declined.stdout, /Installation cancelled/);
     assert.doesNotMatch(await f.calls(), /^apt-get|^sudo/m);
@@ -1305,13 +1316,17 @@ test(
       { TSUGIMORI_NO_ONBOARD: 'yes' },
       extra,
     );
-    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    // The empty CLI ran the setup step after the packages.
     assert.deepEqual(
-      (await f.calls()).match(/^apt-get install .*$|^planner .*$/gm),
+      (await f.calls())
+        .match(/^apt-get install .*$|^planner .*$|^node setup .*$/gm)
+        .map((line) => line.replace(/ --remaining-file .*$/, '')),
       [
         'apt-get install -y git (noninteractive)',
         'planner release',
         'apt-get install -y bubblewrap (noninteractive)',
+        `node setup --conditions=production ${f.root}/app/current/packages/cli/dist/index.js setup ${f.root}/ws --guided --yes`,
       ],
     );
   },

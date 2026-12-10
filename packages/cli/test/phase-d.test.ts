@@ -1564,3 +1564,44 @@ test('doctor selects the first usable sandbox backend in order', async (t) => {
     ),
   );
 });
+
+test('setup --yes installs missing bubblewrap with the system package manager', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const workspace = await fixture(t, { exec: { kind: ['local-sandbox'] } });
+  const installed: string[] = [];
+  const runs: { command: readonly string[]; interactive?: boolean }[] = [];
+  const status = await main(['setup', workspace, '--yes'], undefined, {
+    platform: 'linux',
+    async runCommand(command, options) {
+      runs.push({ command, interactive: options?.interactive });
+      const [bin] = command;
+      if (command.includes('install')) {
+        installed.push(command.at(-1)!);
+        return ok;
+      }
+      if (bin === 'git' || bin === 'apt-get') return ok;
+      if (bin === 'bwrap')
+        return installed.includes('bubblewrap') ? ok : missing;
+      return missing;
+    },
+  });
+  assert.equal(status, 0);
+  const sudo = process.getuid?.() !== 0 ? ['sudo'] : [];
+  assert.deepEqual(
+    runs.filter(({ command }) => command.includes('install')),
+    [
+      {
+        command: [
+          ...sudo,
+          'env',
+          'DEBIAN_FRONTEND=noninteractive',
+          'apt-get',
+          'install',
+          '-y',
+          'bubblewrap',
+        ],
+        interactive: true,
+      },
+    ],
+  );
+});
