@@ -23,6 +23,7 @@ import type {
   TicketPlanStatus,
   TicketQuestion,
   TicketQuestionCategory,
+  TicketQuestionOption,
   TicketQuestionStatus,
   TicketRecord,
   TicketRelationKind,
@@ -55,6 +56,7 @@ import { conversationId } from './outbound.ts';
 import { agentGuidanceFiles } from './projects.ts';
 import { startedByGateway } from './task-source.ts';
 import {
+  questionButtons,
   questionsMessage,
   requirementsBody,
   requirementsHeadings,
@@ -165,6 +167,84 @@ export function questionCategory(
       `${name} is missing_info, which needs checked: what you already looked at. When nothing only the owner has is missing, ${decide}.`,
     );
   return { category, checked: category === 'missing_info' ? checked : null };
+}
+
+/** The owner's answer to one question from the console or an option button. */
+export type QuestionAnswer =
+  | { action: 'accept' }
+  | { action: 'change'; text: string }
+  | { action: 'option'; option: string };
+
+/** The most options one question offers. */
+export const maxQuestionOptions = 6;
+/** The most characters of an option's button text. */
+export const maxOptionShort = 16;
+
+/** The options of a question as a tool argument, checked by `questionOptions`. */
+export const questionOptionsSchema = {
+  options: {
+    type: 'array',
+    minItems: 2,
+    maxItems: maxQuestionOptions,
+    description:
+      'When the question has two or more options: each option, your proposal first. label is a, b, c…; short is the button text, about 12 characters; text is the full option. proposal can be left out, since it is the first option.',
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        label: { type: 'string', maxLength: 4 },
+        short: { type: 'string', maxLength: maxOptionShort },
+        text: { type: 'string', maxLength: 2000 },
+      },
+      required: ['label', 'short', 'text'],
+    },
+  },
+};
+
+/**
+ * The checked options of a question, first the proposal, or null without
+ * options. Labels lose surrounding parentheses, such as `(a)` → `a`, and
+ * must differ.
+ */
+export function questionOptions(
+  value: unknown,
+  name: string,
+): null | TicketQuestionOption[] {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length < 2)
+    throw new ToolFailure(
+      `${name} options needs at least two options, or leave it out for a question without options.`,
+    );
+  if (value.length > maxQuestionOptions)
+    throw new ToolFailure(
+      `${name} has ${value.length} options; at most ${maxQuestionOptions} fit.`,
+    );
+  const options = value.map((item: unknown, index) => {
+    const { label, short, text } = (item ?? {}) as Record<string, unknown>;
+    const clean = (field: unknown) =>
+      typeof field === 'string' ? field.trim() : '';
+    const option = {
+      label: clean(label)
+        .replace(/^\((.*)\)$/u, '$1')
+        .trim()
+        .toLowerCase(),
+      short: clean(short),
+      text: clean(text),
+    };
+    if (!option.label || !option.short || !option.text)
+      throw new ToolFailure(
+        `${name} option ${index + 1} needs label, short and text.`,
+      );
+    if ([...option.short].length > maxOptionShort)
+      throw new ToolFailure(
+        `${name} option ${option.label}: short is the button text, at most ${maxOptionShort} characters.`,
+      );
+    return option;
+  });
+  const labels = new Set(options.map(({ label }) => label));
+  if (labels.size !== options.length)
+    throw new ToolFailure(`${name} options need different labels.`);
+  return options;
 }
 
 const planStatuses = [
@@ -1203,10 +1283,11 @@ export class Tickets {
   }
 
   /**
-   * Records the owner's message from the admin console in a ticket's work
-   * chat. The console's conversation and the agent read it from there.
+   * Records the owner's message in a ticket's work chat, by default as a
+   * message of the admin console's conversation. The console's conversation
+   * and the agent read it from there.
    */
-  webMessage(ticket: TicketRecord, text: string) {
+  ownerMessage(ticket: TicketRecord, text: string, messageId = webMessageId()) {
     const { store } = this.#deps;
     const chat = workChat(ticket.id);
     const at = this.#now();
@@ -1220,7 +1301,7 @@ export class Tickets {
       { ...user, display: store.getUserDisplay(user) ?? null },
       {
         ...chat,
-        messageId: webMessageId(),
+        messageId,
         direction: 'inbound',
         userId: workOwnerId,
         replyTo: null,
@@ -1235,30 +1316,54 @@ export class Tickets {
   }
 
   /**
-   * Records the owner's answer to one open question from the admin console,
-   * as a reply to its questions message would: `accept` closes it as
-   * proposed, and `change` leaves it `answered` with the text for the agent,
-   * which logs the decision. The questions message shows the answer.
+   * Records the owner's answer to one open question from the admin console
+   * or an option button, as a reply to its questions message would: `accept`
+   * closes it as proposed, `change` leaves it `answered` with the text for
+   * the agent, which logs the decision, and `option` closes it as proposed
+   * for the first option or as changed to the full text of another. The
+   * questions message shows the answer. `source` is `web` or the platform
+   * adapter of the button.
    */
-  answeredFromWeb(
+  answeredByOwner(
     question: TicketQuestion,
     message: MessageRecord,
-    answer: { action: 'accept' } | { action: 'change'; text: string },
+    answer: QuestionAnswer,
+    source: string,
   ) {
     const { store } = this.#deps;
-    const accepted = answer.action === 'accept';
+    const option =
+      answer.action === 'option'
+        ? question.options?.findIndex(({ label }) => label === answer.option)
+        : undefined;
+    if (option === -1) return;
+    const accepted = answer.action === 'accept' || option === 0;
+    const status: TicketQuestionStatus = accepted
+      ? 'accepted'
+      : option === undefined
+        ? 'answered'
+        : 'changed';
     const updated = store.updateTicketQuestion(question.ticketId, question.n, {
-      status: accepted ? 'accepted' : 'answered',
-      answer: answer.action === 'change' ? answer.text : null,
+      status,
+      answer:
+        answer.action === 'change'
+          ? answer.text
+          : option
+            ? question.options![option]!.text
+            : null,
       answerRef: mirrorId(message),
-      closedAt: accepted ? this.#now() : null,
+      closedAt: status === 'answered' ? null : this.#now(),
     });
     if (!updated) return;
     this.#event(
       updated.ticketId,
       'answer',
       `${questionId(updated.ticketId, updated.n)} ${updated.status}`,
-      { questions: [updated.n], status: updated.status, source: 'web' },
+      {
+        questions: [updated.n],
+        status: updated.status,
+        source,
+        ...(answer.action === 'option' && { option: answer.option }),
+      },
     );
     this.#refreshQuestions([updated]);
     return updated;
@@ -1297,6 +1402,19 @@ export class Tickets {
     return closed;
   }
 
+  /**
+   * The text of a questions message, and a button for each option of its
+   * open questions on platforms that show buttons.
+   */
+  #questionsMessage(ticket: TicketRecord, listed: readonly TicketQuestion[]) {
+    const locale = this.#deps.config().locale;
+    const buttons = questionButtons(locale, listed);
+    return {
+      text: questionsMessage(locale, ticket, listed),
+      ...(buttons.length && { buttons }),
+    };
+  }
+
   /** Whether the platform that holds a questions message can edit it. */
   #editable(messageRef: string) {
     const origin = parseMirrorId(messageRef);
@@ -1326,10 +1444,38 @@ export class Tickets {
           const listed = store.ticketQuestionsByMessage(ref);
           const ticket = listed[0] && this.get(listed[0].ticketId);
           if (!ticket) return;
+          const { text, buttons } = this.#questionsMessage(ticket, listed);
+          const target = { chatId: String(ticket.id), messageId: ref };
+          // A message with option buttons keeps or drops them in the same edit.
+          const origin = listed.some(({ options }) => options)
+            ? this.workAdapter.origin(target)
+            : undefined;
+          if (
+            origin?.adapter.updateChoices &&
+            origin.adapter.capabilities.inlineButtons
+          )
+            try {
+              await outbound.edit(
+                origin.adapter,
+                origin.target,
+                text,
+                this.#stopped.signal,
+                { buttons: buttons ?? [] },
+              );
+              return;
+            } catch (error) {
+              // The edit below still shows the answers, without buttons.
+              this.#deps.log({
+                level: 'warn',
+                event: 'ticket.questions_buttons_failed',
+                target: ref,
+                error: describeError(error),
+              });
+            }
           await outbound.edit(
             this.workAdapter,
-            { chatId: String(ticket.id), messageId: ref },
-            questionsMessage(this.#deps.config().locale, ticket, listed),
+            target,
+            text,
             this.#stopped.signal,
           );
         })
@@ -2316,6 +2462,7 @@ export class Tickets {
           id: id(q.n),
           text: q.text,
           ...(q.proposal && { proposal: q.proposal }),
+          ...(q.options && { options: q.options }),
         })),
       }),
     ];
@@ -2521,6 +2668,7 @@ export class Tickets {
           id: id(q.n),
           text: q.text,
           ...(q.proposal && { proposal: q.proposal }),
+          ...(q.options && { options: q.options }),
         })),
         ...(answered.length && {
           answeredQuestions: answered.map((q) => ({
@@ -2601,6 +2749,7 @@ export class Tickets {
     items: readonly {
       category: TicketQuestionCategory;
       checked: null | string;
+      options?: null | TicketQuestionOption[];
       proposal?: string;
       text: string;
     }[],
@@ -2611,9 +2760,11 @@ export class Tickets {
       .filter(({ messageRef }) => messageRef !== null);
     const created = store.addTicketQuestions(
       ticket.id,
-      items.map(({ category, checked, proposal, text }) => ({
+      items.map(({ category, checked, options, proposal, text }) => ({
         text: text.trim(),
-        proposal: proposal?.trim() || null,
+        // The first option is the proposal.
+        proposal: options?.[0]?.text ?? (proposal?.trim() || null),
+        options: options ?? null,
         category,
         checked,
       })),
@@ -2624,7 +2775,7 @@ export class Tickets {
     try {
       ({ messageId } = await outbound.send(this.workAdapter, {
         chatId: String(ticket.id),
-        text: questionsMessage(this.#deps.config().locale, ticket, listed),
+        ...this.#questionsMessage(ticket, listed),
       }));
     } catch (error) {
       // An undelivered question would wait for an answer nobody can give.
@@ -3202,6 +3353,7 @@ export class Tickets {
         id: questionId(ticket.id, q.n),
         text: q.text,
         proposal: q.proposal,
+        ...(q.options && { options: q.options }),
         ...(q.category && { category: q.category }),
         ...(q.checked && { checked: q.checked }),
         status: q.status,
@@ -3787,7 +3939,7 @@ export class Tickets {
       {
         name: 'ticket.ask',
         description:
-          'Create open questions for the owner, one per point, each with your proposal and its category; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
+          'Create open questions for the owner, one per point, each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -3803,9 +3955,10 @@ export class Tickets {
                 properties: {
                   text: text(2000),
                   proposal: text(2000),
+                  ...questionOptionsSchema,
                   ...questionCategorySchema,
                 },
-                required: ['text', 'proposal'],
+                required: ['text'],
               },
             },
           },
@@ -3816,7 +3969,8 @@ export class Tickets {
             questions: {
               category?: string;
               checked?: string;
-              proposal: string;
+              options?: unknown;
+              proposal?: string;
               text: string;
             }[];
             ticket?: TicketArg;
@@ -3824,10 +3978,19 @@ export class Tickets {
           this.#ownerOnly(ctx, 'ticket.ask');
           const ticket = this.#ticket(ctx, ref, true);
           // Nothing is asked when one question is refused.
-          const items = questions.map((question, index) => ({
-            ...question,
-            ...questionCategory(question, `Question ${index + 1}`),
-          }));
+          const items = questions.map((question, index) => {
+            const name = `Question ${index + 1}`;
+            const options = questionOptions(question.options, name);
+            if (!options && !question.proposal?.trim())
+              throw new ToolFailure(
+                `${name} needs proposal, or options with your proposal first.`,
+              );
+            return {
+              ...question,
+              options,
+              ...questionCategory(question, name),
+            };
+          });
           return { ticket: ticket.id, ...(await this.ask(ticket, items)) };
         },
       },
@@ -4520,7 +4683,7 @@ const ownerDecisions = [
   'You are the owner’s decider for this work. Decide the questions of lead agents, the points a lead’s report leaves for someone to decide, and your own doubts yourself, from the owner’s goal (the opening section of the ticket’s requirements), earlier decisions and the project’s principles. Log each such decision with ticket.decide with autonomous: true; it counts without the owner confirming it and does not hold up work. User-visible details that the goal and earlier decisions settle, such as defaults, wording and layout, are yours too. Before you decide anything, check whether what already exists, used within your own role, meets the need, for example writing a convention into the requirements of the work you hand out; if it does, do it that way instead of adding a rule, mechanism, setting or file.',
   'Ask the owner only in these categories, and give the category with each question: irreversible (doing it loses something that cannot be got back, such as unpushed changes, an external message already sent or deleted data; an action that can be redone or undone without loss is not irreversible), cost (it costs money), security (permissions and security, including privacy boundaries and new external dependencies) and deviation (going on needs deviating from a decision the owner made): for these the work waits for the answer. no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal and changes if the answer differs. missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on. The tools refuse a question without one of these categories.',
   'When the owner overrides one of your own decisions, log it with ticket.decide overrides; the original stays in the ticket. When the reason shows a principle, write it in the same turn as one general rule: a rule for anyone developing the project goes into the project repository’s own agent guidance file through the normal change flow, and a practice of this deployment only goes into the workspace guidance or a skill. When a rule on the same topic exists, rewrite that sentence instead of adding another. A preference for that one question stays in the ticket and becomes no rule. Never keep it in chat memory.',
-  'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable. Label the options (a), (b) and so on; when you recommend one, it is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
+  'In a question, offer only options you would carry out: leave out any that break the project’s principles or that you judge unsuitable. When a question has two or more options, give them in ticket.ask options, labelled a, b and so on, instead of writing them into the proposal; the one you recommend is (a) and your proposal, so “a” or “ok” in reply to that question means your proposal.',
   'In a report to the owner, list as decided by you only the decisions that change what users see or that you hesitated over; the full list stays in the ticket. Send one reply per turn, or one per ticket when the turn covers several: say what you started and that questions are waiting, not one message per point.',
 ].join('\n');
 

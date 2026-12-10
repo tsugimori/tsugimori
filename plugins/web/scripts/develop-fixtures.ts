@@ -193,6 +193,7 @@ export function createFixtureDevelop(empty = false) {
           ticketId: 45,
           ticketTitle: 'Answer questions from the admin console',
           n: 1,
+          options: null,
           text: 'Should a changed answer from the console wake the agent at once?',
           proposal:
             'Yes. It records the answer like a reply in the chat and starts the ticket turn, so the decision log stays the same as in the chat.',
@@ -210,6 +211,23 @@ export function createFixtureDevelop(empty = false) {
           ticketId: 45,
           ticketTitle: 'Answer questions from the admin console',
           n: 2,
+          options: [
+            {
+              label: 'a',
+              short: 'Owner only',
+              text: 'Only the **owner** identity from Access.',
+            },
+            {
+              label: 'b',
+              short: 'Owner + operators',
+              text: 'The owner and every operator, who can already approve cards.',
+            },
+            {
+              label: 'c',
+              short: 'Anyone signed in',
+              text: 'Anyone Access lets in; the console checks nothing else.',
+            },
+          ],
           text: 'Which owner identity may write?',
           proposal: [
             'Only the **owner** identity from Access. A long proposal still wraps:',
@@ -234,6 +252,7 @@ export function createFixtureDevelop(empty = false) {
           ticketId: 45,
           ticketTitle: 'Answer questions from the admin console',
           n: 3,
+          options: null,
           text: 'Keep the old pages until they are rebuilt?',
           proposal: 'No; rebuild them on the new console.',
           category: 'no_direction',
@@ -250,6 +269,7 @@ export function createFixtureDevelop(empty = false) {
           ticketId: 45,
           ticketTitle: 'Answer questions from the admin console',
           n: 4,
+          options: null,
           text: 'Which time zone do labels use?',
           proposal: 'The workspace time zone.',
           category: 'no_direction',
@@ -741,15 +761,30 @@ export function createFixtureDevelop(empty = false) {
         },
       };
     },
-    async answerQuestion({ ticketId, n, action, text }) {
+    async answerQuestion({ ticketId, n, action, option, text }) {
       const question = state.questions.find(
         (item) => item.ticketId === ticketId && item.n === n,
       );
       if (!question) return { ok: false, error: 'notFound' };
       if (question.status !== 'open') return { ok: false, error: 'notOpen' };
-      question.status = action === 'accept' ? 'accepted' : 'answered';
-      question.answer = action === 'change' ? (text ?? null) : null;
-      question.closedAt = action === 'accept' ? Date.now() : null;
+      const index =
+        action === 'option'
+          ? (question.options?.findIndex(({ label }) => label === option) ?? -1)
+          : undefined;
+      if (index === -1) return { ok: false, error: 'invalid' };
+      const accepted = action === 'accept' || index === 0;
+      question.status = accepted
+        ? 'accepted'
+        : index === undefined
+          ? 'answered'
+          : 'changed';
+      question.answer =
+        action === 'change'
+          ? (text ?? null)
+          : index
+            ? question.options![index]!.text
+            : null;
+      question.closedAt = question.status === 'answered' ? null : Date.now();
       return { ok: true };
     },
     async replyJob({ jobId }) {

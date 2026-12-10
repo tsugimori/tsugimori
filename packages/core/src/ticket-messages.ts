@@ -57,6 +57,8 @@ const messages = {
     webAnswer: {
       accepted: (id: string) => `${id}: as proposed`,
       changed: (id: string, text: string) => `${id}: ${text}`,
+      option: (id: string, label: string, text: string, proposed: boolean) =>
+        `${id}: (${label}) ${proposed ? 'as proposed, ' : ''}${text}`,
     },
     questionCategory: {
       irreversible: 'irreversible',
@@ -135,6 +137,10 @@ const messages = {
     } satisfies EventTemplates,
     question: (id: string, text: string, proposal: string | null) =>
       `${id} ${text}` + (proposal ? `\nProposal: ${proposal}` : ''),
+    option: (label: string, text: string, proposed: boolean) =>
+      `(${label}) ${proposed ? 'Proposal: ' : ''}${text}`,
+    optionButton: (label: string, short: string, proposed: boolean) =>
+      `(${label}) ${proposed ? 'Proposal · ' : ''}${short}`,
     questions: {
       header: (id: number, title: string) =>
         `#${id} ${title} needs your decision`,
@@ -144,6 +150,8 @@ const messages = {
       reply:
         'Reply to this message to answer. You can answer several at once, for example “Q1 a, Q2 ok”.',
       allAnswered: 'All questions are answered.',
+      ownerOnly: 'Only the owner can answer this question.',
+      notOpen: 'This question is already answered.',
       replaced: (id: number) =>
         `#${id}: the open questions are in a newer message below.`,
     },
@@ -247,6 +255,8 @@ const messages = {
     webAnswer: {
       accepted: (id: string) => `${id}：照建議`,
       changed: (id: string, text: string) => `${id}：${text}`,
+      option: (id: string, label: string, text: string, proposed: boolean) =>
+        `${id}：(${label}) ${proposed ? '照建議，' : ''}${text}`,
     },
     questionCategory: {
       irreversible: '不可逆',
@@ -324,6 +334,10 @@ const messages = {
     } satisfies EventTemplates,
     question: (id: string, text: string, proposal: string | null) =>
       `${id} ${text}` + (proposal ? `\n建議：${proposal}` : ''),
+    option: (label: string, text: string, proposed: boolean) =>
+      `(${label}) ${proposed ? '建議：' : ''}${text}`,
+    optionButton: (label: string, short: string, proposed: boolean) =>
+      `(${label}) ${proposed ? '建議・' : ''}${short}`,
     questions: {
       header: (id: number, title: string) => `#${id} ${title} 需要你決定`,
       answered: (answer: string) => `已回答：${answer}`,
@@ -331,6 +345,8 @@ const messages = {
       deferred: (to: string | null) => `延後${to ? `，${to}` : ''}`,
       reply: '回覆這則訊息即可回答，可以一次回答多題，例如「Q1 a，Q2 ok」。',
       allAnswered: '所有問題都已回答。',
+      ownerOnly: '只有 owner 能回答這個問題。',
+      notOpen: '這個問題已經回答了。',
       replaced: (id: number) => `#${id}：待回答的問題已移到下方較新的訊息。`,
     },
     requirements: {
@@ -616,12 +632,16 @@ export function questionsMessage(
     m.questions.header(ticket.id, ticket.title),
     ...questions.map((question) => {
       const recorded = answer(question);
+      const id = `#${question.ticketId}-Q${question.n}`;
       return (
-        m.question(
-          `#${question.ticketId}-Q${question.n}`,
-          question.text,
-          question.proposal,
-        ) +
+        (question.options
+          ? [
+              `${id} ${question.text}`,
+              ...question.options.map(({ label, text }, index) =>
+                m.option(label, text, index === 0),
+              ),
+            ].join('\n')
+          : m.question(id, question.text, question.proposal)) +
         (recorded === undefined ? '' : `\n${m.questions.answered(recorded)}`)
       );
     }),
@@ -629,6 +649,46 @@ export function questionsMessage(
       ? m.questions.reply
       : m.questions.allAnswered,
   ].join('\n\n');
+}
+
+const optionPrefix = 'tq:';
+
+/** The callback ID of an option button: ticket, question and option label. */
+export function optionCallbackId(ticketId: number, n: number, label: string) {
+  return `${optionPrefix}${ticketId}:${n}:${label}`;
+}
+
+/** The question and option an option button's callback ID names. */
+export function parseOptionCallbackId(id: string) {
+  const match = /^tq:([1-9]\d*):([1-9]\d*):(.+)$/u.exec(id);
+  if (!match) return;
+  return {
+    ticketId: Number(match[1]),
+    n: Number(match[2]),
+    label: match[3]!,
+  };
+}
+
+/**
+ * One button per option of each open question with options: the first marked
+ * as the proposal. Labels name the question when several have buttons.
+ */
+export function questionButtons(
+  locale: Config['locale'],
+  questions: readonly TicketQuestion[],
+) {
+  const m = messages[locale];
+  const choosable = questions.filter(
+    ({ options, status }) => status === 'open' && options,
+  );
+  const named = choosable.length > 1;
+  return choosable.flatMap(({ n, options, ticketId }) =>
+    options!.map(({ label, short }, index) => ({
+      id: optionCallbackId(ticketId, n, label),
+      label:
+        (named ? `Q${n} ` : '') + m.optionButton(label, short, index === 0),
+    })),
+  );
 }
 
 export function ticketMessages(locale: Config['locale']) {

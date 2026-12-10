@@ -425,17 +425,20 @@ export class AdminServer {
     if (path === '/api/develop/answer') {
       const n = Number.isSafeInteger(input.n) ? (input.n as number) : undefined;
       const answer = text(input.text, 2000);
+      const option = text(input.option, 10);
       if (
         ticketId !== undefined &&
         n !== undefined &&
         (input.action === 'accept' ||
-          (input.action === 'change' && answer !== undefined))
+          (input.action === 'change' && answer !== undefined) ||
+          (input.action === 'option' && option !== undefined))
       )
         result = await develop.answerQuestion({
           ticketId,
           n,
           action: input.action,
           ...(input.action === 'change' && { text: answer }),
+          ...(input.action === 'option' && { option }),
         });
     } else if (path === '/api/develop/job-reply') {
       const jobId = text(input.jobId, 200);

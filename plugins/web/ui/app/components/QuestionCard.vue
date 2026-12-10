@@ -19,12 +19,13 @@ const waited = computed(() =>
   now.value ? duration(now.value - props.question.createdAt, locale.value) : '',
 );
 
-function answer(action: 'accept' | 'change') {
+function answer(action: 'accept' | 'change', option?: string) {
   void write.send('/api/develop/answer', {
     ticketId: props.question.ticketId,
     n: props.question.n,
-    action,
+    action: option === undefined ? action : 'option',
     ...(action === 'change' && { text: text.value.trim() }),
+    ...(option !== undefined && { option }),
   });
 }
 </script>
@@ -50,7 +51,18 @@ function answer(action: 'accept' | 'change') {
       <span v-else-if="now">· {{ ago(question.createdAt, now, locale) }}</span>
     </div>
     <MarkdownText class="label" :text="question.text" />
-    <div v-if="question.proposal" class="proposal">
+    <ol v-if="question.options" class="proposal options">
+      <li v-for="(option, index) in question.options" :key="option.label">
+        <span class="option-label">({{ option.label }})</span>
+        <div>
+          <span v-if="index === 0" class="muted small">{{
+            m.side.proposal
+          }}</span>
+          <MarkdownText :text="option.text" />
+        </div>
+      </li>
+    </ol>
+    <div v-else-if="question.proposal" class="proposal">
       <span class="muted small">{{ m.side.proposal }}</span>
       <MarkdownText :text="question.proposal" />
     </div>
@@ -60,7 +72,21 @@ function answer(action: 'accept' | 'change') {
       </div>
       <template v-else-if="owner">
         <div class="actions">
+          <template v-if="question.options">
+            <Button
+              v-for="(option, index) in question.options"
+              :key="option.label"
+              size="small"
+              class="option-button"
+              :severity="index === 0 ? undefined : 'secondary'"
+              :outlined="index !== 0"
+              :label="m.side.option(option.label, option.short, index === 0)"
+              :disabled="write.sending.value"
+              @click="answer('accept', option.label)"
+            />
+          </template>
           <Button
+            v-else
             size="small"
             :label="m.side.accept"
             :disabled="write.sending.value || !question.proposal"

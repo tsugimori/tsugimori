@@ -1,0 +1,1 @@
+ALTER TABLE `ticket_questions` ADD `options` text;

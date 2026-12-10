@@ -252,6 +252,16 @@ export type TicketQuestionCategory =
   | 'no_direction'
   | 'missing_info';
 
+/** One option of a question; the first is the proposal. */
+export interface TicketQuestionOption {
+  /** Such as `a`. */
+  label: string;
+  /** A few words for a button. */
+  short: string;
+  /** The full option. */
+  text: string;
+}
+
 export interface TicketQuestion {
   answer: string | null;
   /** The message that closed the question. */
@@ -265,6 +275,8 @@ export interface TicketQuestion {
   /** The chat message that carries the question. */
   messageRef: string | null;
   n: number;
+  /** The options to choose from, first the proposal; null for a question without options. */
+  options: null | TicketQuestionOption[];
   proposal: string | null;
   status: TicketQuestionStatus;
   text: string;
@@ -838,7 +850,7 @@ export interface Store {
     ticketId: number,
     questions: readonly Pick<
       TicketQuestion,
-      'category' | 'checked' | 'proposal' | 'text'
+      'category' | 'checked' | 'options' | 'proposal' | 'text'
     >[],
     createdAt: number,
   ): TicketQuestion[];

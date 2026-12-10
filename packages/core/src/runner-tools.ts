@@ -639,6 +639,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                   {
                     text: deps.redact(question.text),
                     proposal: deps.redact(proposal),
+                    options: null,
                     category,
                     checked: checked && deps.redact(checked),
                   },

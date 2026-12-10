@@ -3236,7 +3236,7 @@ export class SqliteStore implements Store {
     ticketId: number,
     questions: readonly Pick<
       TicketQuestion,
-      'category' | 'checked' | 'proposal' | 'text'
+      'category' | 'checked' | 'options' | 'proposal' | 'text'
     >[],
     createdAt: number,
   ) {
@@ -3256,6 +3256,7 @@ export class SqliteStore implements Store {
               n: ++n,
               text: question.text,
               proposal: question.proposal,
+              options: question.options,
               category: question.category,
               checked: question.checked,
               status: 'open',
