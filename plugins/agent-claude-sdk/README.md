@@ -137,7 +137,7 @@ The task console records the refusal category, explanation, request ID, and mode
 
 `tsugimori doctor` checks that the platform-specific bundled CLI runs and that its home is writable or can be created. It checks for configured authentication and reports whether the CLI advertises a configurable native compaction window. With an explicit key or token, the authentication check confirms that the credential is present; guided setup's test turn exercises provider access.
 
-For a chat routed to Claude, `/status` shows the effective model, reasoning, and speed when known, with context usage and the reported model window when available. It shows compaction timing and session count from traces. When the SDK reports subscription rate-limit events, the card shows cached five-hour and seven-day quota windows and reset times. The card uses cached state. **System** shows whether the Claude instance is attached.
+For a chat routed to Claude, `/status` shows the effective model, reasoning, and speed when known, with context usage and the reported model window when available. It shows compaction timing and session count from traces. When the SDK reports subscription rate-limit events, the card shows cached five-hour and seven-day quota windows and reset times. The CLI sends them in successful turns too, with every window's usage in `unifiedWindows`; each event replaces the windows it names, so a window it names without usage shows as unknown instead of keeping an older percentage. The card uses cached state. **System** shows whether the Claude instance is attached.
 
 ## Execution records
 

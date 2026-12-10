@@ -232,7 +232,7 @@ The gateway logs each deletion as `chat.forgot` with the scope, the requester an
 
 When a platform or agent plugin fails to start or stop, the owner's `/status` shows it as unavailable followed by the redacted error, for example `test unavailable · Error: Sign-in rejected for [redacted]`. The owner's failure notice shows the same first line. The gateway logs `plugin.start_failed` or `plugin.stop_failed` with the full redacted error, including its cause chain and stack, and the admin console shows it under **Full error**. Members who reach the agent, for example with `/ask`, see only that the plugin could not start and should be checked, because the error can name internal hosts and paths.
 
-On platforms with metered push, `/status` also shows the latest approval decision. An operator's `/status` shows cached account quota and rate-limit state, with counts scoped to the chat where it was sent.
+On platforms with metered push, `/status` also shows the latest approval decision. An operator's `/status` shows cached account quota and rate-limit state, with counts scoped to the chat where it was sent. A quota window whose cached reset time has passed shows as unknown until the next turn reports fresh usage.
 
 ## Operators and grants
 

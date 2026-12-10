@@ -244,6 +244,11 @@ class ClaudeTurn {
 const implementation = 'Claude Agent SDK';
 const quotaWindows = { five_hour: 300, seven_day: 10_080 };
 type QuotaWindow = keyof typeof quotaWindows;
+interface QuotaReport {
+  resetsAt?: unknown;
+  status?: unknown;
+  utilization?: unknown;
+}
 
 export class ClaudeAgent implements AgentConnector {
   readonly acceptsSupplements = true;
@@ -465,7 +470,12 @@ export class ClaudeAgent implements AgentConnector {
     if (!this.#quota.size) return;
     const primary = this.#quota.get('five_hour');
     const secondary = this.#quota.get('seven_day');
-    const [rateLimitReachedType] = this.#reached;
+    const now = Date.now() / 1_000;
+    // A limit stops being reached once its window has reset.
+    const rateLimitReachedType = [...this.#reached].find((type) => {
+      const resetsAt = this.#quota.get(type)?.resetsAt;
+      return resetsAt === undefined || resetsAt > now;
+    });
     return {
       ...(primary && { primary }),
       ...(secondary && { secondary }),
@@ -473,27 +483,38 @@ export class ClaudeAgent implements AgentConnector {
     };
   }
 
-  #updateQuota({
-    rateLimitType,
-    resetsAt,
-    status,
-    utilization,
-  }: SDKRateLimitInfo) {
-    if (rateLimitType !== 'five_hour' && rateLimitType !== 'seven_day') return;
-    const previous = this.#quota.get(rateLimitType);
-    this.#quota.set(rateLimitType, {
-      ...previous,
-      windowDurationMins: quotaWindows[rateLimitType],
-      ...(typeof resetsAt === 'number' &&
-        Number.isFinite(resetsAt) && { resetsAt }),
-      ...(typeof utilization === 'number' &&
-        Number.isFinite(utilization) && {
-          usedPercent: utilization <= 1 ? utilization * 100 : utilization,
-        }),
-    });
-    if (status === 'rejected') this.#reached.add(rateLimitType);
-    if (status === 'allowed' || status === 'allowed_warning')
-      this.#reached.delete(rateLimitType);
+  /**
+   * Each event is a fresh snapshot of the windows it names, so a window it
+   * names replaces the cached one instead of keeping an older percentage. The
+   * CLI puts every window's utilization in `unifiedWindows`; the top-level
+   * fields describe only `rateLimitType` and omit utilization while allowed.
+   */
+  #updateQuota(info: SDKRateLimitInfo) {
+    const reported = new Map<QuotaWindow, QuotaReport>();
+    const { rateLimitType } = info;
+    if (rateLimitType === 'five_hour' || rateLimitType === 'seven_day')
+      reported.set(rateLimitType, info);
+    const unified = (info as { unifiedWindows?: unknown }).unifiedWindows;
+    if (unified && typeof unified === 'object')
+      for (const type of Object.keys(quotaWindows) as QuotaWindow[]) {
+        const window = (unified as Record<string, unknown>)[type];
+        if (window && typeof window === 'object')
+          reported.set(type, { ...reported.get(type), ...window });
+      }
+    for (const [type, { resetsAt, status, utilization }] of reported) {
+      this.#quota.set(type, {
+        windowDurationMins: quotaWindows[type],
+        ...(typeof resetsAt === 'number' &&
+          Number.isFinite(resetsAt) && { resetsAt }),
+        ...(typeof utilization === 'number' &&
+          Number.isFinite(utilization) && {
+            usedPercent: utilization <= 1 ? utilization * 100 : utilization,
+          }),
+      });
+      if (status === 'rejected') this.#reached.add(type);
+      if (status === 'allowed' || status === 'allowed_warning')
+        this.#reached.delete(type);
+    }
   }
 
   async start() {

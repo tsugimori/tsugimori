@@ -517,6 +517,55 @@ for (const locale of ['en', 'zh-TW'] as const) {
     assert.equal(render()[5], zh ? '上下文：未知' : 'Context: unknown');
   });
 
+  test(`shows quota cached before its reset as unknown in ${locale}`, (t) => {
+    const store = new SqliteStore(':memory:');
+    t.after(() => store.close());
+    const quota: AgentQuota = {
+      secondary: {
+        usedPercent: 99,
+        windowDurationMins: 10_080,
+        resetsAt: localTime(13, 0) / 1_000,
+      },
+      rateLimitReachedType: 'seven_day',
+    };
+    const deps = dependencies(store, locale, { quota });
+    const line = (at: number) =>
+      statusCard(deps, chat, target, at)
+        .text.split('\n')
+        .find((text) => text.startsWith(zh ? '額度' : 'Quota'));
+    assert.equal(
+      line(localTime(12, 59)),
+      zh
+        ? '額度：每週剩 1%，13:00 重置 · 已達上限'
+        : 'Quota: weekly 1% left, resets 13:00 · limit reached',
+    );
+    assert.equal(
+      line(now),
+      zh
+        ? '額度：每週未知 · 已達上限'
+        : 'Quota: weekly unknown · limit reached',
+    );
+    delete quota.secondary!.usedPercent;
+    assert.equal(
+      line(localTime(12, 59)),
+      zh
+        ? '額度：每週未知 · 已達上限'
+        : 'Quota: weekly unknown · limit reached',
+    );
+    quota.secondary = {
+      usedPercent: 0,
+      windowDurationMins: 10_080,
+      resetsAt: localTime(14, 0) / 1_000,
+    };
+    delete quota.rateLimitReachedType;
+    assert.equal(
+      line(now),
+      zh
+        ? '額度：每週剩 100%，14:00 重置'
+        : 'Quota: weekly 100% left, resets 14:00',
+    );
+  });
+
   test(`formats uptime, dates and build information in ${locale}`, (t) => {
     const store = new SqliteStore(':memory:');
     t.after(() => store.close());

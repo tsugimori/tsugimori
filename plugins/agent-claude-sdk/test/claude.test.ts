@@ -517,7 +517,7 @@ test('Claude removes silent output segments and retains the first reason', async
   }
 });
 
-test('Claude caches only plan quota windows and merges sparse updates independently', async () => {
+test('Claude caches only plan quota windows and replaces each reported window', async () => {
   let quota: SDKRateLimitInfo;
   const agent = turnAgent(
     {
@@ -568,17 +568,29 @@ test('Claude caches only plan quota windows and merges sparse updates independen
     { primary, secondary },
   );
   assert.deepEqual(
-    await update({ rateLimitType: 'five_hour', status: 'rejected' }),
-    { primary, secondary, rateLimitReachedType: 'five_hour' },
+    await update({
+      rateLimitType: 'five_hour',
+      status: 'rejected',
+      resetsAt: primary.resetsAt,
+    }),
+    {
+      primary: { resetsAt: primary.resetsAt, windowDurationMins: 300 },
+      secondary,
+      rateLimitReachedType: 'five_hour',
+    },
   );
-  const nextSecondary = { ...secondary, resetsAt: 1_800_200_000 };
+  const nextSecondary = { resetsAt: 1_800_200_000, windowDurationMins: 10_080 };
   assert.deepEqual(
     await update({
       rateLimitType: 'seven_day',
       status: 'allowed',
       resetsAt: nextSecondary.resetsAt,
     }),
-    { primary, secondary: nextSecondary, rateLimitReachedType: 'five_hour' },
+    {
+      primary: { resetsAt: primary.resetsAt, windowDurationMins: 300 },
+      secondary: nextSecondary,
+      rateLimitReachedType: 'five_hour',
+    },
   );
   assert.deepEqual(
     await update({
@@ -586,8 +598,94 @@ test('Claude caches only plan quota windows and merges sparse updates independen
       status: 'allowed',
       utilization: 0,
     }),
-    { primary: { ...primary, usedPercent: 0 }, secondary: nextSecondary },
+    {
+      primary: { usedPercent: 0, windowDurationMins: 300 },
+      secondary: nextSecondary,
+    },
   );
+});
+
+test('Claude replaces a stale weekly quota with the next turn snapshot', async () => {
+  // Shapes copied from Claude CLI 0.3.329 stream output around an early reset.
+  let quota: SDKRateLimitInfo;
+  const agent = turnAgent(
+    {
+      async *query() {
+        yield frame({ type: 'rate_limit_event', rate_limit_info: quota });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const update = async (info: SDKRateLimitInfo) => {
+    quota = info;
+    await collect(agent.run(request(tmpdir()), io));
+    return agent.describeQuota();
+  };
+  const resetsAt = 1_897_310_800;
+  const weekly = (utilization: number, status: string) =>
+    ({ unifiedWindows: { seven_day: { utilization, resetsAt, status } } }) as {
+      unifiedWindows: unknown;
+    };
+  assert.deepEqual(
+    await update({
+      status: 'allowed_warning',
+      resetsAt,
+      rateLimitType: 'seven_day',
+      utilization: 0.99,
+      ...weekly(0.99, 'allowed_warning'),
+    }),
+    { secondary: { usedPercent: 99, resetsAt, windowDurationMins: 10_080 } },
+  );
+  assert.deepEqual(
+    await update({
+      status: 'rejected',
+      resetsAt,
+      rateLimitType: 'seven_day',
+      ...weekly(1, 'rejected'),
+    }),
+    {
+      secondary: { usedPercent: 100, resetsAt, windowDurationMins: 10_080 },
+      rateLimitReachedType: 'seven_day',
+    },
+  );
+  assert.deepEqual(
+    await update({
+      status: 'allowed',
+      resetsAt,
+      rateLimitType: 'seven_day',
+      ...weekly(0, 'allowed'),
+    }),
+    { secondary: { usedPercent: 0, resetsAt, windowDurationMins: 10_080 } },
+  );
+  assert.deepEqual(
+    await update({ status: 'allowed', resetsAt, rateLimitType: 'seven_day' }),
+    { secondary: { resetsAt, windowDurationMins: 10_080 } },
+  );
+});
+
+test('Claude stops reporting a reached limit once its window has reset', async (t) => {
+  const quota: SDKRateLimitInfo = {
+    status: 'rejected',
+    rateLimitType: 'seven_day',
+    resetsAt: 1_000,
+  };
+  const agent = turnAgent(
+    {
+      async *query() {
+        yield frame({ type: 'rate_limit_event', rate_limit_info: quota });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  await collect(agent.run(request(tmpdir()), io));
+  t.mock.method(Date, 'now', () => 999_000);
+  assert.equal(agent.describeQuota()?.rateLimitReachedType, 'seven_day');
+  t.mock.method(Date, 'now', () => 1_000_000);
+  assert.equal(agent.describeQuota()?.rateLimitReachedType, undefined);
 });
 
 test('Claude reports configured defaults and tracks SDK init metadata per session', async () => {
