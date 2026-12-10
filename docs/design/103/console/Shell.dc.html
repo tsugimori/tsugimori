@@ -67,7 +67,7 @@ body{margin:0}
 </header>
 
 <div style="display:{{drawerD}};position:absolute;top:48px;left:0;right:0;bottom:0;z-index:30">
-  <button type="button" onClick="{{toggleDrawer}}" aria-label="關閉選單" style="position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:rgba(17,13,15,0.45);cursor:pointer"></button>
+  <button type="button" onClick="{{toggleDrawer}}" aria-label="關閉選單" style="position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:var(--scrim);cursor:pointer"></button>
   <nav aria-label="主選單" style="position:absolute;top:0;left:0;bottom:0;width:300px;max-width:85%;box-sizing:border-box;background:var(--card);border-right:1px solid var(--line);overflow-y:auto;display:flex;flex-direction:column">
     <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
       <div style="border-bottom:1px solid var(--line)">
@@ -101,7 +101,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"current":{"editor":"enum","options":["overview","tasks","chats","develop","jobs","runner"],"default":"overview"},"mobile":{"editor":"boolean","default":false},"theme":{"editor":"enum","options":["light","dark","system"],"default":"system"},"workspace":{"editor":"text","default":"mikobot"},"drawer":{"editor":"boolean","default":false},"open":{"editor":"enum","options":["auto","ops","dev","both","none"],"default":"auto"},"pending":{"editor":"int","min":0,"max":99,"default":3},"collapseDev":{"editor":"boolean","default":false},"devMenu":{"editor":"boolean","default":false},"minH":{"editor":"text","default":"100vh"},"children":{"editor":null},"$preview":{"width":1440,"height":400}}'>
+<script type="text/x-dc" data-dc-script data-props='{"current":{"editor":"enum","options":["overview","tasks","chats","develop","jobs","runner"],"default":"overview"},"mobile":{"editor":"boolean","default":false},"theme":{"editor":"enum","options":["light","dark","system"],"default":"system"},"workspace":{"editor":"text","default":"mikobot"},"drawer":{"editor":"boolean","default":false},"open":{"editor":"enum","options":["auto","ops","dev","both","none"],"default":"auto"},"pending":{"editor":"int","min":0,"max":99,"default":3},"collapseDev":{"editor":"boolean","default":false},"devMenu":{"editor":"boolean","default":false},"minH":{"editor":"text","default":"100vh"},"runners":{"editor":null},"children":{"editor":null},"$preview":{"width":1440,"height":400}}'>
 class Component extends DCLogic {
   constructor(p) { super(p); this.state = { theme: null, drawer: null, open: null, devMenu: null }; }
   componentDidMount() { if (window.matchMedia) { this.mq = window.matchMedia('(prefers-color-scheme: dark)'); this.onMq = () => this.forceUpdate(); this.mq.addEventListener('change', this.onMq); } }
@@ -110,9 +110,9 @@ class Component extends DCLogic {
     const pref = this.state.theme || this.props.theme || 'system';
     const dark = pref === 'dark' || (pref === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
     const L = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priHover:'#b01f55', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', field:'#ffffff', code:'#f5f2f2',
-      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded' };
+      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded', scrim:'rgba(43,36,39,0.4)' };
     const D = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priHover:'#ffc9da', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', field:'#110d0f', code:'#110d0f',
-      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)' };
+      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)', scrim:'rgba(0,0,0,0.6)' };
     const t = Object.assign({}, dark ? D : L, { sans: 'Inter, "Noto Sans TC", system-ui, sans-serif', mono: '"JetBrains Mono", ui-monospace, Menlo, monospace' });
     const vars = Object.keys(t).map(k => '--' + k + ':' + t[k]).join(';');
     const m = !!this.props.mobile;
@@ -126,7 +126,7 @@ class Component extends DCLogic {
         badge: b ? String(pending) : '', badgeD: b ? 'inline-flex' : 'none', badgeAria: b ? ('待核准 ' + pending + ' 項') : '' };
     };
     const opsItems = [ mk('overview','總覽','Main.dc.html'), mk('tasks','任務','TasksMain.dc.html'), mk('chats','聊天室','ChatMain.dc.html', true) ];
-    const devItems = [ mk('develop','開發任務','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-FList', false, true), mk('jobs','工作','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-JList', false, true), mk('runner','Runner','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-RList', false, true) ];
+    const devItems = [ mk('develop','開發任務','FList.dc.html'), mk('jobs','工作','JList.dc.html'), mk('runner','Runner','RList.dc.html') ];
     const inDev = devItems.some(i => i.id === cur);
     const curItem = opsItems.concat(devItems).find(i => i.id === cur) || opsItems[0];
     const collapseDev = !!this.props.collapseDev;
@@ -148,7 +148,10 @@ class Component extends DCLogic {
       return { label, items, exp: exp ? 'true' : 'false', listD: exp ? 'flex' : 'none', rot: exp ? 'rotate(180deg)' : 'none', toggle: toggleGroup(id), badge: String(pending), badgeD: showBadge ? 'inline-flex' : 'none' };
     };
     const groups = [ grp('ops', '營運', opsItems, true), grp('dev', '開發', devItems, false) ];
-    const strip = [ { dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/2' }, { dot: t.warn, ring: 'none', label: 'tpe-02 額度暫停' }, { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: 'gcp-01 離線' } ];
+    // runners：各頁傳入 [{ label, tone: 'ok' | 'warn' | 'off' }]；沒傳就用預設 3 台
+    const defRunners = [ { label: 'tpe-01 空位 0/2', tone: 'ok' }, { label: 'tpe-02 · 1 個工作等額度', tone: 'warn' }, { label: 'gcp-01 離線', tone: 'off' } ];
+    const runners = Array.isArray(this.props.runners) && this.props.runners.length ? this.props.runners : defRunners;
+    const strip = runners.map(r => r.tone === 'off' ? { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: r.label } : { dot: r.tone === 'warn' ? t.warn : t.ok, ring: 'none', label: r.label });
     const kids = this.props.children;
     const hasKids = kids != null && !(Array.isArray(kids) && kids.length === 0);
     return { vars, workspace: this.props.workspace || 'mikobot', themeOpts, opsItems, devItems, groups, strip, clock: '15:02',

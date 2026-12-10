@@ -29,27 +29,13 @@ button:focus-visible,a:focus-visible,textarea:focus-visible,input:focus-visible{
 .jl:hover{background:var(--hover);text-decoration:none}.sub{font:600 12px/16px var(--sans);color:var(--mut);padding:10px 14px 6px;display:flex;gap:6px}
 </style>
 </helmet>
-<div style="{{vars}};font-family:var(--sans);background:var(--bg);color:var(--fg);min-height:100vh;display:flex;flex-direction:column">
-<header style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)">
-  <span style="display:flex;align-items:center;gap:6px;font:700 14px/20px var(--sans)"><span class="dot" style="background:var(--gold)"></span>任務台</span>
-  <nav aria-label="主選單" style="display:flex;gap:2px">
-    <a href="FList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">開發任務</a>
-    <a href="JList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">工作</a>
-    <a href="RList.dc.html" aria-current="page" style="padding:4px 8px;border-radius:4px;font:600 13px/20px var(--sans);background:var(--hl);color:var(--priTx);text-decoration:none">Runner</a>
-  </nav>
-  <div style="display:{{dFlex}};align-items:center;gap:12px;font:400 12px/16px var(--sans);color:var(--mut)">
-    <sc-for list="{{strip}}" as="r" hint-placeholder-count="3"><span style="display:flex;align-items:center;gap:5px"><span class="dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>{{r.label}}</span></sc-for>
-  </div>
-  <span style="flex:1"></span>
-  <div role="group" aria-label="主題" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
-    <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
-  </div>
-</header>
+<dc-import name="Shell" current="runner" mobile="{{shellMobile}}" theme="{{shellTheme}}" pending="{{pendingNum}}" runners="{{shellRunners}}" min-h="100vh" hint-size="100%,2200px">
+<div style="font-family:var(--sans);background:var(--bg);color:var(--fg);flex:1;display:flex;flex-direction:column">
 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:14px 16px 10px">
   <h1 style="margin:0;font:600 20px/28px var(--sans)">Runner</h1>
   <span style="display:{{sumD}};font:400 13px/20px var(--sans);color:var(--mut)">{{summary}}</span>
   <span style="flex:1"></span>
-  <span style="font:400 12px/16px var(--sans);color:var(--mut)">主程式版本 <span class="mono" style="color:var(--fg)">4f2a9d1</span> · 台北 15:02</span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut)">主程式版本 <span class="mono" style="color:var(--fg)">4f2a9d1</span></span>
   <span style="font:400 12px/16px var(--sans);color:var(--mut)">在聊天室用 <span class="mono" style="color:var(--fg)">/setup add runner</span> 新增，配對碼會私訊給 owner</span>
 </div>
 
@@ -122,30 +108,15 @@ button:focus-visible,a:focus-visible,textarea:focus-visible,input:focus-visible{
   </sc-for>
 </main>
 </div>
+</dc-import>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"fleet":{"editor":"enum","options":["three","one"],"default":"three"},"st":{"editor":"enum","options":["ok","empty","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":2200}}'>
 class Component extends DCLogic {
-  constructor(p) { super(p); this.state = { theme: null }; }
-  componentDidMount() { if (window.matchMedia) { this.mq = window.matchMedia('(prefers-color-scheme: dark)'); this.onMq = () => this.forceUpdate(); this.mq.addEventListener('change', this.onMq); } }
-  componentWillUnmount() { if (this.mq) this.mq.removeEventListener('change', this.onMq); }
-  theme() {
-    const pref = this.state.theme || this.props.theme || 'light';
-    const dark = pref === 'dark' || (pref === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
-    const L = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priHover:'#b01f55', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', field:'#ffffff', code:'#f5f2f2',
-      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded', scrim:'rgba(43,36,39,0.4)' };
-    const D = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priHover:'#ffc9da', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', field:'#110d0f', code:'#110d0f',
-      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)', scrim:'rgba(0,0,0,0.6)' };
-    const t = Object.assign({}, dark ? D : L, { sans: 'Inter, "Noto Sans TC", system-ui, sans-serif', mono: '"JetBrains Mono", ui-monospace, Menlo, monospace' });
-    const vars = Object.keys(t).map(k => '--' + k + ':' + t[k]).join(';');
-    const themeOpts = [['light','淺色'],['dark','深色'],['system','跟隨系統']].map(([v, label]) => { const on = pref === v; return { label, on: on ? 'true' : 'false', pick: () => this.setState({ theme: v }), bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut }; });
-    return { t, vars, themeOpts };
-  }
-  strip(t, fleet) {
-    const all = [ { dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/2' }, { dot: t.ok, ring: 'none', label: 'tpe-02 空位 0/2' }, { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: 'gcp-01 離線' } ];
-    return fleet === 'one' ? [{ dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/4' }] : all;
-  }
   renderVals() {
-    const { t, vars, themeOpts } = this.theme();
+    // 顏色一律用 Shell 提供的 CSS 變數，Shell 切換主題時內容跟著換
+    const t = {}; 'bg card hover line line2 fg mut pri priHover priTx priOn hl gold field code ok okBg run runBg warn warnBg bad badBg wait waitBg neu neuBg scrim'.split(' ').forEach(k => { t[k] = 'var(--' + k + ')'; });
+    // 待核准數跟聊天室假資料一致：家庭群組 1＋個人私訊 2
+    const pendingNum = 1 + 2;
     const m = !!this.props.mobile, st = this.props.st || 'ok', fleet = this.props.fleet || 'three';
     const S = { '執行中':'t-run', '等你回答':'t-wait', '等額度':'t-warn', '排隊中':'t-neu', '完成':'t-ok', '失敗':'t-bad', '取消':'t-neu', '中斷':'t-bad', '逾時':'t-bad' };
     const J = (id, name, tk, status, time, reason) => ({ id, name, tk, tkColor: tk === '—' ? t.mut : t.priTx, status, cls: S[status], time, reason: reason || '', reasonD: reason ? 'block' : 'none',
@@ -207,7 +178,11 @@ class Component extends DCLogic {
     const runners = st !== 'ok' ? [] : fleet === 'one' ? [tpe01] : [tpe01, tpe02, gcp];
     const sh = (c, d) => c ? (d || 'block') : 'none';
     const summary = fleet === 'one' ? '1 台 · 連線 1 · 空位 0／4' : '3 台 · 連線 2 · 離線 1 · 空位 0／4 · 排隊中 1';
-    return { vars, themeOpts, runners, strip: this.strip(t, fleet), dFlex: m ? 'none' : 'flex', summary, sumD: st === 'ok' ? 'inline' : 'none',
+    // 頂列 runner 狀態照這頁的 runner 資料：3 台時 tpe-02 有 1 個工作等額度；1 台時 tpe-01 空位 0/4、1 個工作等額度；空狀態沒有 runner
+    const shellRunners = st === 'empty' ? [ { label: '沒有連上的 runner', tone: 'off' } ]
+      : fleet === 'one' ? [ { label: 'tpe-01 空位 0/4 · 1 個工作等額度', tone: 'ok' } ]
+      : [ { label: 'tpe-01 空位 0/2', tone: 'ok' }, { label: 'tpe-02 · 1 個工作等額度', tone: 'warn' }, { label: 'gcp-01 離線', tone: 'off' } ];
+    return { shellMobile: !!this.props.mobile, shellTheme: this.props.theme || 'light', shellRunners, pendingNum, runners, summary, sumD: st === 'ok' ? 'inline' : 'none',
       errD: sh(st === 'error', 'flex'), emptyD: sh(st === 'empty'), loadD: sh(st === 'loading', 'flex'), skPanels: [{},{}],
       cols: m ? 'minmax(0,1fr)' : 'minmax(0,1fr) minmax(0,1fr)', colLine: m ? '0' : '1px solid var(--line)', colTop: m ? '1px solid var(--line)' : '0' };
   }

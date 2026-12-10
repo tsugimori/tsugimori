@@ -1,1683 +1,2585 @@
 {
-  "v": 3,
-  "createdOnFiles": {
-    "v": 1,
-    "at": "2026-12-10T09:52:23Z"
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-10T09:52:23Z"
+ },
+ "title": "後台設計稿（總覽／任務／聊天室／開發：/develop、工作、Runner）",
+ "launch": {
+  "view": "canvas",
+  "page": "overview"
+ },
+ "pages": [
+  {
+   "id": "nav",
+   "name": "導覽"
   },
-  "title": "後台其他頁設計稿（總覽／任務／task 單頁／聊天室）",
-  "launch": {
-    "view": "canvas",
-    "page": "overview"
+  {
+   "id": "overview",
+   "name": "總覽"
   },
-  "pages": [
-    {
-      "id": "nav",
-      "name": "導覽"
-    },
-    {
-      "id": "overview",
-      "name": "總覽"
-    },
-    {
-      "id": "tasks",
-      "name": "任務列表"
-    },
-    {
-      "id": "task",
-      "name": "task 單頁"
-    },
-    {
-      "id": "chat",
-      "name": "聊天室"
-    }
-  ],
-  "boards": {
-    "Main.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 1700,
-      "page": "overview",
-      "title": "總覽・桌機 1440",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "OverviewMobile.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 390,
-      "h": 2500,
-      "page": "overview",
-      "title": "總覽・手機 390",
-      "is_interactive": true
-    },
-    "OverviewDark.dc.html": {
-      "x": 1990,
-      "y": 0,
-      "w": 1440,
-      "h": 1850,
-      "page": "overview",
-      "title": "總覽・深色",
-      "is_interactive": true
-    },
-    "OverviewMobileDark.dc.html": {
-      "x": 3510,
-      "y": 0,
-      "w": 390,
-      "h": 2500,
-      "page": "overview",
-      "title": "總覽・手機深色",
-      "is_interactive": true
-    },
-    "OverviewHealthy.dc.html": {
-      "x": 0,
-      "y": 2620,
-      "w": 1440,
-      "h": 1450,
-      "page": "overview",
-      "title": "總覽・全部正常",
-      "is_interactive": true
-    },
-    "OverviewEmpty.dc.html": {
-      "x": 1520,
-      "y": 2620,
-      "w": 1440,
-      "h": 1000,
-      "page": "overview",
-      "title": "總覽・空（新工作區）",
-      "is_interactive": true
-    },
-    "OverviewLoading.dc.html": {
-      "x": 3040,
-      "y": 2620,
-      "w": 1440,
-      "h": 1100,
-      "page": "overview",
-      "title": "總覽・載入中",
-      "is_interactive": true
-    },
-    "OverviewError.dc.html": {
-      "x": 4560,
-      "y": 2620,
-      "w": 1440,
-      "h": 700,
-      "page": "overview",
-      "title": "總覽・錯誤",
-      "is_interactive": true
-    },
-    "Overview.dc.html": {
-      "x": 0,
-      "y": 4190,
-      "w": 1440,
-      "h": 1700,
-      "page": "overview",
-      "title": "Overview 元件（theme／st／mobile／health）",
-      "is_interactive": true
-    },
-    "Nav.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1720,
-      "h": 1720,
-      "page": "nav",
-      "title": "導覽：桌機頂部選單＋手機抽屜",
-      "is_interactive": true
-    },
-    "Shell.dc.html": {
-      "x": 1800,
-      "y": 0,
-      "w": 1440,
-      "h": 400,
-      "page": "nav",
-      "title": "Shell 共用外框元件（current／mobile／theme／drawer／open）",
-      "is_interactive": true
-    },
-    "TasksMain.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 1900,
-      "page": "tasks",
-      "title": "任務列表・桌機",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "TasksMobile.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 390,
-      "h": 3720,
-      "page": "tasks",
-      "title": "任務列表・手機（篩選抽屜關）",
-      "is_interactive": true
-    },
-    "TasksMobileFilters.dc.html": {
-      "x": 1990,
-      "y": 0,
-      "w": 390,
-      "h": 844,
-      "page": "tasks",
-      "title": "任務列表・手機篩選抽屜開",
-      "is_interactive": true
-    },
-    "TasksDark.dc.html": {
-      "x": 2460,
-      "y": 0,
-      "w": 1440,
-      "h": 1900,
-      "page": "tasks",
-      "title": "任務列表・深色",
-      "is_interactive": true
-    },
-    "TasksEmpty.dc.html": {
-      "x": 0,
-      "y": 3840,
-      "w": 1440,
-      "h": 640,
-      "page": "tasks",
-      "title": "任務列表・空（篩選後沒結果）",
-      "is_interactive": true
-    },
-    "TasksLoading.dc.html": {
-      "x": 1520,
-      "y": 3840,
-      "w": 1440,
-      "h": 800,
-      "page": "tasks",
-      "title": "任務列表・載入中",
-      "is_interactive": true
-    },
-    "TasksInvalid.dc.html": {
-      "x": 3040,
-      "y": 3840,
-      "w": 1440,
-      "h": 700,
-      "page": "tasks",
-      "title": "任務列表・錯誤：篩選條件有誤",
-      "is_interactive": true
-    },
-    "TasksError.dc.html": {
-      "x": 4560,
-      "y": 3840,
-      "w": 1440,
-      "h": 650,
-      "page": "tasks",
-      "title": "任務列表・錯誤：載入失敗",
-      "is_interactive": true
-    },
-    "Tasks.dc.html": {
-      "x": 0,
-      "y": 4760,
-      "w": 1440,
-      "h": 1900,
-      "page": "tasks",
-      "title": "Tasks 元件（theme／st／mobile／filters）",
-      "is_interactive": true
-    },
-    "Task.dc.html": {
-      "x": 0,
-      "y": 9190,
-      "w": 1440,
-      "h": 3850,
-      "page": "task",
-      "title": "Task 元件（theme／st／mobile／task）",
-      "is_interactive": true
-    },
-    "TaskMain.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 3850,
-      "page": "task",
-      "title": "task 單頁・完成（有瀏覽器對外連線）",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "TaskSilent.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 1440,
-      "h": 2000,
-      "page": "task",
-      "title": "task 單頁・沒有回覆",
-      "is_interactive": true
-    },
-    "TaskMobile.dc.html": {
-      "x": 3040,
-      "y": 0,
-      "w": 390,
-      "h": 5500,
-      "page": "task",
-      "title": "task 單頁・手機",
-      "is_interactive": true
-    },
-    "TaskMobileSilent.dc.html": {
-      "x": 3510,
-      "y": 0,
-      "w": 390,
-      "h": 3300,
-      "page": "task",
-      "title": "task 單頁・手機沒有回覆",
-      "is_interactive": true
-    },
-    "TaskDark.dc.html": {
-      "x": 3980,
-      "y": 0,
-      "w": 1440,
-      "h": 3850,
-      "page": "task",
-      "title": "task 單頁・深色",
-      "is_interactive": true
-    },
-    "TaskLoading.dc.html": {
-      "x": 0,
-      "y": 5620,
-      "w": 1440,
-      "h": 960,
-      "page": "task",
-      "title": "task 單頁・載入中",
-      "is_interactive": true
-    },
-    "TaskNotFound.dc.html": {
-      "x": 1520,
-      "y": 5620,
-      "w": 1440,
-      "h": 560,
-      "page": "task",
-      "title": "task 單頁・找不到",
-      "is_interactive": true
-    },
-    "TaskError.dc.html": {
-      "x": 3040,
-      "y": 5620,
-      "w": 1440,
-      "h": 480,
-      "page": "task",
-      "title": "task 單頁・載入失敗",
-      "is_interactive": true
-    },
-    "TaskTraceError.dc.html": {
-      "x": 4560,
-      "y": 5620,
-      "w": 1440,
-      "h": 3450,
-      "page": "task",
-      "title": "task 單頁・追蹤區載入失敗",
-      "is_interactive": true
-    },
-    "ChatMain.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 3820,
-      "page": "chat",
-      "title": "聊天室・桌機（owner）",
-      "expand": "fill",
-      "is_interactive": true
-    },
-    "ChatNoSelect.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 1440,
-      "h": 760,
-      "page": "chat",
-      "title": "聊天室・未選聊天室",
-      "is_interactive": true
-    },
-    "ChatTasks.dc.html": {
-      "x": 3040,
-      "y": 0,
-      "w": 1440,
-      "h": 1220,
-      "page": "chat",
-      "title": "聊天室・任務分頁",
-      "is_interactive": true
-    },
-    "ChatMobile.dc.html": {
-      "x": 4560,
-      "y": 0,
-      "w": 390,
-      "h": 4000,
-      "page": "chat",
-      "title": "聊天室・手機（owner）",
-      "is_interactive": true
-    },
-    "ChatMobileDetails.dc.html": {
-      "x": 5030,
-      "y": 0,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・手機詳情抽屜",
-      "is_interactive": true
-    },
-    "ChatDark.dc.html": {
-      "x": 0,
-      "y": 4120,
-      "w": 1440,
-      "h": 3820,
-      "page": "chat",
-      "title": "聊天室・深色（owner）",
-      "is_interactive": true
-    },
-    "ChatEmpty.dc.html": {
-      "x": 1520,
-      "y": 4120,
-      "w": 1440,
-      "h": 1080,
-      "page": "chat",
-      "title": "聊天室・空（這個聊天室沒有訊息）",
-      "is_interactive": true
-    },
-    "ChatNoRooms.dc.html": {
-      "x": 3040,
-      "y": 4120,
-      "w": 1440,
-      "h": 500,
-      "page": "chat",
-      "title": "聊天室・沒有聊天室",
-      "is_interactive": true
-    },
-    "ChatLoading.dc.html": {
-      "x": 4560,
-      "y": 4120,
-      "w": 1440,
-      "h": 940,
-      "page": "chat",
-      "title": "聊天室・載入中",
-      "is_interactive": true
-    },
-    "ChatError.dc.html": {
-      "x": 6080,
-      "y": 4120,
-      "w": 1440,
-      "h": 760,
-      "page": "chat",
-      "title": "聊天室・錯誤",
-      "is_interactive": true
-    },
-    "Chat.dc.html": {
-      "x": 0,
-      "y": 8060,
-      "w": 1440,
-      "h": 3820,
-      "page": "chat",
-      "title": "Chat 元件",
-      "is_interactive": true
-    },
-    "ChatViewer.dc.html": {
-      "x": 0,
-      "y": 12000,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・viewer（不能傳指令）",
-      "is_interactive": true
-    },
-    "ChatViewerFull.dc.html": {
-      "x": 0,
-      "y": 13120,
-      "w": 1440,
-      "h": 3470,
-      "page": "chat",
-      "title": "聊天室・viewer・桌機全頁",
-      "is_interactive": true
-    },
-    "ChatViewerMobile.dc.html": {
-      "x": 1520,
-      "y": 13120,
-      "w": 390,
-      "h": 3900,
-      "page": "chat",
-      "title": "聊天室・viewer・手機",
-      "is_interactive": true
-    },
-    "ChatMobileDark.dc.html": {
-      "x": 1990,
-      "y": 13120,
-      "w": 390,
-      "h": 4250,
-      "page": "chat",
-      "title": "聊天室・手機深色（owner）",
-      "is_interactive": true
-    },
-    "ChatViewerDark.dc.html": {
-      "x": 2460,
-      "y": 13120,
-      "w": 1440,
-      "h": 3470,
-      "page": "chat",
-      "title": "聊天室・viewer・深色",
-      "is_interactive": true
-    },
-    "ChatNotAllowlisted.dc.html": {
-      "x": 3980,
-      "y": 13120,
-      "w": 1440,
-      "h": 2150,
-      "page": "chat",
-      "title": "聊天室・不在白名單（owner・可重新觸發）",
-      "is_interactive": true
-    },
-    "ChatNotAllowlistedMobile.dc.html": {
-      "x": 5500,
-      "y": 13120,
-      "w": 390,
-      "h": 1200,
-      "page": "chat",
-      "title": "聊天室・不在白名單・手機（owner）",
-      "is_interactive": true
-    },
-    "ChatApproveOk.dc.html": {
-      "x": 0,
-      "y": 17490,
-      "w": 1440,
-      "h": 3890,
-      "page": "chat",
-      "title": "聊天室・同意・成功",
-      "is_interactive": true
-    },
-    "ChatApproveFail.dc.html": {
-      "x": 1520,
-      "y": 17490,
-      "w": 1440,
-      "h": 4350,
-      "page": "chat",
-      "title": "聊天室・同意・失敗（已逾時）",
-      "is_interactive": true
-    },
-    "ChatRejectConfirm.dc.html": {
-      "x": 3040,
-      "y": 17490,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・拒絕・確認框",
-      "is_interactive": true
-    },
-    "ChatRejectOk.dc.html": {
-      "x": 4560,
-      "y": 17490,
-      "w": 1440,
-      "h": 3890,
-      "page": "chat",
-      "title": "聊天室・拒絕・成功",
-      "is_interactive": true
-    },
-    "ChatRejectFail.dc.html": {
-      "x": 6080,
-      "y": 17490,
-      "w": 1440,
-      "h": 4350,
-      "page": "chat",
-      "title": "聊天室・拒絕・失敗",
-      "is_interactive": true
-    },
-    "ChatSchedPauseOk.dc.html": {
-      "x": 7600,
-      "y": 17490,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・排程暫停・成功",
-      "is_interactive": true
-    },
-    "ChatSchedPauseFail.dc.html": {
-      "x": 9120,
-      "y": 17490,
-      "w": 1440,
-      "h": 4420,
-      "page": "chat",
-      "title": "聊天室・排程暫停・失敗",
-      "is_interactive": true
-    },
-    "ChatSchedResumeOk.dc.html": {
-      "x": 10640,
-      "y": 17490,
-      "w": 1440,
-      "h": 4230,
-      "page": "chat",
-      "title": "聊天室・排程恢復・成功",
-      "is_interactive": true
-    },
-    "ChatSchedResumeFail.dc.html": {
-      "x": 12160,
-      "y": 17490,
-      "w": 1440,
-      "h": 4430,
-      "page": "chat",
-      "title": "聊天室・排程恢復・失敗",
-      "is_interactive": true
-    },
-    "ChatSchedCancelConfirm.dc.html": {
-      "x": 13680,
-      "y": 17490,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・取消排程・確認框",
-      "is_interactive": true
-    },
-    "ChatSchedCancelOk.dc.html": {
-      "x": 15200,
-      "y": 17490,
-      "w": 1440,
-      "h": 4160,
-      "page": "chat",
-      "title": "聊天室・取消排程・成功",
-      "is_interactive": true
-    },
-    "ChatSchedCancelFail.dc.html": {
-      "x": 16720,
-      "y": 17490,
-      "w": 1440,
-      "h": 4400,
-      "page": "chat",
-      "title": "聊天室・取消排程・失敗",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmGlobal.dc.html": {
-      "x": 18240,
-      "y": 17490,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（全域）",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmOperator.dc.html": {
-      "x": 19760,
-      "y": 17490,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（/operator）",
-      "is_interactive": true
-    },
-    "ChatRevokeOk.dc.html": {
-      "x": 21280,
-      "y": 17490,
-      "w": 1440,
-      "h": 4000,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・成功",
-      "is_interactive": true
-    },
-    "ChatRevokeFail.dc.html": {
-      "x": 22800,
-      "y": 17490,
-      "w": 1440,
-      "h": 4340,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・失敗",
-      "is_interactive": true
-    },
-    "ChatAllowRemoveOk.dc.html": {
-      "x": 24320,
-      "y": 17490,
-      "w": 1440,
-      "h": 4340,
-      "page": "chat",
-      "title": "聊天室・白名單・移出成功",
-      "is_interactive": true
-    },
-    "ChatAllowAddOk.dc.html": {
-      "x": 25840,
-      "y": 17490,
-      "w": 1440,
-      "h": 2130,
-      "page": "chat",
-      "title": "聊天室・白名單・加入成功",
-      "is_interactive": true
-    },
-    "ChatAllowFail.dc.html": {
-      "x": 27360,
-      "y": 17490,
-      "w": 1440,
-      "h": 4370,
-      "page": "chat",
-      "title": "聊天室・白名單・變更失敗",
-      "is_interactive": true
-    },
-    "ChatRetriggerRunning.dc.html": {
-      "x": 28880,
-      "y": 17490,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・執行中",
-      "is_interactive": true
-    },
-    "ChatRetriggerOk.dc.html": {
-      "x": 30400,
-      "y": 17490,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・成功",
-      "is_interactive": true
-    },
-    "ChatRetriggerFail.dc.html": {
-      "x": 31920,
-      "y": 17490,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・失敗",
-      "is_interactive": true
-    },
-    "ChatRetriggerOkAllowed.dc.html": {
-      "x": 33440,
-      "y": 17490,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・成功（白名單・家庭群組被略過的訊息）",
-      "is_interactive": true
-    },
-    "ChatApproveOkMobile.dc.html": {
-      "x": 0,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・同意・成功・手機",
-      "is_interactive": true
-    },
-    "ChatApproveFailMobile.dc.html": {
-      "x": 470,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・同意・失敗（已逾時）・手機",
-      "is_interactive": true
-    },
-    "ChatRejectConfirmMobile.dc.html": {
-      "x": 940,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・確認框・手機",
-      "is_interactive": true
-    },
-    "ChatRejectOkMobile.dc.html": {
-      "x": 1410,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・成功・手機",
-      "is_interactive": true
-    },
-    "ChatRejectFailMobile.dc.html": {
-      "x": 1880,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatSchedPauseOkMobile.dc.html": {
-      "x": 2350,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程暫停・成功・手機",
-      "is_interactive": true
-    },
-    "ChatSchedPauseFailMobile.dc.html": {
-      "x": 2820,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程暫停・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatSchedResumeOkMobile.dc.html": {
-      "x": 3290,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程恢復・成功・手機",
-      "is_interactive": true
-    },
-    "ChatSchedResumeFailMobile.dc.html": {
-      "x": 3760,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程恢復・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatSchedCancelConfirmMobile.dc.html": {
-      "x": 4230,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・確認框・手機",
-      "is_interactive": true
-    },
-    "ChatSchedCancelOkMobile.dc.html": {
-      "x": 4700,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・成功・手機",
-      "is_interactive": true
-    },
-    "ChatSchedCancelFailMobile.dc.html": {
-      "x": 5170,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmGlobalMobile.dc.html": {
-      "x": 5640,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（全域）・手機",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmOperatorMobile.dc.html": {
-      "x": 6110,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（/operator）・手機",
-      "is_interactive": true
-    },
-    "ChatRevokeOkMobile.dc.html": {
-      "x": 6580,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・成功・手機",
-      "is_interactive": true
-    },
-    "ChatRevokeFailMobile.dc.html": {
-      "x": 7050,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatAllowRemoveOkMobile.dc.html": {
-      "x": 7520,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・移出成功・手機",
-      "is_interactive": true
-    },
-    "ChatAllowAddOkMobile.dc.html": {
-      "x": 7990,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・加入成功・手機",
-      "is_interactive": true
-    },
-    "ChatAllowFailMobile.dc.html": {
-      "x": 8460,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・變更失敗・手機",
-      "is_interactive": true
-    },
-    "ChatRetriggerRunningMobile.dc.html": {
-      "x": 8930,
-      "y": 22040,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・重新觸發・執行中・手機",
-      "is_interactive": true
-    },
-    "ChatRetriggerOkMobile.dc.html": {
-      "x": 9400,
-      "y": 22040,
-      "w": 390,
-      "h": 910,
-      "page": "chat",
-      "title": "聊天室・重新觸發・成功・手機",
-      "is_interactive": true
-    },
-    "ChatRetriggerFailMobile.dc.html": {
-      "x": 9870,
-      "y": 22040,
-      "w": 390,
-      "h": 1110,
-      "page": "chat",
-      "title": "聊天室・重新觸發・失敗・手機",
-      "is_interactive": true
-    },
-    "ChatRejectConfirmDark.dc.html": {
-      "x": 0,
-      "y": 23270,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・拒絕・確認框・深色",
-      "is_interactive": true
-    },
-    "ChatApproveOkDark.dc.html": {
-      "x": 1520,
-      "y": 23270,
-      "w": 1440,
-      "h": 3890,
-      "page": "chat",
-      "title": "聊天室・同意・成功・深色",
-      "is_interactive": true
-    },
-    "ChatApproveFailDark.dc.html": {
-      "x": 3040,
-      "y": 23270,
-      "w": 1440,
-      "h": 4350,
-      "page": "chat",
-      "title": "聊天室・同意・失敗（已逾時）・深色",
-      "is_interactive": true
-    },
-    "ChatAllowRemoveOkDark.dc.html": {
-      "x": 4560,
-      "y": 23270,
-      "w": 1440,
-      "h": 4340,
-      "page": "chat",
-      "title": "聊天室・白名單・移出成功・深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerOkDark.dc.html": {
-      "x": 6080,
-      "y": 23270,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・成功・深色",
-      "is_interactive": true
-    },
-    "ChatRejectConfirmMobileDark.dc.html": {
-      "x": 7600,
-      "y": 23270,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・確認框・手機深色",
-      "is_interactive": true
-    },
-    "ChatApproveOkMobileDark.dc.html": {
-      "x": 8070,
-      "y": 23270,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・同意・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatApproveFailMobileDark.dc.html": {
-      "x": 8540,
-      "y": 23270,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・同意・失敗（已逾時）・手機深色",
-      "is_interactive": true
-    },
-    "TaskPruned.dc.html": {
-      "x": 0,
-      "y": 13160,
-      "w": 1440,
-      "h": 2900,
-      "page": "task",
-      "title": "task 單頁・紀錄已精簡",
-      "is_interactive": true
-    },
-    "TaskPrunedMobile.dc.html": {
-      "x": 1520,
-      "y": 13160,
-      "w": 390,
-      "h": 4700,
-      "page": "task",
-      "title": "task 單頁・紀錄已精簡・手機",
-      "is_interactive": true
-    },
-    "ChatQ11Pending.dc.html": {
-      "x": 0,
-      "y": 27740,
-      "w": 1440,
-      "h": 2650,
-      "title": "聊天室・Q11 重新觸發・待核准",
-      "page": "chat"
-    },
-    "ChatQ11ApproveOk.dc.html": {
-      "x": 1520,
-      "y": 27740,
-      "w": 1440,
-      "h": 2300,
-      "title": "聊天室・Q11 重新觸發・同意・成功",
-      "page": "chat"
-    },
-    "ChatQ11ApproveFail.dc.html": {
-      "x": 3040,
-      "y": 27740,
-      "w": 1440,
-      "h": 2700,
-      "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）",
-      "page": "chat"
-    },
-    "ChatQ11PendingViewer.dc.html": {
-      "x": 4560,
-      "y": 27740,
-      "w": 1440,
-      "h": 2600,
-      "title": "聊天室・Q11 重新觸發・待核准・viewer",
-      "page": "chat"
-    },
-    "ChatQ11PendingMobile.dc.html": {
-      "x": 0,
-      "y": 30560,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・待核准・手機",
-      "page": "chat"
-    },
-    "ChatQ11ApproveOkMobile.dc.html": {
-      "x": 470,
-      "y": 30560,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・同意・成功・手機",
-      "page": "chat"
-    },
-    "ChatQ11ApproveFailMobile.dc.html": {
-      "x": 940,
-      "y": 30560,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機",
-      "page": "chat"
-    },
-    "ChatQ11PendingViewerMobile.dc.html": {
-      "x": 1410,
-      "y": 30560,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・待核准・viewer・手機",
-      "page": "chat"
-    },
-    "ChatQ11PendingDark.dc.html": {
-      "x": 0,
-      "y": 31524,
-      "w": 1440,
-      "h": 2650,
-      "title": "聊天室・Q11 重新觸發・待核准・深色",
-      "page": "chat"
-    },
-    "ChatQ11ApproveOkDark.dc.html": {
-      "x": 1520,
-      "y": 31524,
-      "w": 1440,
-      "h": 2300,
-      "title": "聊天室・Q11 重新觸發・同意・成功・深色",
-      "page": "chat"
-    },
-    "ChatQ11ApproveFailDark.dc.html": {
-      "x": 3040,
-      "y": 31524,
-      "w": 1440,
-      "h": 2700,
-      "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・深色",
-      "page": "chat"
-    },
-    "ChatQ11PendingViewerDark.dc.html": {
-      "x": 4560,
-      "y": 31524,
-      "w": 1440,
-      "h": 2600,
-      "title": "聊天室・Q11 重新觸發・待核准・viewer・深色",
-      "page": "chat"
-    },
-    "ChatQ11PendingMobileDark.dc.html": {
-      "x": 0,
-      "y": 34344,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・待核准・手機深色",
-      "page": "chat"
-    },
-    "ChatQ11ApproveOkMobileDark.dc.html": {
-      "x": 470,
-      "y": 34344,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・同意・成功・手機深色",
-      "page": "chat"
-    },
-    "ChatQ11ApproveFailMobileDark.dc.html": {
-      "x": 940,
-      "y": 34344,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機深色",
-      "page": "chat"
-    },
-    "ChatQ11PendingViewerMobileDark.dc.html": {
-      "x": 1410,
-      "y": 34344,
-      "w": 390,
-      "h": 844,
-      "title": "聊天室・Q11 重新觸發・待核准・viewer・手機深色",
-      "page": "chat"
-    },
-    "ChatRejectOkDark.dc.html": {
-      "x": 0,
-      "y": 35308,
-      "w": 1440,
-      "h": 3890,
-      "page": "chat",
-      "title": "聊天室・拒絕・成功・深色",
-      "is_interactive": true
-    },
-    "ChatRejectFailDark.dc.html": {
-      "x": 1520,
-      "y": 35308,
-      "w": 1440,
-      "h": 4350,
-      "page": "chat",
-      "title": "聊天室・拒絕・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatSchedPauseOkDark.dc.html": {
-      "x": 3040,
-      "y": 35308,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・排程暫停・成功・深色",
-      "is_interactive": true
-    },
-    "ChatSchedPauseFailDark.dc.html": {
-      "x": 4560,
-      "y": 35308,
-      "w": 1440,
-      "h": 4420,
-      "page": "chat",
-      "title": "聊天室・排程暫停・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatSchedResumeOkDark.dc.html": {
-      "x": 6080,
-      "y": 35308,
-      "w": 1440,
-      "h": 4230,
-      "page": "chat",
-      "title": "聊天室・排程恢復・成功・深色",
-      "is_interactive": true
-    },
-    "ChatSchedResumeFailDark.dc.html": {
-      "x": 7600,
-      "y": 35308,
-      "w": 1440,
-      "h": 4430,
-      "page": "chat",
-      "title": "聊天室・排程恢復・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelConfirmDark.dc.html": {
-      "x": 9120,
-      "y": 35308,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・取消排程・確認框・深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelOkDark.dc.html": {
-      "x": 10640,
-      "y": 35308,
-      "w": 1440,
-      "h": 4160,
-      "page": "chat",
-      "title": "聊天室・取消排程・成功・深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelFailDark.dc.html": {
-      "x": 12160,
-      "y": 35308,
-      "w": 1440,
-      "h": 4400,
-      "page": "chat",
-      "title": "聊天室・取消排程・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmGlobalDark.dc.html": {
-      "x": 13680,
-      "y": 35308,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（全域）・深色",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmOperatorDark.dc.html": {
-      "x": 15200,
-      "y": 35308,
-      "w": 1440,
-      "h": 4290,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（/operator）・深色",
-      "is_interactive": true
-    },
-    "ChatRevokeOkDark.dc.html": {
-      "x": 16720,
-      "y": 35308,
-      "w": 1440,
-      "h": 4000,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・成功・深色",
-      "is_interactive": true
-    },
-    "ChatRevokeFailDark.dc.html": {
-      "x": 18240,
-      "y": 35308,
-      "w": 1440,
-      "h": 4340,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatAllowAddOkDark.dc.html": {
-      "x": 19760,
-      "y": 35308,
-      "w": 1440,
-      "h": 2130,
-      "page": "chat",
-      "title": "聊天室・白名單・加入成功・深色",
-      "is_interactive": true
-    },
-    "ChatAllowFailDark.dc.html": {
-      "x": 21280,
-      "y": 35308,
-      "w": 1440,
-      "h": 4370,
-      "page": "chat",
-      "title": "聊天室・白名單・變更失敗・深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerRunningDark.dc.html": {
-      "x": 22800,
-      "y": 35308,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・執行中・深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerFailDark.dc.html": {
-      "x": 24320,
-      "y": 35308,
-      "w": 1440,
-      "h": 1000,
-      "page": "chat",
-      "title": "聊天室・重新觸發・失敗・深色",
-      "is_interactive": true
-    },
-    "ChatRejectOkMobileDark.dc.html": {
-      "x": 0,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatRejectFailMobileDark.dc.html": {
-      "x": 470,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・拒絕・失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedPauseOkMobileDark.dc.html": {
-      "x": 940,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程暫停・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedPauseFailMobileDark.dc.html": {
-      "x": 1410,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程暫停・失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedResumeOkMobileDark.dc.html": {
-      "x": 1880,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程恢復・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedResumeFailMobileDark.dc.html": {
-      "x": 2350,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・排程恢復・失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelConfirmMobileDark.dc.html": {
-      "x": 2820,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・確認框・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelOkMobileDark.dc.html": {
-      "x": 3290,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatSchedCancelFailMobileDark.dc.html": {
-      "x": 3760,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・取消排程・失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmGlobalMobileDark.dc.html": {
-      "x": 4230,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（全域）・手機深色",
-      "is_interactive": true
-    },
-    "ChatRevokeConfirmOperatorMobileDark.dc.html": {
-      "x": 4700,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・確認框（/operator）・手機深色",
-      "is_interactive": true
-    },
-    "ChatRevokeOkMobileDark.dc.html": {
-      "x": 5170,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatRevokeFailMobileDark.dc.html": {
-      "x": 5640,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・撤銷授權・失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatAllowRemoveOkMobileDark.dc.html": {
-      "x": 6110,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・移出成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatAllowAddOkMobileDark.dc.html": {
-      "x": 6580,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・加入成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatAllowFailMobileDark.dc.html": {
-      "x": 7050,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・白名單・變更失敗・手機深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerRunningMobileDark.dc.html": {
-      "x": 7520,
-      "y": 39858,
-      "w": 390,
-      "h": 844,
-      "page": "chat",
-      "title": "聊天室・重新觸發・執行中・手機深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerOkMobileDark.dc.html": {
-      "x": 7990,
-      "y": 39858,
-      "w": 390,
-      "h": 910,
-      "page": "chat",
-      "title": "聊天室・重新觸發・成功・手機深色",
-      "is_interactive": true
-    },
-    "ChatRetriggerFailMobileDark.dc.html": {
-      "x": 8460,
-      "y": 39858,
-      "w": 390,
-      "h": 1110,
-      "page": "chat",
-      "title": "聊天室・重新觸發・失敗・手機深色",
-      "is_interactive": true
-    }
+  {
+   "id": "tasks",
+   "name": "任務列表"
   },
-  "order": [
-    "Main.dc.html",
-    "Shell.dc.html",
-    "Overview.dc.html",
-    "Nav.dc.html",
-    "OverviewMobile.dc.html",
-    "OverviewDark.dc.html",
-    "OverviewMobileDark.dc.html",
-    "OverviewHealthy.dc.html",
-    "OverviewEmpty.dc.html",
-    "OverviewLoading.dc.html",
-    "OverviewError.dc.html",
-    "Tasks.dc.html",
-    "TasksMain.dc.html",
-    "TasksMobile.dc.html",
-    "TasksMobileFilters.dc.html",
-    "TasksDark.dc.html",
-    "TasksEmpty.dc.html",
-    "TasksLoading.dc.html",
-    "TasksInvalid.dc.html",
-    "TasksError.dc.html",
-    "Task.dc.html",
-    "TaskMain.dc.html",
-    "TaskSilent.dc.html",
-    "TaskMobile.dc.html",
-    "TaskMobileSilent.dc.html",
-    "TaskDark.dc.html",
-    "TaskLoading.dc.html",
-    "TaskNotFound.dc.html",
-    "TaskError.dc.html",
-    "TaskTraceError.dc.html",
-    "Chat.dc.html",
-    "ChatMain.dc.html",
-    "ChatNoSelect.dc.html",
-    "ChatTasks.dc.html",
-    "ChatMobile.dc.html",
-    "ChatMobileDetails.dc.html",
-    "ChatDark.dc.html",
-    "ChatEmpty.dc.html",
-    "ChatNoRooms.dc.html",
-    "ChatLoading.dc.html",
-    "ChatError.dc.html",
-    "ChatViewer.dc.html",
-    "ChatViewerFull.dc.html",
-    "ChatViewerMobile.dc.html",
-    "ChatMobileDark.dc.html",
-    "ChatViewerDark.dc.html",
-    "ChatNotAllowlisted.dc.html",
-    "ChatNotAllowlistedMobile.dc.html",
-    "ChatApproveOk.dc.html",
-    "ChatApproveFail.dc.html",
-    "ChatRejectConfirm.dc.html",
-    "ChatRejectOk.dc.html",
-    "ChatRejectFail.dc.html",
-    "ChatSchedPauseOk.dc.html",
-    "ChatSchedPauseFail.dc.html",
-    "ChatSchedResumeOk.dc.html",
-    "ChatSchedResumeFail.dc.html",
-    "ChatSchedCancelConfirm.dc.html",
-    "ChatSchedCancelOk.dc.html",
-    "ChatSchedCancelFail.dc.html",
-    "ChatRevokeConfirmGlobal.dc.html",
-    "ChatRevokeConfirmOperator.dc.html",
-    "ChatRevokeOk.dc.html",
-    "ChatRevokeFail.dc.html",
-    "ChatAllowRemoveOk.dc.html",
-    "ChatAllowAddOk.dc.html",
-    "ChatAllowFail.dc.html",
-    "ChatRetriggerRunning.dc.html",
-    "ChatRetriggerOk.dc.html",
-    "ChatRetriggerFail.dc.html",
-    "ChatRetriggerOkAllowed.dc.html",
-    "ChatApproveOkMobile.dc.html",
-    "ChatApproveFailMobile.dc.html",
-    "ChatRejectConfirmMobile.dc.html",
-    "ChatRejectOkMobile.dc.html",
-    "ChatRejectFailMobile.dc.html",
-    "ChatSchedPauseOkMobile.dc.html",
-    "ChatSchedPauseFailMobile.dc.html",
-    "ChatSchedResumeOkMobile.dc.html",
-    "ChatSchedResumeFailMobile.dc.html",
-    "ChatSchedCancelConfirmMobile.dc.html",
-    "ChatSchedCancelOkMobile.dc.html",
-    "ChatSchedCancelFailMobile.dc.html",
-    "ChatRevokeConfirmGlobalMobile.dc.html",
-    "ChatRevokeConfirmOperatorMobile.dc.html",
-    "ChatRevokeOkMobile.dc.html",
-    "ChatRevokeFailMobile.dc.html",
-    "ChatAllowRemoveOkMobile.dc.html",
-    "ChatAllowAddOkMobile.dc.html",
-    "ChatAllowFailMobile.dc.html",
-    "ChatRetriggerRunningMobile.dc.html",
-    "ChatRetriggerOkMobile.dc.html",
-    "ChatRetriggerFailMobile.dc.html",
-    "ChatRejectConfirmDark.dc.html",
-    "ChatApproveOkDark.dc.html",
-    "ChatApproveFailDark.dc.html",
-    "ChatAllowRemoveOkDark.dc.html",
-    "ChatRetriggerOkDark.dc.html",
-    "ChatRejectConfirmMobileDark.dc.html",
-    "ChatApproveOkMobileDark.dc.html",
-    "ChatApproveFailMobileDark.dc.html",
-    "TaskPruned.dc.html",
-    "TaskPrunedMobile.dc.html",
-    "ChatQ11Pending.dc.html",
-    "ChatQ11ApproveOk.dc.html",
-    "ChatQ11ApproveFail.dc.html",
-    "ChatQ11PendingViewer.dc.html",
-    "ChatQ11PendingMobile.dc.html",
-    "ChatQ11ApproveOkMobile.dc.html",
-    "ChatQ11ApproveFailMobile.dc.html",
-    "ChatQ11PendingViewerMobile.dc.html",
-    "ChatQ11PendingDark.dc.html",
-    "ChatQ11ApproveOkDark.dc.html",
-    "ChatQ11ApproveFailDark.dc.html",
-    "ChatQ11PendingViewerDark.dc.html",
-    "ChatQ11PendingMobileDark.dc.html",
-    "ChatQ11ApproveOkMobileDark.dc.html",
-    "ChatQ11ApproveFailMobileDark.dc.html",
-    "ChatQ11PendingViewerMobileDark.dc.html",
-    "ChatRejectOkDark.dc.html",
-    "ChatRejectFailDark.dc.html",
-    "ChatSchedPauseOkDark.dc.html",
-    "ChatSchedPauseFailDark.dc.html",
-    "ChatSchedResumeOkDark.dc.html",
-    "ChatSchedResumeFailDark.dc.html",
-    "ChatSchedCancelConfirmDark.dc.html",
-    "ChatSchedCancelOkDark.dc.html",
-    "ChatSchedCancelFailDark.dc.html",
-    "ChatRevokeConfirmGlobalDark.dc.html",
-    "ChatRevokeConfirmOperatorDark.dc.html",
-    "ChatRevokeOkDark.dc.html",
-    "ChatRevokeFailDark.dc.html",
-    "ChatAllowAddOkDark.dc.html",
-    "ChatAllowFailDark.dc.html",
-    "ChatRetriggerRunningDark.dc.html",
-    "ChatRetriggerFailDark.dc.html",
-    "ChatRejectOkMobileDark.dc.html",
-    "ChatRejectFailMobileDark.dc.html",
-    "ChatSchedPauseOkMobileDark.dc.html",
-    "ChatSchedPauseFailMobileDark.dc.html",
-    "ChatSchedResumeOkMobileDark.dc.html",
-    "ChatSchedResumeFailMobileDark.dc.html",
-    "ChatSchedCancelConfirmMobileDark.dc.html",
-    "ChatSchedCancelOkMobileDark.dc.html",
-    "ChatSchedCancelFailMobileDark.dc.html",
-    "ChatRevokeConfirmGlobalMobileDark.dc.html",
-    "ChatRevokeConfirmOperatorMobileDark.dc.html",
-    "ChatRevokeOkMobileDark.dc.html",
-    "ChatRevokeFailMobileDark.dc.html",
-    "ChatAllowRemoveOkMobileDark.dc.html",
-    "ChatAllowAddOkMobileDark.dc.html",
-    "ChatAllowFailMobileDark.dc.html",
-    "ChatRetriggerRunningMobileDark.dc.html",
-    "ChatRetriggerOkMobileDark.dc.html",
-    "ChatRetriggerFailMobileDark.dc.html"
-  ],
-  "notes": {
-    "tnav": {
-      "x": 0,
-      "y": -300,
-      "text": "導覽｜營運與開發兩組主選單、共用外框",
-      "kind": "title1",
-      "maxW": 3240,
-      "page": "nav"
-    },
-    "tov": {
-      "x": 0,
-      "y": -300,
-      "text": "總覽 /｜健康、今日量、代理負載、聊天室",
-      "kind": "title1",
-      "maxW": 3900,
-      "page": "overview"
-    },
-    "ttasks": {
-      "x": 0,
-      "y": -300,
-      "text": "任務列表 /tasks｜找任務、看失敗與耗時、token 與快取",
-      "kind": "title1",
-      "maxW": 3900,
-      "page": "tasks"
-    },
-    "ttask": {
-      "x": 0,
-      "y": -300,
-      "text": "task 單頁 /task/:id｜除錯單一任務：耗時、上下文、執行紀錄、對外連線、追蹤",
-      "kind": "title1",
-      "maxW": 5420,
-      "page": "task"
-    },
-    "tchat": {
-      "x": 0,
-      "y": -300,
-      "text": "聊天室 /chats｜對話、每則訊息的觸發原因、觸發的任務、聊天室詳情、以成員身分私下對機器人下指令",
-      "kind": "title1",
-      "maxW": 7520,
-      "page": "chat"
-    },
-    "v9chat": {
-      "x": 5970,
-      "y": 13120,
-      "w": 360,
-      "page": "chat",
-      "fill": "orange",
-      "text": "#113 v9：待核准、排程、長期授權搬進聊天室詳情欄（核准與排程頁已刪）；白名單可切換並有紀錄；訊息可重新觸發；owner 可操作，viewer 只看。需 #103 新增的資料與暫定代碼都有標示。"
-    },
-    "tfbdesk": {
-      "x": -1960,
-      "y": 17490,
-      "text": "回饋狀態・桌機 1440（詳情欄／重新觸發看訊息）",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    },
-    "tfbmob": {
-      "x": -1960,
-      "y": 22040,
-      "text": "回饋狀態・手機 390",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    },
-    "tfbdark": {
-      "x": -1960,
-      "y": 23270,
-      "text": "回饋狀態・深色代表（桌機＋手機）",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    },
-    "tq11": {
-      "x": -1960,
-      "y": 27740,
-      "text": "Q11：不在白名單的聊天室重新觸發後，owner 在後台當場核准",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    },
-    "tfbdarkdesk": {
-      "x": -1960,
-      "y": 35308,
-      "text": "回饋狀態・深色・桌機 1440（補齊）",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    },
-    "tfbdarkmob": {
-      "x": -1960,
-      "y": 39858,
-      "text": "回饋狀態・深色・手機 390（補齊）",
-      "kind": "title1",
-      "maxW": 1880,
-      "page": "chat"
-    }
+  {
+   "id": "task",
+   "name": "task 單頁"
   },
-  "designSystems": [
-    {
-      "title": "Sakura Aura",
-      "namespace": "sakuraaura",
-      "artifact": "https://claude.ai/artifact/6ZFZfZfCyjRq9oeEZXYGTa",
-      "version": "1796884803-692f",
-      "copiedAt": "2026-12-10T09:52:23Z"
-    }
-  ]
+  {
+   "id": "chat",
+   "name": "聊天室"
+  },
+  {
+   "id": "develop",
+   "name": "開發：/develop"
+  },
+  {
+   "id": "jobs",
+   "name": "工作"
+  },
+  {
+   "id": "runner",
+   "name": "Runner"
+  },
+  {
+   "id": "archive",
+   "name": "封存：方向 A／B 探索稿"
+  }
+ ],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1700,
+   "page": "overview",
+   "title": "總覽・桌機 1440",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "OverviewMobile.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 390,
+   "h": 2500,
+   "page": "overview",
+   "title": "總覽・手機 390",
+   "is_interactive": true
+  },
+  "OverviewDark.dc.html": {
+   "x": 1990,
+   "y": 0,
+   "w": 1440,
+   "h": 1850,
+   "page": "overview",
+   "title": "總覽・深色",
+   "is_interactive": true
+  },
+  "OverviewMobileDark.dc.html": {
+   "x": 3510,
+   "y": 0,
+   "w": 390,
+   "h": 2500,
+   "page": "overview",
+   "title": "總覽・手機深色",
+   "is_interactive": true
+  },
+  "OverviewHealthy.dc.html": {
+   "x": 0,
+   "y": 2620,
+   "w": 1440,
+   "h": 1450,
+   "page": "overview",
+   "title": "總覽・全部正常",
+   "is_interactive": true
+  },
+  "OverviewEmpty.dc.html": {
+   "x": 1520,
+   "y": 2620,
+   "w": 1440,
+   "h": 1000,
+   "page": "overview",
+   "title": "總覽・空（新工作區）",
+   "is_interactive": true
+  },
+  "OverviewLoading.dc.html": {
+   "x": 3040,
+   "y": 2620,
+   "w": 1440,
+   "h": 1100,
+   "page": "overview",
+   "title": "總覽・載入中",
+   "is_interactive": true
+  },
+  "OverviewError.dc.html": {
+   "x": 4560,
+   "y": 2620,
+   "w": 1440,
+   "h": 700,
+   "page": "overview",
+   "title": "總覽・錯誤",
+   "is_interactive": true
+  },
+  "Overview.dc.html": {
+   "x": 0,
+   "y": 4190,
+   "w": 1440,
+   "h": 1700,
+   "page": "overview",
+   "title": "Overview 元件（theme／st／mobile／health）",
+   "is_interactive": true
+  },
+  "Nav.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1720,
+   "h": 1720,
+   "page": "nav",
+   "title": "導覽：桌機頂部選單＋手機抽屜",
+   "is_interactive": true
+  },
+  "Shell.dc.html": {
+   "x": 1800,
+   "y": 0,
+   "w": 1440,
+   "h": 400,
+   "page": "nav",
+   "title": "Shell 共用外框元件（current／mobile／theme／drawer／open）",
+   "is_interactive": true
+  },
+  "TasksMain.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 1900,
+   "page": "tasks",
+   "title": "任務列表・桌機",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "TasksMobile.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 390,
+   "h": 3720,
+   "page": "tasks",
+   "title": "任務列表・手機（篩選抽屜關）",
+   "is_interactive": true
+  },
+  "TasksMobileFilters.dc.html": {
+   "x": 1990,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "page": "tasks",
+   "title": "任務列表・手機篩選抽屜開",
+   "is_interactive": true
+  },
+  "TasksDark.dc.html": {
+   "x": 2460,
+   "y": 0,
+   "w": 1440,
+   "h": 1900,
+   "page": "tasks",
+   "title": "任務列表・深色",
+   "is_interactive": true
+  },
+  "TasksEmpty.dc.html": {
+   "x": 0,
+   "y": 3840,
+   "w": 1440,
+   "h": 640,
+   "page": "tasks",
+   "title": "任務列表・空（篩選後沒結果）",
+   "is_interactive": true
+  },
+  "TasksLoading.dc.html": {
+   "x": 1520,
+   "y": 3840,
+   "w": 1440,
+   "h": 800,
+   "page": "tasks",
+   "title": "任務列表・載入中",
+   "is_interactive": true
+  },
+  "TasksInvalid.dc.html": {
+   "x": 3040,
+   "y": 3840,
+   "w": 1440,
+   "h": 700,
+   "page": "tasks",
+   "title": "任務列表・錯誤：篩選條件有誤",
+   "is_interactive": true
+  },
+  "TasksError.dc.html": {
+   "x": 4560,
+   "y": 3840,
+   "w": 1440,
+   "h": 650,
+   "page": "tasks",
+   "title": "任務列表・錯誤：載入失敗",
+   "is_interactive": true
+  },
+  "Tasks.dc.html": {
+   "x": 0,
+   "y": 4760,
+   "w": 1440,
+   "h": 1900,
+   "page": "tasks",
+   "title": "Tasks 元件（theme／st／mobile／filters）",
+   "is_interactive": true
+  },
+  "Task.dc.html": {
+   "x": 0,
+   "y": 9190,
+   "w": 1440,
+   "h": 3850,
+   "page": "task",
+   "title": "Task 元件（theme／st／mobile／task）",
+   "is_interactive": true
+  },
+  "TaskMain.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 3850,
+   "page": "task",
+   "title": "task 單頁・完成（有瀏覽器對外連線）",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "TaskSilent.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 2000,
+   "page": "task",
+   "title": "task 單頁・沒有回覆",
+   "is_interactive": true
+  },
+  "TaskMobile.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 390,
+   "h": 5500,
+   "page": "task",
+   "title": "task 單頁・手機",
+   "is_interactive": true
+  },
+  "TaskMobileSilent.dc.html": {
+   "x": 3510,
+   "y": 0,
+   "w": 390,
+   "h": 3300,
+   "page": "task",
+   "title": "task 單頁・手機沒有回覆",
+   "is_interactive": true
+  },
+  "TaskDark.dc.html": {
+   "x": 3980,
+   "y": 0,
+   "w": 1440,
+   "h": 3850,
+   "page": "task",
+   "title": "task 單頁・深色",
+   "is_interactive": true
+  },
+  "TaskLoading.dc.html": {
+   "x": 0,
+   "y": 5620,
+   "w": 1440,
+   "h": 960,
+   "page": "task",
+   "title": "task 單頁・載入中",
+   "is_interactive": true
+  },
+  "TaskNotFound.dc.html": {
+   "x": 1520,
+   "y": 5620,
+   "w": 1440,
+   "h": 560,
+   "page": "task",
+   "title": "task 單頁・找不到",
+   "is_interactive": true
+  },
+  "TaskError.dc.html": {
+   "x": 3040,
+   "y": 5620,
+   "w": 1440,
+   "h": 480,
+   "page": "task",
+   "title": "task 單頁・載入失敗",
+   "is_interactive": true
+  },
+  "TaskTraceError.dc.html": {
+   "x": 4560,
+   "y": 5620,
+   "w": 1440,
+   "h": 3450,
+   "page": "task",
+   "title": "task 單頁・追蹤區載入失敗",
+   "is_interactive": true
+  },
+  "ChatMain.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 3820,
+   "page": "chat",
+   "title": "聊天室・桌機（owner）",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "ChatNoSelect.dc.html": {
+   "x": 1520,
+   "y": 0,
+   "w": 1440,
+   "h": 760,
+   "page": "chat",
+   "title": "聊天室・未選聊天室",
+   "is_interactive": true
+  },
+  "ChatTasks.dc.html": {
+   "x": 3040,
+   "y": 0,
+   "w": 1440,
+   "h": 1220,
+   "page": "chat",
+   "title": "聊天室・任務分頁",
+   "is_interactive": true
+  },
+  "ChatMobile.dc.html": {
+   "x": 4560,
+   "y": 0,
+   "w": 390,
+   "h": 4000,
+   "page": "chat",
+   "title": "聊天室・手機（owner）",
+   "is_interactive": true
+  },
+  "ChatMobileDetails.dc.html": {
+   "x": 5030,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・手機詳情抽屜",
+   "is_interactive": true
+  },
+  "ChatDark.dc.html": {
+   "x": 0,
+   "y": 4120,
+   "w": 1440,
+   "h": 3820,
+   "page": "chat",
+   "title": "聊天室・深色（owner）",
+   "is_interactive": true
+  },
+  "ChatEmpty.dc.html": {
+   "x": 1520,
+   "y": 4120,
+   "w": 1440,
+   "h": 1080,
+   "page": "chat",
+   "title": "聊天室・空（這個聊天室沒有訊息）",
+   "is_interactive": true
+  },
+  "ChatNoRooms.dc.html": {
+   "x": 3040,
+   "y": 4120,
+   "w": 1440,
+   "h": 500,
+   "page": "chat",
+   "title": "聊天室・沒有聊天室",
+   "is_interactive": true
+  },
+  "ChatLoading.dc.html": {
+   "x": 4560,
+   "y": 4120,
+   "w": 1440,
+   "h": 940,
+   "page": "chat",
+   "title": "聊天室・載入中",
+   "is_interactive": true
+  },
+  "ChatError.dc.html": {
+   "x": 6080,
+   "y": 4120,
+   "w": 1440,
+   "h": 760,
+   "page": "chat",
+   "title": "聊天室・錯誤",
+   "is_interactive": true
+  },
+  "Chat.dc.html": {
+   "x": 0,
+   "y": 8060,
+   "w": 1440,
+   "h": 3820,
+   "page": "chat",
+   "title": "Chat 元件",
+   "is_interactive": true
+  },
+  "ChatViewer.dc.html": {
+   "x": 0,
+   "y": 12000,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・viewer（不能傳指令）",
+   "is_interactive": true
+  },
+  "ChatViewerFull.dc.html": {
+   "x": 0,
+   "y": 13120,
+   "w": 1440,
+   "h": 3470,
+   "page": "chat",
+   "title": "聊天室・viewer・桌機全頁",
+   "is_interactive": true
+  },
+  "ChatViewerMobile.dc.html": {
+   "x": 1520,
+   "y": 13120,
+   "w": 390,
+   "h": 3900,
+   "page": "chat",
+   "title": "聊天室・viewer・手機",
+   "is_interactive": true
+  },
+  "ChatMobileDark.dc.html": {
+   "x": 1990,
+   "y": 13120,
+   "w": 390,
+   "h": 4250,
+   "page": "chat",
+   "title": "聊天室・手機深色（owner）",
+   "is_interactive": true
+  },
+  "ChatViewerDark.dc.html": {
+   "x": 2460,
+   "y": 13120,
+   "w": 1440,
+   "h": 3470,
+   "page": "chat",
+   "title": "聊天室・viewer・深色",
+   "is_interactive": true
+  },
+  "ChatNotAllowlisted.dc.html": {
+   "x": 3980,
+   "y": 13120,
+   "w": 1440,
+   "h": 2150,
+   "page": "chat",
+   "title": "聊天室・不在白名單（owner・可重新觸發）",
+   "is_interactive": true
+  },
+  "ChatNotAllowlistedMobile.dc.html": {
+   "x": 5500,
+   "y": 13120,
+   "w": 390,
+   "h": 1200,
+   "page": "chat",
+   "title": "聊天室・不在白名單・手機（owner）",
+   "is_interactive": true
+  },
+  "ChatApproveOk.dc.html": {
+   "x": 0,
+   "y": 17490,
+   "w": 1440,
+   "h": 3890,
+   "page": "chat",
+   "title": "聊天室・同意・成功",
+   "is_interactive": true
+  },
+  "ChatApproveFail.dc.html": {
+   "x": 1520,
+   "y": 17490,
+   "w": 1440,
+   "h": 4350,
+   "page": "chat",
+   "title": "聊天室・同意・失敗（已逾時）",
+   "is_interactive": true
+  },
+  "ChatRejectConfirm.dc.html": {
+   "x": 3040,
+   "y": 17490,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・拒絕・確認框",
+   "is_interactive": true
+  },
+  "ChatRejectOk.dc.html": {
+   "x": 4560,
+   "y": 17490,
+   "w": 1440,
+   "h": 3890,
+   "page": "chat",
+   "title": "聊天室・拒絕・成功",
+   "is_interactive": true
+  },
+  "ChatRejectFail.dc.html": {
+   "x": 6080,
+   "y": 17490,
+   "w": 1440,
+   "h": 4350,
+   "page": "chat",
+   "title": "聊天室・拒絕・失敗",
+   "is_interactive": true
+  },
+  "ChatSchedPauseOk.dc.html": {
+   "x": 7600,
+   "y": 17490,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・排程暫停・成功",
+   "is_interactive": true
+  },
+  "ChatSchedPauseFail.dc.html": {
+   "x": 9120,
+   "y": 17490,
+   "w": 1440,
+   "h": 4420,
+   "page": "chat",
+   "title": "聊天室・排程暫停・失敗",
+   "is_interactive": true
+  },
+  "ChatSchedResumeOk.dc.html": {
+   "x": 10640,
+   "y": 17490,
+   "w": 1440,
+   "h": 4230,
+   "page": "chat",
+   "title": "聊天室・排程恢復・成功",
+   "is_interactive": true
+  },
+  "ChatSchedResumeFail.dc.html": {
+   "x": 12160,
+   "y": 17490,
+   "w": 1440,
+   "h": 4430,
+   "page": "chat",
+   "title": "聊天室・排程恢復・失敗",
+   "is_interactive": true
+  },
+  "ChatSchedCancelConfirm.dc.html": {
+   "x": 13680,
+   "y": 17490,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・取消排程・確認框",
+   "is_interactive": true
+  },
+  "ChatSchedCancelOk.dc.html": {
+   "x": 15200,
+   "y": 17490,
+   "w": 1440,
+   "h": 4160,
+   "page": "chat",
+   "title": "聊天室・取消排程・成功",
+   "is_interactive": true
+  },
+  "ChatSchedCancelFail.dc.html": {
+   "x": 16720,
+   "y": 17490,
+   "w": 1440,
+   "h": 4400,
+   "page": "chat",
+   "title": "聊天室・取消排程・失敗",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmGlobal.dc.html": {
+   "x": 18240,
+   "y": 17490,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（全域）",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmOperator.dc.html": {
+   "x": 19760,
+   "y": 17490,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（/operator）",
+   "is_interactive": true
+  },
+  "ChatRevokeOk.dc.html": {
+   "x": 21280,
+   "y": 17490,
+   "w": 1440,
+   "h": 4000,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・成功",
+   "is_interactive": true
+  },
+  "ChatRevokeFail.dc.html": {
+   "x": 22800,
+   "y": 17490,
+   "w": 1440,
+   "h": 4340,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・失敗",
+   "is_interactive": true
+  },
+  "ChatAllowRemoveOk.dc.html": {
+   "x": 24320,
+   "y": 17490,
+   "w": 1440,
+   "h": 4340,
+   "page": "chat",
+   "title": "聊天室・白名單・移出成功",
+   "is_interactive": true
+  },
+  "ChatAllowAddOk.dc.html": {
+   "x": 25840,
+   "y": 17490,
+   "w": 1440,
+   "h": 2130,
+   "page": "chat",
+   "title": "聊天室・白名單・加入成功",
+   "is_interactive": true
+  },
+  "ChatAllowFail.dc.html": {
+   "x": 27360,
+   "y": 17490,
+   "w": 1440,
+   "h": 4370,
+   "page": "chat",
+   "title": "聊天室・白名單・變更失敗",
+   "is_interactive": true
+  },
+  "ChatRetriggerRunning.dc.html": {
+   "x": 28880,
+   "y": 17490,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・執行中",
+   "is_interactive": true
+  },
+  "ChatRetriggerOk.dc.html": {
+   "x": 30400,
+   "y": 17490,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・成功",
+   "is_interactive": true
+  },
+  "ChatRetriggerFail.dc.html": {
+   "x": 31920,
+   "y": 17490,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・失敗",
+   "is_interactive": true
+  },
+  "ChatRetriggerOkAllowed.dc.html": {
+   "x": 33440,
+   "y": 17490,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・成功（白名單・家庭群組被略過的訊息）",
+   "is_interactive": true
+  },
+  "ChatApproveOkMobile.dc.html": {
+   "x": 0,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・同意・成功・手機",
+   "is_interactive": true
+  },
+  "ChatApproveFailMobile.dc.html": {
+   "x": 470,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・同意・失敗（已逾時）・手機",
+   "is_interactive": true
+  },
+  "ChatRejectConfirmMobile.dc.html": {
+   "x": 940,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・確認框・手機",
+   "is_interactive": true
+  },
+  "ChatRejectOkMobile.dc.html": {
+   "x": 1410,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・成功・手機",
+   "is_interactive": true
+  },
+  "ChatRejectFailMobile.dc.html": {
+   "x": 1880,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatSchedPauseOkMobile.dc.html": {
+   "x": 2350,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程暫停・成功・手機",
+   "is_interactive": true
+  },
+  "ChatSchedPauseFailMobile.dc.html": {
+   "x": 2820,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程暫停・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatSchedResumeOkMobile.dc.html": {
+   "x": 3290,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程恢復・成功・手機",
+   "is_interactive": true
+  },
+  "ChatSchedResumeFailMobile.dc.html": {
+   "x": 3760,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程恢復・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatSchedCancelConfirmMobile.dc.html": {
+   "x": 4230,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・確認框・手機",
+   "is_interactive": true
+  },
+  "ChatSchedCancelOkMobile.dc.html": {
+   "x": 4700,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・成功・手機",
+   "is_interactive": true
+  },
+  "ChatSchedCancelFailMobile.dc.html": {
+   "x": 5170,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmGlobalMobile.dc.html": {
+   "x": 5640,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（全域）・手機",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmOperatorMobile.dc.html": {
+   "x": 6110,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（/operator）・手機",
+   "is_interactive": true
+  },
+  "ChatRevokeOkMobile.dc.html": {
+   "x": 6580,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・成功・手機",
+   "is_interactive": true
+  },
+  "ChatRevokeFailMobile.dc.html": {
+   "x": 7050,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatAllowRemoveOkMobile.dc.html": {
+   "x": 7520,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・移出成功・手機",
+   "is_interactive": true
+  },
+  "ChatAllowAddOkMobile.dc.html": {
+   "x": 7990,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・加入成功・手機",
+   "is_interactive": true
+  },
+  "ChatAllowFailMobile.dc.html": {
+   "x": 8460,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・變更失敗・手機",
+   "is_interactive": true
+  },
+  "ChatRetriggerRunningMobile.dc.html": {
+   "x": 8930,
+   "y": 22040,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・重新觸發・執行中・手機",
+   "is_interactive": true
+  },
+  "ChatRetriggerOkMobile.dc.html": {
+   "x": 9400,
+   "y": 22040,
+   "w": 390,
+   "h": 910,
+   "page": "chat",
+   "title": "聊天室・重新觸發・成功・手機",
+   "is_interactive": true
+  },
+  "ChatRetriggerFailMobile.dc.html": {
+   "x": 9870,
+   "y": 22040,
+   "w": 390,
+   "h": 1110,
+   "page": "chat",
+   "title": "聊天室・重新觸發・失敗・手機",
+   "is_interactive": true
+  },
+  "ChatRejectConfirmDark.dc.html": {
+   "x": 0,
+   "y": 23270,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・拒絕・確認框・深色",
+   "is_interactive": true
+  },
+  "ChatApproveOkDark.dc.html": {
+   "x": 1520,
+   "y": 23270,
+   "w": 1440,
+   "h": 3890,
+   "page": "chat",
+   "title": "聊天室・同意・成功・深色",
+   "is_interactive": true
+  },
+  "ChatApproveFailDark.dc.html": {
+   "x": 3040,
+   "y": 23270,
+   "w": 1440,
+   "h": 4350,
+   "page": "chat",
+   "title": "聊天室・同意・失敗（已逾時）・深色",
+   "is_interactive": true
+  },
+  "ChatAllowRemoveOkDark.dc.html": {
+   "x": 4560,
+   "y": 23270,
+   "w": 1440,
+   "h": 4340,
+   "page": "chat",
+   "title": "聊天室・白名單・移出成功・深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerOkDark.dc.html": {
+   "x": 6080,
+   "y": 23270,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・成功・深色",
+   "is_interactive": true
+  },
+  "ChatRejectConfirmMobileDark.dc.html": {
+   "x": 7600,
+   "y": 23270,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・確認框・手機深色",
+   "is_interactive": true
+  },
+  "ChatApproveOkMobileDark.dc.html": {
+   "x": 8070,
+   "y": 23270,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・同意・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatApproveFailMobileDark.dc.html": {
+   "x": 8540,
+   "y": 23270,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・同意・失敗（已逾時）・手機深色",
+   "is_interactive": true
+  },
+  "TaskPruned.dc.html": {
+   "x": 0,
+   "y": 13160,
+   "w": 1440,
+   "h": 2900,
+   "page": "task",
+   "title": "task 單頁・紀錄已精簡",
+   "is_interactive": true
+  },
+  "TaskPrunedMobile.dc.html": {
+   "x": 1520,
+   "y": 13160,
+   "w": 390,
+   "h": 4700,
+   "page": "task",
+   "title": "task 單頁・紀錄已精簡・手機",
+   "is_interactive": true
+  },
+  "ChatQ11Pending.dc.html": {
+   "x": 0,
+   "y": 27740,
+   "w": 1440,
+   "h": 2650,
+   "title": "聊天室・Q11 重新觸發・待核准",
+   "page": "chat"
+  },
+  "ChatQ11ApproveOk.dc.html": {
+   "x": 1520,
+   "y": 27740,
+   "w": 1440,
+   "h": 2300,
+   "title": "聊天室・Q11 重新觸發・同意・成功",
+   "page": "chat"
+  },
+  "ChatQ11ApproveFail.dc.html": {
+   "x": 3040,
+   "y": 27740,
+   "w": 1440,
+   "h": 2700,
+   "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）",
+   "page": "chat"
+  },
+  "ChatQ11PendingViewer.dc.html": {
+   "x": 4560,
+   "y": 27740,
+   "w": 1440,
+   "h": 2600,
+   "title": "聊天室・Q11 重新觸發・待核准・viewer",
+   "page": "chat"
+  },
+  "ChatQ11PendingMobile.dc.html": {
+   "x": 0,
+   "y": 30560,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・待核准・手機",
+   "page": "chat"
+  },
+  "ChatQ11ApproveOkMobile.dc.html": {
+   "x": 470,
+   "y": 30560,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・同意・成功・手機",
+   "page": "chat"
+  },
+  "ChatQ11ApproveFailMobile.dc.html": {
+   "x": 940,
+   "y": 30560,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機",
+   "page": "chat"
+  },
+  "ChatQ11PendingViewerMobile.dc.html": {
+   "x": 1410,
+   "y": 30560,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・待核准・viewer・手機",
+   "page": "chat"
+  },
+  "ChatQ11PendingDark.dc.html": {
+   "x": 0,
+   "y": 31524,
+   "w": 1440,
+   "h": 2650,
+   "title": "聊天室・Q11 重新觸發・待核准・深色",
+   "page": "chat"
+  },
+  "ChatQ11ApproveOkDark.dc.html": {
+   "x": 1520,
+   "y": 31524,
+   "w": 1440,
+   "h": 2300,
+   "title": "聊天室・Q11 重新觸發・同意・成功・深色",
+   "page": "chat"
+  },
+  "ChatQ11ApproveFailDark.dc.html": {
+   "x": 3040,
+   "y": 31524,
+   "w": 1440,
+   "h": 2700,
+   "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・深色",
+   "page": "chat"
+  },
+  "ChatQ11PendingViewerDark.dc.html": {
+   "x": 4560,
+   "y": 31524,
+   "w": 1440,
+   "h": 2600,
+   "title": "聊天室・Q11 重新觸發・待核准・viewer・深色",
+   "page": "chat"
+  },
+  "ChatQ11PendingMobileDark.dc.html": {
+   "x": 0,
+   "y": 34344,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・待核准・手機深色",
+   "page": "chat"
+  },
+  "ChatQ11ApproveOkMobileDark.dc.html": {
+   "x": 470,
+   "y": 34344,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・同意・成功・手機深色",
+   "page": "chat"
+  },
+  "ChatQ11ApproveFailMobileDark.dc.html": {
+   "x": 940,
+   "y": 34344,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機深色",
+   "page": "chat"
+  },
+  "ChatQ11PendingViewerMobileDark.dc.html": {
+   "x": 1410,
+   "y": 34344,
+   "w": 390,
+   "h": 844,
+   "title": "聊天室・Q11 重新觸發・待核准・viewer・手機深色",
+   "page": "chat"
+  },
+  "ChatRejectOkDark.dc.html": {
+   "x": 0,
+   "y": 35308,
+   "w": 1440,
+   "h": 3890,
+   "page": "chat",
+   "title": "聊天室・拒絕・成功・深色",
+   "is_interactive": true
+  },
+  "ChatRejectFailDark.dc.html": {
+   "x": 1520,
+   "y": 35308,
+   "w": 1440,
+   "h": 4350,
+   "page": "chat",
+   "title": "聊天室・拒絕・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatSchedPauseOkDark.dc.html": {
+   "x": 3040,
+   "y": 35308,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・排程暫停・成功・深色",
+   "is_interactive": true
+  },
+  "ChatSchedPauseFailDark.dc.html": {
+   "x": 4560,
+   "y": 35308,
+   "w": 1440,
+   "h": 4420,
+   "page": "chat",
+   "title": "聊天室・排程暫停・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatSchedResumeOkDark.dc.html": {
+   "x": 6080,
+   "y": 35308,
+   "w": 1440,
+   "h": 4230,
+   "page": "chat",
+   "title": "聊天室・排程恢復・成功・深色",
+   "is_interactive": true
+  },
+  "ChatSchedResumeFailDark.dc.html": {
+   "x": 7600,
+   "y": 35308,
+   "w": 1440,
+   "h": 4430,
+   "page": "chat",
+   "title": "聊天室・排程恢復・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelConfirmDark.dc.html": {
+   "x": 9120,
+   "y": 35308,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・取消排程・確認框・深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelOkDark.dc.html": {
+   "x": 10640,
+   "y": 35308,
+   "w": 1440,
+   "h": 4160,
+   "page": "chat",
+   "title": "聊天室・取消排程・成功・深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelFailDark.dc.html": {
+   "x": 12160,
+   "y": 35308,
+   "w": 1440,
+   "h": 4400,
+   "page": "chat",
+   "title": "聊天室・取消排程・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmGlobalDark.dc.html": {
+   "x": 13680,
+   "y": 35308,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（全域）・深色",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmOperatorDark.dc.html": {
+   "x": 15200,
+   "y": 35308,
+   "w": 1440,
+   "h": 4290,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（/operator）・深色",
+   "is_interactive": true
+  },
+  "ChatRevokeOkDark.dc.html": {
+   "x": 16720,
+   "y": 35308,
+   "w": 1440,
+   "h": 4000,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・成功・深色",
+   "is_interactive": true
+  },
+  "ChatRevokeFailDark.dc.html": {
+   "x": 18240,
+   "y": 35308,
+   "w": 1440,
+   "h": 4340,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatAllowAddOkDark.dc.html": {
+   "x": 19760,
+   "y": 35308,
+   "w": 1440,
+   "h": 2130,
+   "page": "chat",
+   "title": "聊天室・白名單・加入成功・深色",
+   "is_interactive": true
+  },
+  "ChatAllowFailDark.dc.html": {
+   "x": 21280,
+   "y": 35308,
+   "w": 1440,
+   "h": 4370,
+   "page": "chat",
+   "title": "聊天室・白名單・變更失敗・深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerRunningDark.dc.html": {
+   "x": 22800,
+   "y": 35308,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・執行中・深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerFailDark.dc.html": {
+   "x": 24320,
+   "y": 35308,
+   "w": 1440,
+   "h": 1000,
+   "page": "chat",
+   "title": "聊天室・重新觸發・失敗・深色",
+   "is_interactive": true
+  },
+  "ChatRejectOkMobileDark.dc.html": {
+   "x": 0,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatRejectFailMobileDark.dc.html": {
+   "x": 470,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・拒絕・失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedPauseOkMobileDark.dc.html": {
+   "x": 940,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程暫停・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedPauseFailMobileDark.dc.html": {
+   "x": 1410,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程暫停・失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedResumeOkMobileDark.dc.html": {
+   "x": 1880,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程恢復・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedResumeFailMobileDark.dc.html": {
+   "x": 2350,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・排程恢復・失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelConfirmMobileDark.dc.html": {
+   "x": 2820,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・確認框・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelOkMobileDark.dc.html": {
+   "x": 3290,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatSchedCancelFailMobileDark.dc.html": {
+   "x": 3760,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・取消排程・失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmGlobalMobileDark.dc.html": {
+   "x": 4230,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（全域）・手機深色",
+   "is_interactive": true
+  },
+  "ChatRevokeConfirmOperatorMobileDark.dc.html": {
+   "x": 4700,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・確認框（/operator）・手機深色",
+   "is_interactive": true
+  },
+  "ChatRevokeOkMobileDark.dc.html": {
+   "x": 5170,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatRevokeFailMobileDark.dc.html": {
+   "x": 5640,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・撤銷授權・失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatAllowRemoveOkMobileDark.dc.html": {
+   "x": 6110,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・移出成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatAllowAddOkMobileDark.dc.html": {
+   "x": 6580,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・加入成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatAllowFailMobileDark.dc.html": {
+   "x": 7050,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・白名單・變更失敗・手機深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerRunningMobileDark.dc.html": {
+   "x": 7520,
+   "y": 39858,
+   "w": 390,
+   "h": 844,
+   "page": "chat",
+   "title": "聊天室・重新觸發・執行中・手機深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerOkMobileDark.dc.html": {
+   "x": 7990,
+   "y": 39858,
+   "w": 390,
+   "h": 910,
+   "page": "chat",
+   "title": "聊天室・重新觸發・成功・手機深色",
+   "is_interactive": true
+  },
+  "ChatRetriggerFailMobileDark.dc.html": {
+   "x": 8460,
+   "y": 39858,
+   "w": 390,
+   "h": 1110,
+   "page": "chat",
+   "title": "聊天室・重新觸發・失敗・手機深色",
+   "is_interactive": true
+  },
+  "Arch_Main.dc.html": {
+   "expand": "fill",
+   "h": 2100,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "A｜列表頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 0
+  },
+  "AListMobile.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "A｜列表頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 0
+  },
+  "ATokens.dc.html": {
+   "h": 1700,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "A｜Design tokens",
+   "w": 1100,
+   "x": 1990,
+   "y": 0
+  },
+  "ATicket.dc.html": {
+   "expand": "fill",
+   "h": 2300,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "A｜單頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 2420
+  },
+  "ATicketMobile.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "A｜單頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 2420
+  },
+  "BList.dc.html": {
+   "expand": "fill",
+   "h": 1300,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "B｜列表頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 5400
+  },
+  "BListMobile.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "B｜列表頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 5400
+  },
+  "BTokens.dc.html": {
+   "h": 1700,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "B｜Design tokens",
+   "w": 1100,
+   "x": 1990,
+   "y": 5400
+  },
+  "BTicket.dc.html": {
+   "expand": "fill",
+   "h": 3000,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "B｜單頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 7620
+  },
+  "BTicketMobile.dc.html": {
+   "h": 4700,
+   "is_interactive": true,
+   "page": "archive",
+   "title": "B｜單頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 7620
+  },
+  "FList.dc.html": {
+   "expand": "fill",
+   "h": 1300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 0
+  },
+  "FListMobile.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 0
+  },
+  "FTokens.dc.html": {
+   "h": 1700,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "Design tokens（統一）",
+   "w": 1100,
+   "x": 1990,
+   "y": 0
+  },
+  "FList_empty.dc.html": {
+   "h": 900,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・空狀態",
+   "w": 1440,
+   "x": 0,
+   "y": 2220
+  },
+  "FList_loading.dc.html": {
+   "h": 900,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・載入中",
+   "w": 1440,
+   "x": 1520,
+   "y": 2220
+  },
+  "FList_error.dc.html": {
+   "h": 1300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・錯誤",
+   "w": 1440,
+   "x": 3040,
+   "y": 2220
+  },
+  "FTicket.dc.html": {
+   "expand": "fill",
+   "h": 2300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 3640
+  },
+  "FTicketMobile.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 3640
+  },
+  "FTicket_empty.dc.html": {
+   "h": 1000,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・空狀態（新 ticket）",
+   "w": 1440,
+   "x": 0,
+   "y": 6060
+  },
+  "FTicket_loading.dc.html": {
+   "h": 1000,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・載入中",
+   "w": 1440,
+   "x": 1520,
+   "y": 6060
+  },
+  "FTicket_notfound.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・錯誤：找不到",
+   "w": 1440,
+   "x": 3040,
+   "y": 6060
+  },
+  "FTicket_error.dc.html": {
+   "h": 2400,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・錯誤：部分失敗＋送出失敗",
+   "w": 1440,
+   "x": 4560,
+   "y": 6060
+  },
+  "JList.dc.html": {
+   "h": 1100,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・桌機 1440",
+   "w": 1440,
+   "x": 0,
+   "y": 0,
+   "expand": "fill"
+  },
+  "JListMobile.dc.html": {
+   "h": 1850,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・手機 390",
+   "w": 390,
+   "x": 1520,
+   "y": 0
+  },
+  "JListDark.dc.html": {
+   "h": 1050,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・深色",
+   "w": 1440,
+   "x": 1990,
+   "y": 0
+  },
+  "JListMobileDark.dc.html": {
+   "h": 1850,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・手機深色",
+   "w": 390,
+   "x": 3510,
+   "y": 0
+  },
+  "JList_empty.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・空狀態（含篩選後沒結果）",
+   "w": 1440,
+   "x": 0,
+   "y": 1970
+  },
+  "JList_loading.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・載入中",
+   "w": 1440,
+   "x": 1520,
+   "y": 1970
+  },
+  "JList_error.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・錯誤",
+   "w": 1440,
+   "x": 3040,
+   "y": 1970
+  },
+  "JList_emptyMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・手機空狀態",
+   "w": 390,
+   "x": 4560,
+   "y": 1970
+  },
+  "JDetail.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・等你回答（owner）",
+   "w": 1440,
+   "x": 0,
+   "y": 2934,
+   "expand": "fill"
+  },
+  "JDetailMobile.dc.html": {
+   "h": 3250,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・手機",
+   "w": 390,
+   "x": 1520,
+   "y": 2934
+  },
+  "JDetailDark.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・深色",
+   "w": 1440,
+   "x": 1990,
+   "y": 2934
+  },
+  "JDetailMobileDark.dc.html": {
+   "h": 3250,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・手機深色",
+   "w": 390,
+   "x": 3510,
+   "y": 2934
+  },
+  "JDetailViewer.dc.html": {
+   "h": 1950,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・viewer 唯讀",
+   "w": 1440,
+   "x": 0,
+   "y": 6304
+  },
+  "JDetailFailed.dc.html": {
+   "h": 1650,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・失敗（含完整報告）",
+   "w": 1440,
+   "x": 1520,
+   "y": 6304
+  },
+  "JDetailFailedMobile.dc.html": {
+   "h": 2500,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・失敗・手機",
+   "w": 390,
+   "x": 3040,
+   "y": 6304
+  },
+  "JDetail_queued.dc.html": {
+   "h": 900,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・空狀態（排隊中、無 ticket）",
+   "w": 1440,
+   "x": 3510,
+   "y": 6304
+  },
+  "JDetail_loading.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・載入中",
+   "w": 1440,
+   "x": 5030,
+   "y": 6304
+  },
+  "JDetail_error.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・錯誤：找不到（404）",
+   "w": 1440,
+   "x": 6550,
+   "y": 6304
+  },
+  "RList.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・3 台其中 1 台離線",
+   "w": 1440,
+   "x": 0,
+   "y": 0,
+   "expand": "fill"
+  },
+  "RListMobile.dc.html": {
+   "h": 3100,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・手機",
+   "w": 390,
+   "x": 1520,
+   "y": 0
+  },
+  "RListDark.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・深色",
+   "w": 1440,
+   "x": 1990,
+   "y": 0
+  },
+  "RListMobileDark.dc.html": {
+   "h": 3100,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・手機深色",
+   "w": 390,
+   "x": 3510,
+   "y": 0
+  },
+  "RListOne.dc.html": {
+   "h": 950,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・只有 1 台",
+   "w": 1440,
+   "x": 0,
+   "y": 3220
+  },
+  "RListOneMobile.dc.html": {
+   "h": 1500,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・只有 1 台・手機",
+   "w": 390,
+   "x": 1520,
+   "y": 3220
+  },
+  "RList_empty.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・空狀態",
+   "w": 1440,
+   "x": 1990,
+   "y": 3220
+  },
+  "RList_loading.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・載入中",
+   "w": 1440,
+   "x": 3510,
+   "y": 3220
+  },
+  "RList_error.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・錯誤",
+   "w": 1440,
+   "x": 5030,
+   "y": 3220
+  },
+  "JDetailRunning.dc.html": {
+   "h": 1400,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・執行中",
+   "w": 1440,
+   "x": 0,
+   "y": 13900
+  },
+  "JDetailPaused.dc.html": {
+   "h": 1500,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・等額度",
+   "w": 1440,
+   "x": 1520,
+   "y": 13900
+  },
+  "JDetailPausedMobile.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・等額度・手機",
+   "w": 390,
+   "x": 3040,
+   "y": 13900
+  },
+  "JDetailDone.dc.html": {
+   "h": 1750,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・完成（含完整報告）",
+   "w": 1440,
+   "x": 3510,
+   "y": 13900
+  },
+  "JDetailDoneMobile.dc.html": {
+   "h": 2700,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・完成・手機",
+   "w": 390,
+   "x": 5030,
+   "y": 13900
+  },
+  "JDetailCancelled.dc.html": {
+   "h": 1100,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・取消、沒有 ticket",
+   "w": 1440,
+   "x": 5500,
+   "y": 13900
+  },
+  "JList_loadingMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・手機載入中",
+   "w": 390,
+   "x": 0,
+   "y": 16720
+  },
+  "JList_errorMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・手機錯誤",
+   "w": 390,
+   "x": 470,
+   "y": 16720
+  },
+  "JDetail_loadingMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・手機載入中",
+   "w": 390,
+   "x": 940,
+   "y": 16720
+  },
+  "JDetail_errorMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・手機錯誤：找不到（404）",
+   "w": 390,
+   "x": 1410,
+   "y": 16720
+  },
+  "JDetailViewerMobile.dc.html": {
+   "h": 3250,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・viewer 唯讀・手機",
+   "w": 390,
+   "x": 1880,
+   "y": 16720
+  },
+  "RList_emptyMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・手機空狀態",
+   "w": 390,
+   "x": 2350,
+   "y": 7796
+  },
+  "RList_loadingMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・手機載入中",
+   "w": 390,
+   "x": 2820,
+   "y": 7796
+  },
+  "RList_errorMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・手機錯誤",
+   "w": 390,
+   "x": 3290,
+   "y": 7796
+  },
+  "JList_errorDark.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作列表・錯誤・深色",
+   "w": 1440,
+   "x": 3760,
+   "y": 16720
+  },
+  "RList_emptyDark.dc.html": {
+   "h": 800,
+   "is_interactive": true,
+   "page": "runner",
+   "title": "Runner・空狀態・深色",
+   "w": 1440,
+   "x": 5280,
+   "y": 7796
+  },
+  "FListDark.dc.html": {
+   "h": 1300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・深色",
+   "w": 1440,
+   "x": 0,
+   "y": 8580
+  },
+  "FListMobileDark.dc.html": {
+   "h": 2100,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・手機深色",
+   "w": 390,
+   "x": 1520,
+   "y": 8580
+  },
+  "FTicketDark.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・深色",
+   "w": 1440,
+   "x": 1990,
+   "y": 8580
+  },
+  "FTicketMobileDark.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機深色",
+   "w": 390,
+   "x": 3510,
+   "y": 8580
+  },
+  "FList_emptyMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・手機空狀態",
+   "w": 390,
+   "x": 0,
+   "y": 11040
+  },
+  "FList_loadingMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・手機載入中",
+   "w": 390,
+   "x": 470,
+   "y": 11040
+  },
+  "FList_errorMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "列表頁・手機錯誤",
+   "w": 390,
+   "x": 940,
+   "y": 11040
+  },
+  "FTicket_emptyMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機空狀態（新 ticket）",
+   "w": 390,
+   "x": 1410,
+   "y": 11040
+  },
+  "FTicket_loadingMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機載入中",
+   "w": 390,
+   "x": 1880,
+   "y": 11040
+  },
+  "FTicket_errorMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機錯誤",
+   "w": 390,
+   "x": 2350,
+   "y": 11040
+  },
+  "FTicket_notfoundMobile.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "develop",
+   "title": "單頁・手機錯誤：找不到",
+   "w": 390,
+   "x": 2820,
+   "y": 11040
+  },
+  "JDetailInterrupted.dc.html": {
+   "h": 1300,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・中斷（runner 離線超過 10 分鐘）",
+   "w": 1440,
+   "x": 0,
+   "y": 20090
+  },
+  "JDetailInterruptedMobile.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・中斷・手機",
+   "w": 390,
+   "x": 1520,
+   "y": 20090
+  },
+  "JDetailTimedOut.dc.html": {
+   "h": 1300,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・逾時（實際執行超過 6 小時）",
+   "w": 1440,
+   "x": 1990,
+   "y": 20090
+  },
+  "JDetailTimedOutMobile.dc.html": {
+   "h": 2300,
+   "is_interactive": true,
+   "page": "jobs",
+   "title": "工作單頁・逾時・手機",
+   "w": 390,
+   "x": 3510,
+   "y": 20090
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Shell.dc.html",
+  "Overview.dc.html",
+  "Nav.dc.html",
+  "OverviewMobile.dc.html",
+  "OverviewDark.dc.html",
+  "OverviewMobileDark.dc.html",
+  "OverviewHealthy.dc.html",
+  "OverviewEmpty.dc.html",
+  "OverviewLoading.dc.html",
+  "OverviewError.dc.html",
+  "Tasks.dc.html",
+  "TasksMain.dc.html",
+  "TasksMobile.dc.html",
+  "TasksMobileFilters.dc.html",
+  "TasksDark.dc.html",
+  "TasksEmpty.dc.html",
+  "TasksLoading.dc.html",
+  "TasksInvalid.dc.html",
+  "TasksError.dc.html",
+  "Task.dc.html",
+  "TaskMain.dc.html",
+  "TaskSilent.dc.html",
+  "TaskMobile.dc.html",
+  "TaskMobileSilent.dc.html",
+  "TaskDark.dc.html",
+  "TaskLoading.dc.html",
+  "TaskNotFound.dc.html",
+  "TaskError.dc.html",
+  "TaskTraceError.dc.html",
+  "Chat.dc.html",
+  "ChatMain.dc.html",
+  "ChatNoSelect.dc.html",
+  "ChatTasks.dc.html",
+  "ChatMobile.dc.html",
+  "ChatMobileDetails.dc.html",
+  "ChatDark.dc.html",
+  "ChatEmpty.dc.html",
+  "ChatNoRooms.dc.html",
+  "ChatLoading.dc.html",
+  "ChatError.dc.html",
+  "ChatViewer.dc.html",
+  "ChatViewerFull.dc.html",
+  "ChatViewerMobile.dc.html",
+  "ChatMobileDark.dc.html",
+  "ChatViewerDark.dc.html",
+  "ChatNotAllowlisted.dc.html",
+  "ChatNotAllowlistedMobile.dc.html",
+  "ChatApproveOk.dc.html",
+  "ChatApproveFail.dc.html",
+  "ChatRejectConfirm.dc.html",
+  "ChatRejectOk.dc.html",
+  "ChatRejectFail.dc.html",
+  "ChatSchedPauseOk.dc.html",
+  "ChatSchedPauseFail.dc.html",
+  "ChatSchedResumeOk.dc.html",
+  "ChatSchedResumeFail.dc.html",
+  "ChatSchedCancelConfirm.dc.html",
+  "ChatSchedCancelOk.dc.html",
+  "ChatSchedCancelFail.dc.html",
+  "ChatRevokeConfirmGlobal.dc.html",
+  "ChatRevokeConfirmOperator.dc.html",
+  "ChatRevokeOk.dc.html",
+  "ChatRevokeFail.dc.html",
+  "ChatAllowRemoveOk.dc.html",
+  "ChatAllowAddOk.dc.html",
+  "ChatAllowFail.dc.html",
+  "ChatRetriggerRunning.dc.html",
+  "ChatRetriggerOk.dc.html",
+  "ChatRetriggerFail.dc.html",
+  "ChatRetriggerOkAllowed.dc.html",
+  "ChatApproveOkMobile.dc.html",
+  "ChatApproveFailMobile.dc.html",
+  "ChatRejectConfirmMobile.dc.html",
+  "ChatRejectOkMobile.dc.html",
+  "ChatRejectFailMobile.dc.html",
+  "ChatSchedPauseOkMobile.dc.html",
+  "ChatSchedPauseFailMobile.dc.html",
+  "ChatSchedResumeOkMobile.dc.html",
+  "ChatSchedResumeFailMobile.dc.html",
+  "ChatSchedCancelConfirmMobile.dc.html",
+  "ChatSchedCancelOkMobile.dc.html",
+  "ChatSchedCancelFailMobile.dc.html",
+  "ChatRevokeConfirmGlobalMobile.dc.html",
+  "ChatRevokeConfirmOperatorMobile.dc.html",
+  "ChatRevokeOkMobile.dc.html",
+  "ChatRevokeFailMobile.dc.html",
+  "ChatAllowRemoveOkMobile.dc.html",
+  "ChatAllowAddOkMobile.dc.html",
+  "ChatAllowFailMobile.dc.html",
+  "ChatRetriggerRunningMobile.dc.html",
+  "ChatRetriggerOkMobile.dc.html",
+  "ChatRetriggerFailMobile.dc.html",
+  "ChatRejectConfirmDark.dc.html",
+  "ChatApproveOkDark.dc.html",
+  "ChatApproveFailDark.dc.html",
+  "ChatAllowRemoveOkDark.dc.html",
+  "ChatRetriggerOkDark.dc.html",
+  "ChatRejectConfirmMobileDark.dc.html",
+  "ChatApproveOkMobileDark.dc.html",
+  "ChatApproveFailMobileDark.dc.html",
+  "TaskPruned.dc.html",
+  "TaskPrunedMobile.dc.html",
+  "ChatQ11Pending.dc.html",
+  "ChatQ11ApproveOk.dc.html",
+  "ChatQ11ApproveFail.dc.html",
+  "ChatQ11PendingViewer.dc.html",
+  "ChatQ11PendingMobile.dc.html",
+  "ChatQ11ApproveOkMobile.dc.html",
+  "ChatQ11ApproveFailMobile.dc.html",
+  "ChatQ11PendingViewerMobile.dc.html",
+  "ChatQ11PendingDark.dc.html",
+  "ChatQ11ApproveOkDark.dc.html",
+  "ChatQ11ApproveFailDark.dc.html",
+  "ChatQ11PendingViewerDark.dc.html",
+  "ChatQ11PendingMobileDark.dc.html",
+  "ChatQ11ApproveOkMobileDark.dc.html",
+  "ChatQ11ApproveFailMobileDark.dc.html",
+  "ChatQ11PendingViewerMobileDark.dc.html",
+  "ChatRejectOkDark.dc.html",
+  "ChatRejectFailDark.dc.html",
+  "ChatSchedPauseOkDark.dc.html",
+  "ChatSchedPauseFailDark.dc.html",
+  "ChatSchedResumeOkDark.dc.html",
+  "ChatSchedResumeFailDark.dc.html",
+  "ChatSchedCancelConfirmDark.dc.html",
+  "ChatSchedCancelOkDark.dc.html",
+  "ChatSchedCancelFailDark.dc.html",
+  "ChatRevokeConfirmGlobalDark.dc.html",
+  "ChatRevokeConfirmOperatorDark.dc.html",
+  "ChatRevokeOkDark.dc.html",
+  "ChatRevokeFailDark.dc.html",
+  "ChatAllowAddOkDark.dc.html",
+  "ChatAllowFailDark.dc.html",
+  "ChatRetriggerRunningDark.dc.html",
+  "ChatRetriggerFailDark.dc.html",
+  "ChatRejectOkMobileDark.dc.html",
+  "ChatRejectFailMobileDark.dc.html",
+  "ChatSchedPauseOkMobileDark.dc.html",
+  "ChatSchedPauseFailMobileDark.dc.html",
+  "ChatSchedResumeOkMobileDark.dc.html",
+  "ChatSchedResumeFailMobileDark.dc.html",
+  "ChatSchedCancelConfirmMobileDark.dc.html",
+  "ChatSchedCancelOkMobileDark.dc.html",
+  "ChatSchedCancelFailMobileDark.dc.html",
+  "ChatRevokeConfirmGlobalMobileDark.dc.html",
+  "ChatRevokeConfirmOperatorMobileDark.dc.html",
+  "ChatRevokeOkMobileDark.dc.html",
+  "ChatRevokeFailMobileDark.dc.html",
+  "ChatAllowRemoveOkMobileDark.dc.html",
+  "ChatAllowAddOkMobileDark.dc.html",
+  "ChatAllowFailMobileDark.dc.html",
+  "ChatRetriggerRunningMobileDark.dc.html",
+  "ChatRetriggerOkMobileDark.dc.html",
+  "ChatRetriggerFailMobileDark.dc.html",
+  "Arch_Main.dc.html",
+  "AListMobile.dc.html",
+  "ATokens.dc.html",
+  "ATicket.dc.html",
+  "ATicketMobile.dc.html",
+  "BList.dc.html",
+  "BListMobile.dc.html",
+  "BTokens.dc.html",
+  "BTicket.dc.html",
+  "BTicketMobile.dc.html",
+  "FList.dc.html",
+  "FListMobile.dc.html",
+  "FTokens.dc.html",
+  "FList_empty.dc.html",
+  "FList_loading.dc.html",
+  "FList_error.dc.html",
+  "FTicket.dc.html",
+  "FTicketMobile.dc.html",
+  "FTicket_empty.dc.html",
+  "FTicket_loading.dc.html",
+  "FTicket_notfound.dc.html",
+  "FTicket_error.dc.html",
+  "JList.dc.html",
+  "JListMobile.dc.html",
+  "JListDark.dc.html",
+  "JListMobileDark.dc.html",
+  "JList_empty.dc.html",
+  "JList_loading.dc.html",
+  "JList_error.dc.html",
+  "JList_emptyMobile.dc.html",
+  "JDetail.dc.html",
+  "JDetailMobile.dc.html",
+  "JDetailDark.dc.html",
+  "JDetailMobileDark.dc.html",
+  "JDetailViewer.dc.html",
+  "JDetailFailed.dc.html",
+  "JDetailFailedMobile.dc.html",
+  "JDetail_queued.dc.html",
+  "JDetail_loading.dc.html",
+  "JDetail_error.dc.html",
+  "RList.dc.html",
+  "RListMobile.dc.html",
+  "RListDark.dc.html",
+  "RListMobileDark.dc.html",
+  "RListOne.dc.html",
+  "RListOneMobile.dc.html",
+  "RList_empty.dc.html",
+  "RList_loading.dc.html",
+  "RList_error.dc.html",
+  "JDetailRunning.dc.html",
+  "JDetailPaused.dc.html",
+  "JDetailPausedMobile.dc.html",
+  "JDetailDone.dc.html",
+  "JDetailDoneMobile.dc.html",
+  "JDetailCancelled.dc.html",
+  "JList_loadingMobile.dc.html",
+  "JList_errorMobile.dc.html",
+  "JDetail_loadingMobile.dc.html",
+  "JDetail_errorMobile.dc.html",
+  "JDetailViewerMobile.dc.html",
+  "RList_emptyMobile.dc.html",
+  "RList_loadingMobile.dc.html",
+  "RList_errorMobile.dc.html",
+  "JList_errorDark.dc.html",
+  "RList_emptyDark.dc.html",
+  "FListDark.dc.html",
+  "FListMobileDark.dc.html",
+  "FTicketDark.dc.html",
+  "FTicketMobileDark.dc.html",
+  "FList_emptyMobile.dc.html",
+  "FList_loadingMobile.dc.html",
+  "FList_errorMobile.dc.html",
+  "FTicket_emptyMobile.dc.html",
+  "FTicket_loadingMobile.dc.html",
+  "FTicket_errorMobile.dc.html",
+  "FTicket_notfoundMobile.dc.html",
+  "JDetailInterrupted.dc.html",
+  "JDetailInterruptedMobile.dc.html",
+  "JDetailTimedOut.dc.html",
+  "JDetailTimedOutMobile.dc.html"
+ ],
+ "notes": {
+  "tnav": {
+   "x": 0,
+   "y": -300,
+   "text": "導覽｜營運與開發兩組主選單、共用外框",
+   "kind": "title1",
+   "maxW": 3240,
+   "page": "nav"
+  },
+  "tov": {
+   "x": 0,
+   "y": -300,
+   "text": "總覽 /｜健康、今日量、代理負載、聊天室",
+   "kind": "title1",
+   "maxW": 3900,
+   "page": "overview"
+  },
+  "ttasks": {
+   "x": 0,
+   "y": -300,
+   "text": "任務列表 /tasks｜找任務、看失敗與耗時、token 與快取",
+   "kind": "title1",
+   "maxW": 3900,
+   "page": "tasks"
+  },
+  "ttask": {
+   "x": 0,
+   "y": -300,
+   "text": "task 單頁 /task/:id｜除錯單一任務：耗時、上下文、執行紀錄、對外連線、追蹤",
+   "kind": "title1",
+   "maxW": 5420,
+   "page": "task"
+  },
+  "tchat": {
+   "x": 0,
+   "y": -300,
+   "text": "聊天室 /chats｜對話、每則訊息的觸發原因、觸發的任務、聊天室詳情、以成員身分私下對機器人下指令",
+   "kind": "title1",
+   "maxW": 7520,
+   "page": "chat"
+  },
+  "v9chat": {
+   "x": 5970,
+   "y": 13120,
+   "w": 360,
+   "page": "chat",
+   "fill": "orange",
+   "text": "#113 v9：待核准、排程、長期授權搬進聊天室詳情欄（核准與排程頁已刪）；白名單可切換並有紀錄；訊息可重新觸發；owner 可操作，viewer 只看。需 #103 新增的資料與暫定代碼都有標示。"
+  },
+  "tfbdesk": {
+   "x": -1960,
+   "y": 17490,
+   "text": "回饋狀態・桌機 1440（詳情欄／重新觸發看訊息）",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "tfbmob": {
+   "x": -1960,
+   "y": 22040,
+   "text": "回饋狀態・手機 390",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "tfbdark": {
+   "x": -1960,
+   "y": 23270,
+   "text": "回饋狀態・深色代表（桌機＋手機）",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "tq11": {
+   "x": -1960,
+   "y": 27740,
+   "text": "Q11：不在白名單的聊天室重新觸發後，owner 在後台當場核准",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "tfbdarkdesk": {
+   "x": -1960,
+   "y": 35308,
+   "text": "回饋狀態・深色・桌機 1440（補齊）",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "tfbdarkmob": {
+   "x": -1960,
+   "y": 39858,
+   "text": "回饋狀態・深色・手機 390（補齊）",
+   "kind": "title1",
+   "maxW": 1880,
+   "page": "chat"
+  },
+  "ta": {
+   "kind": "title1",
+   "maxW": 3090,
+   "page": "archive",
+   "text": "方向 A｜櫻 Console：側欄＋表格＋分頁",
+   "w": 240,
+   "x": 0,
+   "y": -300
+  },
+  "tb": {
+   "kind": "title1",
+   "maxW": 3090,
+   "page": "archive",
+   "text": "方向 B｜墨 Ledger：雙欄分流＋區塊長頁",
+   "w": 240,
+   "x": 0,
+   "y": 5100
+  },
+  "tf": {
+   "kind": "title1",
+   "maxW": 6000,
+   "page": "develop",
+   "text": "定案｜列表用 B、單頁用 A，一套 token",
+   "w": 240,
+   "x": 0,
+   "y": -300
+  },
+  "tj": {
+   "kind": "title1",
+   "maxW": 8000,
+   "page": "jobs",
+   "text": "工作與 Runner｜沿用定案 token，等你回答與失敗優先",
+   "w": 240,
+   "x": 0,
+   "y": -300
+  },
+  "n113j": {
+   "page": "jobs",
+   "x": -640,
+   "y": 13900,
+   "w": 560,
+   "fill": "orange",
+   "text": "#113 補稿（runner lead，12/10）：工作單頁補上 執行中／等額度／完成／取消 四種狀態；補手機版的空／載入／錯誤與 viewer；補深色狀態畫面代表。"
+  },
+  "n113f": {
+   "page": "develop",
+   "x": -640,
+   "y": 8580,
+   "w": 560,
+   "fill": "orange",
+   "text": "#113 補稿：補上 /develop 列表與單頁的深色（桌機＋手機）。"
+  },
+  "n113fm": {
+   "page": "develop",
+   "x": -640,
+   "y": 11040,
+   "w": 560,
+   "fill": "orange",
+   "text": "#113：補 /develop 手機版的空／載入／錯誤狀態（只新增畫板，原稿未改）。"
+  },
+  "n113q12": {
+   "page": "jobs",
+   "x": -640,
+   "y": 20090,
+   "w": 560,
+   "fill": "orange",
+   "text": "#113-Q12 a：page j 照程式改（狀態標籤、排隊與取消原因、交付方式、錯誤面板、Runner 欄位）；補畫 中斷（interrupted）與 逾時（timed_out）。程式沒有的資料標「需 #103 新增」。"
+  },
+  "trunner": {
+   "kind": "title1",
+   "maxW": 6470,
+   "page": "runner",
+   "text": "Runner",
+   "w": 240,
+   "x": 0,
+   "y": -300
+  }
+ },
+ "designSystems": [
+  {
+   "title": "Sakura Aura",
+   "namespace": "sakuraaura",
+   "artifact": "https://claude.ai/artifact/6ZFZfZfCyjRq9oeEZXYGTa",
+   "version": "1796884803-692f",
+   "copiedAt": "2026-12-10T09:52:23Z"
+  }
+ ]
 }
