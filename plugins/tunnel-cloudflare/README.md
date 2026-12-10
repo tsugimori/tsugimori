@@ -94,9 +94,25 @@ For restricted endpoints the provider manages a self-hosted Access application p
 
 Keep the `webhooks` hostname reachable without an Access login. An Access application that covers a public hostname blocks its publication.
 
-The gateway records the IDs of managed objects in `data/ingress/cloudflare/home/objects.json`, names managed Access applications with a reserved prefix, and marks managed DNS records with a comment. It refuses to take over objects it did not create: an overlapping unmanaged Access application, or a conflicting DNS record or tunnel rule, blocks publication.
+### Which objects belong to the gateway
 
-Closing a publication removes its managed tunnel rule and DNS record. The Access application stays until its endpoint hostname is removed from configuration. At startup the provider removes managed routes and applications for hostnames that are no longer configured.
+The provider derives ownership from the configuration and a marker, not from a list of objects it created. On first start it stores a random marker in `data/ingress/cloudflare/home/objects.json`, together with the IDs of its Access applications.
+
+- **Tunnel rule:** a rule on `ingress.cloudflare.tunnelId` belongs to the gateway when its hostname is one the configuration publishes and its `service` is `http://<ingress.listen>`, the loopback ingress router.
+- **DNS record:** a record belongs to the gateway when its comment is `tsugimori ingress <marker>` and it points at `<tunnelId>.cfargotunnel.com`.
+- **Access application:** an application belongs to the gateway when its name is `tsugimori ingress <marker> <hash>` and, once recorded, its ID matches the one in `objects.json`.
+
+On start and on every ensure, the provider reads the current rules and records and claims the ones that belong to it. A rule of its own without a DNS record gets the record added. A rule whose `service` points elsewhere, a DNS record with another comment, and a DNS record that points at another tunnel are conflicts: publication fails with `rule_conflict` or `dns_conflict`, the provider writes nothing, and it never touches those objects. An overlapping Access application it did not create blocks publication the same way.
+
+A write whose outcome is unknown, such as an API call that timed out after 8 seconds or could not reach Cloudflare, is not undone. The next retry reads the rules and records again and continues from what Cloudflare actually applied, so a timed-out rule update recovers on its own. A failed DNS write likewise leaves the rule in place for the next retry.
+
+If `objects.json` is lost, the provider creates a new marker. Rules that point at `ingress.listen` are still claimed, but DNS records and Access applications under the old marker count as conflicts. Delete those records and applications in the Cloudflare dashboard, and the next retry recreates them. Changing `ingress.listen` likewise turns the earlier rules into conflicts.
+
+### Stopping, closing, and removing
+
+Stopping or updating the gateway only stops serving locally. Tunnel rules, DNS records, and Access applications stay in Cloudflare, so while the gateway is down its hostnames answer with a Cloudflare 502 error, still behind Access for restricted endpoints, and after the restart the same objects are claimed again without changes.
+
+Closing a publication, such as ending a handoff or closing a preview, removes its tunnel rule and DNS record. The Access application stays until its endpoint hostname is removed from configuration. At startup the provider removes its own rules, DNS records, and Access applications for hostnames that are no longer configured; this also removes named preview hostnames left from before a restart, and a preview opened again is published again.
 
 ## Check and retry
 

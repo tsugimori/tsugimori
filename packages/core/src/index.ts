@@ -2843,6 +2843,8 @@ export class Gateway {
         await this.#expiry;
         await this.#tickets.stop();
         await this.#runtime.stop();
+        // Stop ingress first so publishers closing during shutdown keep their remote publications.
+        await this.#webhooks.publications.stop();
         await this.#previews.stop();
         await this.#webhooks.stop();
         await this.idle();

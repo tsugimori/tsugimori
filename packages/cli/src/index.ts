@@ -746,6 +746,9 @@ async function startGateway(
   } finally {
     try {
       try {
+        // Stop ingress before the admin server closes its publication, so a
+        // restart or update keeps the remote web publication in place.
+        await gateway.ingress.stop();
         await admin?.stop();
       } finally {
         await gateway.stop();
