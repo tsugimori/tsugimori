@@ -127,6 +127,67 @@ test('disabled plugins contribute no tools, checks, extractors, services or hook
   assert.equal(unexpected.mock.callCount(), 0);
 });
 
+test('a startup check failure reaches the owner once and the unchanged config is not applied again', async (t) => {
+  const checked: boolean[] = [];
+  const { gateway, platform } = await fixture(
+    t,
+    async function* () {
+      yield { type: 'text.final', text: 'Reply' };
+    },
+    true,
+    {
+      beforeStart(store) {
+        const dm = { adapterId, chatId: 'owner-dm' };
+        store.recordInbound(
+          { ...dm, kind: 'dm', title: null },
+          { adapterId, userId: 'owner', display: null },
+          {
+            ...dm,
+            messageId: 'hello',
+            direction: 'inbound',
+            userId: 'owner',
+            replyTo: null,
+            threadId: null,
+            text: 'Hello',
+            raw: null,
+          },
+        );
+      },
+      locale: 'en',
+      plugins: [
+        {
+          name: 'health',
+          checks({ startup }) {
+            checked.push(startup === true);
+            return [
+              {
+                id: 'binary',
+                title: 'Fixture binary',
+                detail: 'Fixture binary needs repair',
+                status: 'fail',
+                startup: true,
+              },
+            ];
+          },
+          createTaskTools: () => ({ tools: [] }),
+        },
+      ],
+    },
+  );
+  const reports = () =>
+    platform.sent.filter(({ text }) =>
+      text?.startsWith('Environment checks failed:'),
+    );
+  await gateway.idle();
+  assert.equal(reports().length, 1);
+  assert.match(reports()[0]!.text!, /Fixture binary needs repair/u);
+  // Longer than the config watcher's first check after the start.
+  await delay(300);
+  await gateway.idle();
+  assert.equal(reports().length, 1);
+  assert.deepEqual(checked, [true]);
+});
+
 test('a tool plugin startup failure appears in status and rechecks restore all its tools', async (t) => {
   let healthy = false;
   const checked: boolean[] = [];
