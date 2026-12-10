@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   chatHref,
   chatTasksHref,
+  retriggerState,
   taskLanes,
   taskState,
   timeline,
@@ -375,4 +376,59 @@ test('task lanes place model turns and tool calls on the wall time', () => {
     { at: 50, width: 25, tone: 'ok' },
     { at: 75, width: 25, tone: 'warn' },
   ]);
+});
+
+test('the owner can re-trigger a message that never triggered or whose last task failed', () => {
+  const message = (trigger, extra = {}) => ({
+    seq: 1,
+    direction: 'inbound',
+    deleted: false,
+    displayName: null,
+    recordedAt: 1,
+    text: 'hi',
+    userId: 'u1',
+    trigger,
+    ...extra,
+  });
+  const decision = (reason, triggered) => ({
+    adapterId: 'a',
+    chatId: 'c',
+    at: 1,
+    messageId: 'm',
+    reason,
+    triggered,
+    taskId: triggered ? 't' : null,
+  });
+  const task = (status, createdAt = 1) => ({ id: 't', status, createdAt });
+  assert.equal(
+    retriggerState(message(decision('not-allowlisted', false)), []),
+    'ready',
+  );
+  assert.equal(retriggerState(message(undefined), []), 'ready');
+  assert.equal(
+    retriggerState(message(decision('mention', true)), [task('failed')]),
+    'ready',
+  );
+  assert.equal(
+    retriggerState(message(decision('mention', true)), [task('sent')]),
+    'no',
+  );
+  assert.equal(
+    retriggerState(message(decision('manual', true)), [
+      task('failed'),
+      task('running', 2),
+    ]),
+    'running',
+  );
+  assert.equal(
+    retriggerState(message(decision('manual', true)), [task('sent')]),
+    'done',
+  );
+  for (const extra of [
+    { direction: 'outbound' },
+    { deleted: true },
+    { console: true },
+    { userId: null },
+  ])
+    assert.equal(retriggerState(message(undefined, extra), []), 'no');
 });

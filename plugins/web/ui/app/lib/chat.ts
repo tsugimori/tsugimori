@@ -171,6 +171,30 @@ export function timeline(
     });
 }
 
+/**
+ * Whether the owner can re-trigger a message from the console, as the gateway
+ * decides it: an inbound message that never triggered, or whose last task
+ * failed. `running` while its task runs, `done` after a re-trigger succeeded.
+ */
+export function retriggerState(
+  message: ChatMessage,
+  tasks: readonly AdminTask[],
+): 'done' | 'no' | 'ready' | 'running' {
+  if (
+    message.direction !== 'inbound' ||
+    message.deleted ||
+    message.console ||
+    !message.userId
+  )
+    return 'no';
+  const last = [...tasks].sort((a, b) => a.createdAt - b.createdAt).at(-1);
+  if (last && ['queued', 'running', 'sending'].includes(last.status))
+    return 'running';
+  const trigger = message.trigger;
+  if (!trigger?.triggered || last?.status === 'failed') return 'ready';
+  return trigger.reason === 'manual' ? 'done' : 'no';
+}
+
 export interface LaneSegment {
   /** Start and width as percentages of the task's wall time. */
   at: number;

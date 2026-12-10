@@ -10,21 +10,31 @@ import {
   ChevronRight,
   ChevronUp,
   Info,
+  Check,
+  LoaderCircle,
   Lock,
   MessageSquare,
   MessageSquareText,
+  Send,
   TriangleAlert,
   X,
 } from '@lucide/vue';
 
+import type { ChatWriteFailure } from '../../composables/useChatFeedback.ts';
 import type { ChatMessage } from '../../lib/chat.ts';
 
 import { getJson } from '../../lib/api.ts';
-import { chatHref, chatKey, platformName, timeline } from '../../lib/chat.ts';
+import {
+  chatHref,
+  chatKey,
+  platformName,
+  retriggerState,
+  timeline,
+} from '../../lib/chat.ts';
 import { ago, clock, dateTime, zoneName } from '../../lib/time.ts';
 
 const route = useRoute();
-const { locale, m, now, zone } = useConsole();
+const { locale, m, now, owner, zone } = useConsole();
 const t = computed(() => m.value.chat);
 useHead({ title: () => t.value.title });
 
@@ -47,6 +57,9 @@ function retry() {
   void conversation.refresh();
   void details.refresh();
 }
+const feedback = provideChatFeedback(() =>
+  Promise.all([conversation.refresh(), details.refresh(), rooms.refresh()]),
+);
 
 const tab = ref<'messages' | 'tasks'>('messages');
 const drawer = ref(false);
@@ -104,7 +117,64 @@ const tasks = computed(() => [
   ).values(),
 ]);
 const dayKey = (at: number) => dateTime(at, zone.value).slice(0, 10);
-const items = computed(() => timeline(messages.value, tasks.value, dayKey));
+const items = computed(() =>
+  timeline(messages.value, tasks.value, dayKey).map((item) => ({
+    ...item,
+    retrigger: retriggerState(item.message, item.tasks),
+  })),
+);
+/** The newest message the owner can re-trigger shows what that does. */
+const retriggerFocus = computed(
+  () =>
+    items.value.findLast(({ retrigger }) => retrigger === 'ready')?.message.seq,
+);
+
+/* The owner's private command as a chat member. */
+const draft = ref('');
+const as = ref<string>();
+const composing = ref(false);
+const composed = ref(false);
+const composeFailure = ref<ChatWriteFailure>();
+const composedNote = ref<HTMLElement>();
+const members = computed(() => details.data.value?.members ?? []);
+watch(
+  members,
+  (list) => {
+    if (!list.some(({ userId }) => userId === as.value))
+      as.value = (list.find(({ owner }) => owner) ?? list[0])?.userId;
+  },
+  { immediate: true },
+);
+async function sendCommand() {
+  const ref = selected.value;
+  const text = draft.value.trim();
+  if (!ref || !text || !as.value || composing.value) return;
+  composing.value = true;
+  composed.value = false;
+  composeFailure.value = undefined;
+  const result = await feedback.write('/api/chat/command', {
+    adapter: ref.adapterId,
+    chat: ref.chatId,
+    userId: as.value,
+    text,
+  });
+  composing.value = false;
+  if (result.ok) {
+    draft.value = '';
+    composed.value = true;
+    await nextTick();
+    composedNote.value?.scrollIntoView({ block: 'nearest' });
+  } else {
+    composeFailure.value = result.failure;
+    feedback.toast(false, t.value.write.composer.failed, result.failure.reason);
+  }
+}
+function composeKey(event: KeyboardEvent) {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    void sendCommand();
+  }
+}
 const memories = computed(
   () =>
     new Map(
@@ -385,6 +455,8 @@ function openPending() {
                   :message="item.message"
                   :tasks="item.tasks"
                   :reply-task="item.replyTask"
+                  :retrigger="item.retrigger"
+                  :retrigger-note="item.message.seq === retriggerFocus"
                   :quote="quote(item.message)"
                   :memory="
                     item.message.userId
@@ -395,8 +467,84 @@ function openPending() {
                 />
               </template>
             </div>
-            <!-- #103 segment 3: the owner's command box replaces this note for the owner. -->
-            <div class="chats-foot small muted">
+            <form
+              v-if="owner"
+              class="chats-composer"
+              @submit.prevent="sendCommand"
+            >
+              <div class="chats-composer-head">
+                <label for="chat-as" class="nowrap">{{
+                  t.write.composer.as
+                }}</label>
+                <select id="chat-as" v-model="as" :disabled="composing">
+                  <option
+                    v-for="member in members"
+                    :key="member.userId"
+                    :value="member.userId"
+                  >
+                    {{
+                      member.owner
+                        ? t.write.composer.owner(
+                            member.display || member.userId,
+                          )
+                        : member.display || member.userId
+                    }}
+                  </option>
+                </select>
+                <span id="chat-composer-to" class="grow">{{
+                  t.write.composer.note(
+                    chat.route.agentId ?? t.bot,
+                    chat.title || chat.chatId,
+                  )
+                }}</span>
+                <span class="nowrap chats-composer-keys">{{
+                  t.write.composer.keys
+                }}</span>
+              </div>
+              <div class="chats-composer-row">
+                <textarea
+                  v-model="draft"
+                  rows="3"
+                  :aria-label="t.write.composer.label"
+                  aria-describedby="chat-composer-to"
+                  :placeholder="t.write.composer.placeholder"
+                  :disabled="composing"
+                  @keydown="composeKey"
+                />
+                <button
+                  type="submit"
+                  class="chat-btn primary"
+                  :disabled="composing || !draft.trim() || !as"
+                  :aria-busy="composing"
+                >
+                  <LoaderCircle
+                    v-if="composing"
+                    :size="14"
+                    aria-hidden="true"
+                    class="chat-spin"
+                  />
+                  <Send v-else :size="14" aria-hidden="true" />
+                  {{
+                    composing ? t.write.composer.sending : t.write.composer.send
+                  }}
+                </button>
+              </div>
+              <ChatWriteError
+                v-if="composeFailure"
+                :failure="composeFailure"
+                :title="composeFailure.reason"
+              />
+              <div
+                v-else-if="composed"
+                ref="composedNote"
+                class="chats-composer-ok"
+                role="status"
+              >
+                <Check :size="13" aria-hidden="true" />
+                {{ t.write.composer.ok }}
+              </div>
+            </form>
+            <div v-else class="chats-foot small muted">
               <Lock :size="13" aria-hidden="true" />
               {{ t.composerViewer }}
             </div>
@@ -432,5 +580,6 @@ function openPending() {
         </aside>
       </div>
     </div>
+    <ChatFeedback />
   </div>
 </template>
