@@ -72,14 +72,6 @@ const checkText = {
 };
 type CheckText = (typeof checkText)['en'];
 
-interface ManagedRoute {
-  dnsId?: string;
-  name: string;
-  service: string;
-  tunnelId: string;
-  zoneId: string;
-}
-
 interface ManagedApp {
   accountId: string;
   id: string;
@@ -89,7 +81,6 @@ interface ManagedApp {
 interface Ownership {
   apps: Record<string, ManagedApp>;
   marker: string;
-  routes: Record<string, ManagedRoute>;
 }
 
 function objectStore(workspace: string) {
@@ -104,26 +95,9 @@ function objectStore(workspace: string) {
         if (
           typeof state.marker !== 'string' ||
           !cloudflareTunnelId.test(state.marker) ||
-          !state.routes ||
-          typeof state.routes !== 'object' ||
-          Array.isArray(state.routes) ||
           !state.apps ||
           typeof state.apps !== 'object' ||
           Array.isArray(state.apps) ||
-          !Object.entries(record(state.routes)).every(([host, route]) => {
-            const { name, service, tunnelId, zoneId, dnsId } = record(route);
-            return (
-              ingressHostnamePattern.test(host) &&
-              typeof name === 'string' &&
-              typeof service === 'string' &&
-              typeof tunnelId === 'string' &&
-              cloudflareTunnelId.test(tunnelId) &&
-              typeof zoneId === 'string' &&
-              cloudflareId.test(zoneId) &&
-              (dnsId === undefined ||
-                (typeof dnsId === 'string' && cloudflareId.test(dnsId)))
-            );
-          }) ||
           !Object.entries(record(state.apps)).every(([domain, app]) => {
             const { accountId, id, name } = record(app);
             return (
@@ -139,7 +113,8 @@ function objectStore(workspace: string) {
           })
         )
           throw new Error('Invalid Cloudflare ingress ownership file');
-        return value as Ownership;
+        // Rules and DNS ownership derive from the settings and the marker; older files also listed routes.
+        return { marker: state.marker, apps: state.apps } as Ownership;
       },
     },
   );
@@ -162,15 +137,40 @@ function exactRule(row: Record<string, unknown>, host: string) {
   );
 }
 
-function managedRule(
+/** A rule belongs to this gateway when it sends the hostname to its own listener on the configured tunnel. */
+function ownedRule(
   row: Record<string, unknown>,
   host: string,
-  route: ManagedRoute,
+  service: string,
 ) {
   const { originRequest, ...fields } = row;
   return (
     !Object.keys(record(originRequest)).length &&
-    isDeepStrictEqual(fields, { hostname: host, service: route.service })
+    typeof fields.hostname === 'string' &&
+    isDeepStrictEqual(
+      { ...fields, hostname: fields.hostname.toLowerCase() },
+      { hostname: host, service },
+    )
+  );
+}
+
+function markerComment(marker: string) {
+  return 'tsugimori ingress ' + marker;
+}
+
+/** A DNS record belongs to this gateway when it carries its marker and points at the configured tunnel. */
+function ownedDns(
+  row: Record<string, unknown>,
+  marker: string,
+  tunnelId: string,
+) {
+  return (
+    row.comment === markerComment(marker) &&
+    typeof row.id === 'string' &&
+    cloudflareId.test(row.id) &&
+    typeof row.content === 'string' &&
+    row.content.toLowerCase().replace(/\.$/, '') ===
+      tunnelId.toLowerCase() + '.cfargotunnel.com'
   );
 }
 
@@ -381,7 +381,7 @@ export function cloudflareProvider(): IngressProvider {
     if (!state) {
       state = await store.read();
       if (!state) {
-        state = { marker: randomUUID(), apps: {}, routes: {} };
+        state = { marker: randomUUID(), apps: {} };
         await store.save(state);
       }
     }
@@ -467,16 +467,24 @@ export function cloudflareProvider(): IngressProvider {
     return aud;
   }
 
-  async function removeRule(
-    hostname: string,
+  /** Deletes the hostnames' rules and DNS records that belong to this gateway and leaves everything else alone. */
+  async function removeRoutes(
+    hostnames: ReadonlySet<string>,
     settings: CloudflareSettings,
     api: Api,
     signal: AbortSignal,
-    managed: ManagedRoute,
   ) {
+    if (!ctx) return;
+    const service = 'http://' + ctx.listen;
+    const { marker } = await ownership();
     const { path, config, rules } = await readRules(api, settings, signal);
     const remaining = rules.filter(
-      (rule) => !managedRule(rule, hostname, managed),
+      (rule) =>
+        !(
+          typeof rule.hostname === 'string' &&
+          hostnames.has(rule.hostname.toLowerCase()) &&
+          ownedRule(rule, rule.hostname.toLowerCase(), service)
+        ),
     );
     if (remaining.length !== rules.length)
       await api(
@@ -485,52 +493,16 @@ export function cloudflareProvider(): IngressProvider {
         { config: { ...config, ingress: remaining } },
         signal,
       );
-  }
-
-  async function removeDns(
-    hostname: string,
-    managed: ManagedRoute,
-    api: Api,
-    signal: AbortSignal,
-    marker: string,
-  ) {
-    const dnsPath = '/zones/' + managed.zoneId + '/dns_records';
-    const rows = await dnsRows(api, dnsPath, hostname, signal);
-    for (const row of rows) {
-      if (
-        row.comment === marker &&
-        typeof row.id === 'string' &&
-        cloudflareId.test(row.id) &&
-        (managed.dnsId === undefined || row.id === managed.dnsId)
-      )
-        await api(dnsPath + '/' + row.id, 'DELETE', undefined, signal);
-    }
-  }
-
-  async function removeRoute(
-    hostname: string,
-    settings: CloudflareSettings,
-    api: Api,
-    signal: AbortSignal,
-  ) {
-    const current = await ownership();
-    const managed = current.routes[hostname];
-    if (
-      !managed ||
-      managed.tunnelId !== settings.tunnelId ||
-      managed.zoneId !== settings.zoneId
-    )
-      return;
-    await removeRule(hostname, settings, api, signal, managed);
-    await removeDns(
-      hostname,
-      managed,
-      api,
-      signal,
-      'tsugimori ingress ' + current.marker,
-    );
-    delete current.routes[hostname];
-    await store!.save(current);
+    const dnsPath = '/zones/' + settings.zoneId + '/dns_records';
+    for (const hostname of hostnames)
+      for (const row of await dnsRows(api, dnsPath, hostname, signal))
+        if (ownedDns(row, marker, settings.tunnelId))
+          await api(
+            dnsPath + '/' + String(row.id),
+            'DELETE',
+            undefined,
+            signal,
+          );
   }
 
   async function removeApp(
@@ -557,6 +529,7 @@ export function cloudflareProvider(): IngressProvider {
     await store!.save(current);
   }
 
+  /** Removes this gateway's rules, DNS records and Access apps for hostnames that are no longer configured. */
   async function reconcile(
     settings: CloudflareSettings,
     api: Api,
@@ -572,15 +545,37 @@ export function cloudflareProvider(): IngressProvider {
     ]);
     const previewDomain = config.cloudflare?.previewDomain;
     if (previewDomain) names.add(`pv-*.${previewDomain}`);
-    for (const host of Object.keys(current.routes))
-      if (!names.has(host)) await removeRoute(host, settings, api, signal);
+    const service = 'http://' + context.listen;
+    const dnsPath = '/zones/' + settings.zoneId + '/dns_records';
+    const stale = new Set<string>();
+    for (const rule of (await readRules(api, settings, signal)).rules) {
+      const host =
+        typeof rule.hostname === 'string' ? rule.hostname.toLowerCase() : '';
+      if (host && !names.has(host) && ownedRule(rule, host, service))
+        stale.add(host);
+    }
+    const marked = await list(
+      api,
+      dnsPath,
+      new URLSearchParams({ 'comment.exact': markerComment(current.marker) }),
+      signal,
+    );
+    for (const row of marked) {
+      const host = typeof row.name === 'string' ? row.name.toLowerCase() : '';
+      if (
+        host &&
+        !names.has(host) &&
+        ownedDns(row, current.marker, settings.tunnelId)
+      )
+        stale.add(host);
+    }
+    if (stale.size) await removeRoutes(stale, settings, api, signal);
     for (const domain of Object.keys(current.apps))
       if (!names.has(domain)) await removeApp(domain, settings, api, signal);
     if (!previewDomain) return;
-    const path = '/zones/' + settings.zoneId + '/dns_records';
     const old = await list(
       api,
-      path,
+      dnsPath,
       new URLSearchParams({
         type: 'CNAME',
         'comment.exact': 'tsugimori',
@@ -597,7 +592,7 @@ export function cloudflareProvider(): IngressProvider {
         typeof row.id === 'string' &&
         cloudflareId.test(row.id)
       )
-        await api(path + '/' + row.id, 'DELETE', undefined, signal);
+        await api(dnsPath + '/' + row.id, 'DELETE', undefined, signal);
     }
   }
 
@@ -663,17 +658,12 @@ export function cloudflareProvider(): IngressProvider {
       const { path, config, rules } = await readRules(api, settings, signal);
       const dnsPath = '/zones/' + settings.zoneId + '/dns_records';
       const rows = await dnsRows(api, dnsPath, hostname, signal);
-      const marker = 'tsugimori ingress ' + current.marker;
       const [dns] = rows;
       const service = 'http://' + ctx.listen;
-      const managed = current.routes[hostname];
       const existing = rules.filter((rule) => exactRule(rule, hostname));
       if (
-        existing.length &&
-        (!managed ||
-          managed.tunnelId !== settings.tunnelId ||
-          existing.length !== 1 ||
-          !managedRule(existing[0]!, hostname, managed))
+        existing.length > 1 ||
+        existing.some((rule) => !ownedRule(rule, hostname, service))
       )
         throw new IngressProviderError(
           'rule_conflict',
@@ -681,13 +671,8 @@ export function cloudflareProvider(): IngressProvider {
           `已有非此閘道器管理的 tunnel 規則使用 ${hostname}。`,
         );
       if (
-        rows.length &&
-        (rows.length !== 1 ||
-          !dns ||
-          dns.comment !== marker ||
-          (managed?.dnsId && managed.dnsId !== dns.id) ||
-          typeof dns.id !== 'string' ||
-          !cloudflareId.test(dns.id))
+        rows.length > 1 ||
+        (dns && !ownedDns(dns, current.marker, settings.tunnelId))
       )
         throw new IngressProviderError(
           'dns_conflict',
@@ -725,89 +710,37 @@ export function cloudflareProvider(): IngressProvider {
             `有 Cloudflare Access 應用程式涵蓋 ${hostname} 並要求驗證身分。`,
           );
       }
+      // A failed or timed-out write is left as is: Cloudflare may have applied it,
+      // and the next ensure reads the current state and claims what belongs to this gateway.
       const next = withRule(rules, hostname, service);
-      const owned: ManagedRoute = {
-        name,
-        service,
-        tunnelId: settings.tunnelId,
-        zoneId: settings.zoneId,
-        dnsId: dns?.id as string | undefined,
-      };
-      let ruleWritten = false;
-      let dnsCreated = false;
-      try {
-        current.routes[hostname] = owned;
-        await store!.save(current);
-        if (!isDeepStrictEqual(next, rules)) {
-          await api(
-            path,
-            'PUT',
-            { config: { ...config, ingress: next } },
-            signal,
-          );
-          ruleWritten = true;
-        }
-        if (
-          !dns ||
-          dns.comment !== marker ||
-          !dnsMatches(dns, settings.tunnelId)
-        ) {
-          const fields = {
+      if (!isDeepStrictEqual(next, rules))
+        await api(
+          path,
+          'PUT',
+          { config: { ...config, ingress: next } },
+          signal,
+        );
+      if (!dns || !dnsMatches(dns, settings.tunnelId)) {
+        const response = await api(
+          dns ? dnsPath + '/' + String(dns.id) : dnsPath,
+          dns ? 'PATCH' : 'POST',
+          {
             type: 'CNAME',
             name: hostname,
             content: settings.tunnelId.toLowerCase() + '.cfargotunnel.com',
             proxied: true,
             ttl: 1,
-            comment: marker,
-          };
-          const response = await api(
-            dns ? dnsPath + '/' + dns.id : dnsPath,
-            dns ? 'PATCH' : 'POST',
-            fields,
-            signal,
+            comment: markerComment(current.marker),
+          },
+          signal,
+        );
+        const id = record(response.result).id ?? dns?.id;
+        if (typeof id !== 'string' || !cloudflareId.test(id))
+          throw new IngressProviderError(
+            'cloudflare_response',
+            'Cloudflare returned an invalid DNS record identifier.',
+            'Cloudflare 傳回無效的 DNS 記錄識別碼。',
           );
-          dnsCreated = !dns;
-          const id = record(response.result).id ?? dns?.id;
-          if (typeof id !== 'string' || !cloudflareId.test(id))
-            throw new IngressProviderError(
-              'cloudflare_response',
-              'Cloudflare returned an invalid DNS record identifier.',
-              'Cloudflare 傳回無效的 DNS 記錄識別碼。',
-            );
-          owned.dnsId = id;
-        } else {
-          owned.dnsId = dns.id as string;
-        }
-        await store!.save(current);
-      } catch (error) {
-        const cleanup = AbortSignal.timeout(20_000);
-        if (ruleWritten && !existing.length) {
-          try {
-            await removeRule(hostname, settings, api, cleanup, owned);
-            ruleWritten = false;
-          } catch (rollbackError) {
-            ctx?.logError?.('cloudflare.rule_rollback_failed', rollbackError);
-          }
-        }
-        if (dnsCreated) {
-          try {
-            await removeDns(hostname, owned, api, cleanup, marker);
-            dnsCreated = false;
-            delete owned.dnsId;
-          } catch (rollbackError) {
-            ctx?.logError?.('cloudflare.dns_rollback_failed', rollbackError);
-          }
-        }
-        if (!ruleWritten && !dnsCreated) {
-          if (managed) current.routes[hostname] = managed;
-          else delete current.routes[hostname];
-        }
-        await store!
-          .save(current)
-          .catch((saveError: unknown) =>
-            ctx?.logError?.('cloudflare.state_save_failed', saveError),
-          );
-        throw error;
       }
       if (aud) audiences.set(name, aud);
       else audiences.delete(name);
@@ -819,7 +752,12 @@ export function cloudflareProvider(): IngressProvider {
       active.delete(endpoint.name);
       if (!ctx || !endpoint.hostname) return;
       const { settings, api } = await context(ctx);
-      await removeRoute(endpoint.hostname, settings, api, endpoint.signal);
+      await removeRoutes(
+        new Set([endpoint.hostname.toLowerCase()]),
+        settings,
+        api,
+        endpoint.signal,
+      );
       if (options?.unconfigured) {
         const preview =
           endpoint.name.startsWith('preview.') &&
@@ -889,6 +827,8 @@ export function cloudflareProvider(): IngressProvider {
       );
       items.push(await tunnelEdit(api, settings, signal));
       const ownershipFile = await objectStore(contextValue.workspace).read();
+      const marker = ownershipFile?.marker;
+      const service = 'http://' + contextValue.listen;
       const { rules } = await readRules(api, settings, signal);
       const hosts = new Map(
         [...active.values()].map(({ name, hostname }) => [hostname!, name]),
@@ -906,7 +846,8 @@ export function cloudflareProvider(): IngressProvider {
         signal,
       );
       for (const [host, name] of hosts) {
-        const owned = ownershipFile?.routes[host];
+        // Same ownership test as ensure: the rule sends the host to this listener,
+        // and the DNS record carries this gateway's marker and points at the tunnel.
         const matches = rules.filter((rule) => exactRule(rule, host));
         const rows = await dnsRows(
           api,
@@ -914,16 +855,17 @@ export function cloudflareProvider(): IngressProvider {
           host,
           signal,
         );
-        const routesClean = owned
-          ? matches.length === 1 && managedRule(matches[0]!, host, owned)
-          : !matches.length;
+        const ruleOwned =
+          matches.length === 1 && ownedRule(matches[0]!, host, service);
         const [dns] = rows;
+        const dnsOwned =
+          rows.length === 1 &&
+          marker !== undefined &&
+          ownedDns(dns!, marker, settings.tunnelId);
+        const owned = ruleOwned || dnsOwned;
+        const routesClean = owned ? ruleOwned : !matches.length;
         const dnsClean = owned
-          ? rows.length === 1 &&
-            dns &&
-            dns.id === owned.dnsId &&
-            dns.comment === 'tsugimori ingress ' + ownershipFile?.marker &&
-            dnsMatches(dns, settings.tunnelId)
+          ? dnsOwned && dnsMatches(dns!, settings.tunnelId)
           : !rows.length;
         const wildcard =
           name.startsWith('preview.') &&

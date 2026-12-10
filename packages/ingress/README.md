@@ -19,9 +19,11 @@ The package depends on `@tsugimori/config` and `@tsugimori/plugin-sdk`.
 
 ## Public API
 
-| Export         | Purpose                                                                                                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Publications` | Implements the plugin SDK `Ingress` interface. `publish()` opens a publication, `status()` lists endpoint states, `configure()` applies a new provider and config, and `check()` retries. |
+| Export         | Purpose                                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Publications` | Implements the plugin SDK `Ingress` interface. `publish()` opens a publication, `status()` lists endpoint states, `configure()` applies a new provider and config, `check()` retries, and `stop()` stops serving locally. |
+
+`stop()` keeps remote publications in place, so a gateway restart or update does not tear them down; the gateway stops ingress before the admin web UI and previews close their publications. Closing a publication, or removing its endpoint or provider from the configuration, still removes it remotely.
 
 The types it implements (`Ingress`, `IngressProvider`, `PublicationRequest`, `Publication`, `PublicationStatus`, `Audience`) live in `@tsugimori/plugin-sdk`.
 

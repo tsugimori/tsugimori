@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test';
 import { IngressProviderError } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -32,6 +32,11 @@ const account = '/accounts/' + accountId;
 const tunnel = account + '/cfd_tunnel/' + tunnelId;
 const dns = '/zones/' + zoneId + '/dns_records';
 const apps = account + '/access/apps';
+// Request bodies the fake Cloudflare API reads.
+type Body = {
+  config?: { ingress: Record<string, unknown>[] } | false;
+  type?: unknown;
+} & Record<string, unknown>;
 
 async function fixture(
   t: TestContext,
@@ -50,14 +55,17 @@ async function fixture(
   };
   const mutations: { method: string; path: string }[] = [];
   let failure:
-    ((method: string, path: string) => Response | undefined) | undefined;
+    | ((method: string, path: string, body?: Body) => Response | undefined)
+    | undefined;
+  // Applies the request, then loses the response like a timeout after Cloudflare committed it.
+  let drop: ((method: string, path: string) => boolean) | undefined;
   let invalidDnsResponse = false;
   const unrelatedRule = {
     hostname: 'unrelated.example.test',
     service: 'http://127.0.0.1:6000',
   };
   const fallback = { service: 'http_status:404' };
-  let rules = [unrelatedRule, fallback];
+  let rules: Record<string, unknown>[] = [unrelatedRule, fallback];
   let records: Record<string, unknown>[] = previewDomain
     ? [
         {
@@ -112,44 +120,49 @@ async function fixture(
       );
       const path = url.pathname.slice('/client/v4'.length);
       const method = init?.method ?? 'GET';
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Body;
       if (method !== 'GET') mutations.push({ method, path });
-      const rejected = failure?.(method, path);
+      const rejected = failure?.(method, path, body);
       if (rejected) return rejected;
-      if (path === tunnel)
-        return success({ remote_config: true, status: 'healthy' });
-      if (path === tunnel + '/configurations') {
-        if (method === 'PUT') rules = body.config.ingress;
-        return success({ config: { ingress: rules } });
-      }
-      if (path === dns && method === 'GET') return success(records);
-      if (path === dns && method === 'POST') {
-        const item = { ...body, id: dnsId };
-        records.push(item);
-        return success(invalidDnsResponse ? {} : item);
-      }
-      if (path === dns + '/' + dnsId && method === 'DELETE') {
-        records = records.filter(({ id }) => id !== dnsId);
-        return success({});
-      }
-      if (path === apps && method === 'GET') return success(applications);
-      if (
-        (path === apps && method === 'POST') ||
-        (path === apps + '/' + appId && method === 'PUT')
-      ) {
-        const app = { ...body, id: appId, aud: 'expected' };
-        applications = [app];
-        return success(app);
-      }
-      if (path === apps + '/' + appId && method === 'DELETE') {
-        applications = [];
-        return success({});
-      }
-      if (path === account + '/access/service_tokens')
-        return success([{ id: serviceId, client_id: clientId }]);
-      assert.fail('Unexpected Cloudflare API path ' + path);
+      const response = respond(path, method, body);
+      if (drop?.(method, path)) throw new TypeError('fetch failed');
+      return response;
     },
   };
+  function respond(path: string, method: string, body: Body) {
+    if (path === tunnel)
+      return success({ remote_config: true, status: 'healthy' });
+    if (path === tunnel + '/configurations') {
+      if (method === 'PUT' && body.config) rules = body.config.ingress;
+      return success({ config: { ingress: rules } });
+    }
+    if (path === dns && method === 'GET') return success(records);
+    if (path === dns && method === 'POST') {
+      const item = { ...body, id: dnsId };
+      records.push(item);
+      return success(invalidDnsResponse ? {} : item);
+    }
+    if (path.startsWith(dns + '/') && method === 'DELETE') {
+      records = records.filter(({ id }) => dns + '/' + id !== path);
+      return success({});
+    }
+    if (path === apps && method === 'GET') return success(applications);
+    if (
+      (path === apps && method === 'POST') ||
+      (path === apps + '/' + appId && method === 'PUT')
+    ) {
+      const app = { ...body, id: appId, aud: 'expected' };
+      applications = [app];
+      return success(app);
+    }
+    if (path === apps + '/' + appId && method === 'DELETE') {
+      applications = [];
+      return success({});
+    }
+    if (path === account + '/access/service_tokens')
+      return success([{ id: serviceId, client_id: clientId }]);
+    return assert.fail('Unexpected Cloudflare API path ' + path);
+  }
   const provider = cloudflareProvider();
   await provider.start(context);
   t.after(() => provider.stop());
@@ -196,6 +209,15 @@ async function fixture(
     dns: () => records,
     loseDns: () => {
       records = [];
+    },
+    setRules: (next: Record<string, unknown>[]) => {
+      rules = next;
+    },
+    setDns: (next: Record<string, unknown>[]) => {
+      records = next;
+    },
+    drop: (next: typeof drop) => {
+      drop = next;
     },
     invalidateDnsResponse: () => {
       invalidDnsResponse = true;
@@ -256,31 +278,147 @@ test('Cloudflare manages marked Access policies, tunnel rules and DNS', async (t
   assert.deepEqual(f.apps(), []);
 });
 
-test('Cloudflare ensure preserves existing routes and rolls back newly created rules', async (t) => {
-  const f = await fixture(t);
-  const rateLimited = () =>
-    Response.json(
-      { success: false, errors: [{ code: 10429, message: 'Rate limited' }] },
-      { status: 429, headers: { 'Retry-After': '120' } },
-    );
-  f.fail((method, path) =>
-    method === 'POST' && path === dns ? rateLimited() : undefined,
-  );
-  await assert.rejects(f.provider.ensure(f.endpoint), /10429: Rate limited/);
-  assert.deepEqual(f.rules(), [f.unrelatedRule, f.fallback]);
-  assert.deepEqual(f.dns(), []);
+const service = 'http://127.0.0.1:8788';
+const ownRule = { hostname: host, service };
+const objectsFile = (workspace: string) =>
+  join(workspace, 'data', 'ingress', 'cloudflare', 'home', 'objects.json');
 
-  f.fail(undefined);
-  await f.provider.ensure(f.endpoint);
-  const rules = structuredClone(f.rules());
-  const records = structuredClone(f.dns());
-  const applications = structuredClone(f.apps());
-  const offset = f.mutations.length;
+async function restart(
+  f: Awaited<ReturnType<typeof fixture>>,
+  context = f.context,
+) {
   await f.provider.stop();
-  await f.provider.start({ ...f.context, listen: '127.0.0.1:8790' });
+  await f.provider.start(context);
+}
+
+test('Cloudflare claims its own rule without a record and adds the missing DNS', async (t) => {
+  const f = await fixture(t);
+  f.setRules([f.unrelatedRule, ownRule, f.fallback]);
+  await restart(f);
+  const offset = f.mutations.length;
+  assert.deepEqual(await f.provider.ensure(f.endpoint), {
+    url: 'https://' + host,
+  });
+  assert.deepEqual(f.rules(), [f.unrelatedRule, ownRule, f.fallback]);
+  assert.equal(f.dns()[0]?.content, tunnelId + '.cfargotunnel.com');
+  assert.deepEqual(
+    f.mutations.slice(offset).filter(({ path }) => !path.startsWith(apps)),
+    [{ method: 'POST', path: dns }],
+  );
+  const saved = JSON.parse(
+    await readFile(objectsFile(f.context.workspace), 'utf8'),
+  );
+  assert.deepEqual(Object.keys(saved).sort(), ['apps', 'marker']);
+});
+
+test('Cloudflare claims DNS carrying its marker and restores the missing rule', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  f.setRules([f.unrelatedRule, f.fallback]);
+  const offset = f.mutations.length;
+  await f.provider.ensure(f.endpoint);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, ownRule, f.fallback]);
+  assert.deepEqual(f.mutations.slice(offset), [
+    { method: 'PUT', path: tunnel + '/configurations' },
+  ]);
+});
+
+test('Cloudflare treats rules and DNS of others as conflicts without writing', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const marked = structuredClone(f.dns());
+  const cases: [string, () => void][] = [
+    [
+      'rule_conflict',
+      () => {
+        f.setRules([
+          f.unrelatedRule,
+          { hostname: host, service: 'http://127.0.0.1:6000' },
+          f.fallback,
+        ]);
+        f.setDns(structuredClone(marked));
+      },
+    ],
+    [
+      'dns_conflict',
+      () => {
+        f.setRules([f.unrelatedRule, ownRule, f.fallback]);
+        f.setDns([{ ...marked[0], comment: 'someone else' }]);
+      },
+    ],
+    [
+      'dns_conflict',
+      () => {
+        f.setRules([f.unrelatedRule, ownRule, f.fallback]);
+        f.setDns([
+          {
+            ...marked[0],
+            content: '87654321-1234-1234-1234-123456789012.cfargotunnel.com',
+          },
+        ]);
+      },
+    ],
+  ];
+  for (const [code, arrange] of cases) {
+    arrange();
+    const rules = structuredClone(f.rules());
+    const records = structuredClone(f.dns());
+    const offset = f.mutations.length;
+    await assert.rejects(
+      f.provider.ensure(f.endpoint),
+      (error) => error instanceof IngressProviderError && error.code === code,
+    );
+    assert.deepEqual(f.mutations.slice(offset), []);
+    assert.deepEqual(f.rules(), rules);
+    assert.deepEqual(f.dns(), records);
+  }
+  // A listener change makes the earlier rule point elsewhere.
+  f.setRules([f.unrelatedRule, ownRule, f.fallback]);
+  f.setDns(structuredClone(marked));
+  await restart(f, { ...f.context, listen: '127.0.0.1:8790' });
+  const offset = f.mutations.length;
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError && error.code === 'rule_conflict',
+  );
+  assert.deepEqual(f.mutations.slice(offset), []);
+});
+
+test('Cloudflare recovers on the next ensure after a rule write times out but applied', async (t) => {
+  const f = await fixture(t);
+  f.drop(
+    (method, path) => method === 'PUT' && path === tunnel + '/configurations',
+  );
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError &&
+      error.code === 'cloudflare_unreachable',
+  );
+  assert.deepEqual(f.rules(), [f.unrelatedRule, ownRule, f.fallback]);
+  f.drop(undefined);
+  assert.deepEqual(await f.provider.ensure(f.endpoint), {
+    url: 'https://' + host,
+  });
+  assert.equal(f.dns().length, 1);
+  assert.deepEqual(
+    f.mutations.filter(({ method }) => method === 'DELETE'),
+    [],
+  );
+});
+
+test('Cloudflare keeps what it wrote when a later write fails', async (t) => {
+  const f = await fixture(t);
   f.fail((method, path) =>
-    method === 'PUT' && path === tunnel + '/configurations'
-      ? rateLimited()
+    method === 'POST' && path === dns
+      ? Response.json(
+          {
+            success: false,
+            errors: [{ code: 10429, message: 'Rate limited' }],
+          },
+          { status: 429, headers: { 'Retry-After': '120' } },
+        )
       : undefined,
   );
   await assert.rejects(
@@ -290,30 +428,102 @@ test('Cloudflare ensure preserves existing routes and rolls back newly created r
       error.apiCode === 10429 &&
       error.retryAfterMs === 120_000,
   );
-  assert.deepEqual(f.rules(), rules);
-  assert.deepEqual(f.dns(), records);
-  assert.deepEqual(f.apps(), applications);
-  assert.deepEqual(f.mutations.slice(offset), [
-    { method: 'PUT', path: tunnel + '/configurations' },
-  ]);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, ownRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
   f.fail(undefined);
   await f.provider.ensure(f.endpoint);
-  assert.equal(f.rules()[1]?.service, 'http://127.0.0.1:8790');
+  assert.equal(f.dns().length, 1);
+  assert.deepEqual(
+    f.mutations.filter(({ method }) => method === 'DELETE'),
+    [],
+  );
+});
 
-  f.loseDns();
-  f.invalidateDnsResponse();
-  const currentRules = structuredClone(f.rules());
-  const before = f.mutations.length;
+test('Cloudflare stop and restart keep the publication; removing it from the config deletes it', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const rules = structuredClone(f.rules());
+  const records = structuredClone(f.dns());
+  const offset = f.mutations.length;
+  await restart(f);
+  assert.deepEqual(f.mutations.slice(offset), []);
+  await f.provider.ensure(f.endpoint);
+  assert.deepEqual(f.mutations.slice(offset), []);
+  assert.deepEqual(f.rules(), rules);
+  assert.deepEqual(f.dns(), records);
+  assert.equal(f.apps().length, 1);
+  const foreign = {
+    hostname: 'gone.example.test',
+    service: 'http://127.0.0.1:6000',
+  };
+  f.setRules([foreign, ...f.rules()]);
+  await restart(f, {
+    ...f.context,
+    config: { ...f.context.config, endpoints: {} },
+  });
+  assert.deepEqual(f.rules(), [foreign, f.unrelatedRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
+  assert.deepEqual(f.apps(), []);
+});
+
+test('Cloudflare treats DNS under a lost marker as a conflict but still claims the rule', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  await f.provider.stop();
+  await rm(objectsFile(f.context.workspace));
+  f.setRules([f.unrelatedRule, ownRule, f.fallback]);
+  const offset = f.mutations.length;
+  await f.provider.start(f.context);
+  assert.deepEqual(f.mutations.slice(offset), []);
   await assert.rejects(
     f.provider.ensure(f.endpoint),
-    /invalid DNS record identifier/,
+    (error) =>
+      error instanceof IngressProviderError && error.code === 'dns_conflict',
   );
-  assert.deepEqual(f.rules(), currentRules);
-  assert.deepEqual(f.dns(), []);
-  assert.deepEqual(f.mutations.slice(before), [
-    { method: 'POST', path: dns },
-    { method: 'DELETE', path: dns + '/' + dnsId },
+  assert.deepEqual(f.mutations.slice(offset), []);
+  f.loseDns();
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError &&
+      error.code === 'access_app_conflict',
+  );
+  assert.deepEqual(f.mutations.slice(offset), []);
+});
+
+test('Cloudflare route checks use the same ownership test as ensure', async (t) => {
+  const f = await fixture(t);
+  f.fail((method, path, body) => {
+    if (body?.type === false || body?.config === false)
+      return Response.json({ success: false }, { status: 400 });
+    if (path === '/zones/' + zoneId || path === account + '/cfd_tunnel')
+      return Response.json({ success: true, result: {} });
+  });
+  const route = async () =>
+    (await f.provider.checks(f.context)).find(
+      ({ id }) => id === 'cloudflare-route-web',
+    );
+  assert.equal((await route())?.status, 'info');
+  await f.provider.ensure(f.endpoint);
+  assert.equal((await route())?.detail, 'Tunnel rule and DNS verified.');
+  assert.equal((await route())?.status, 'ok');
+  const marked = structuredClone(f.dns());
+  f.setDns([]);
+  assert.equal((await route())?.status, 'fail');
+  assert.equal(
+    (await route())?.detail,
+    'DNS record differs from the publication.',
+  );
+  f.setDns(marked);
+  f.setRules([
+    f.unrelatedRule,
+    { hostname: host, service: 'http://127.0.0.1:6000' },
+    f.fallback,
   ]);
+  assert.equal(
+    (await route())?.detail,
+    'Tunnel rule differs from the publication.',
+  );
 });
 
 test('Cloudflare refuses overlapping unmanaged Access applications without mutations', async (t) => {

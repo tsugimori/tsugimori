@@ -382,6 +382,72 @@ test('provider switch closes publications before starting the new provider', asy
   ]);
 });
 
+test('stopping keeps remote publications, even when publishers close afterwards', async (t) => {
+  const log: string[] = [];
+  const f = await fixture(
+    t,
+    {
+      provider: 'test',
+      owner: { email: 'owner@example.test' },
+      endpoints: { web: { hostname: 'web.example.test' } },
+    },
+    provider(log),
+  );
+  const handle = await f.service.publish({
+    name: 'web',
+    audience: 'restricted',
+    signal: f.signal,
+    port: 8789,
+  });
+  await f.service.stop();
+  // The admin server closes its publication after ingress stopped.
+  await handle?.close();
+  assert.equal(handle?.closed.aborted, true);
+  assert.deepEqual(log, ['start', 'ensure web', 'stop']);
+});
+
+test('cancelling or unconfiguring a publication removes it remotely', async (t) => {
+  const removed: { name: string; unconfigured?: boolean }[] = [];
+  const backend: IngressProvider = {
+    ...provider(),
+    async remove({ name }, options) {
+      removed.push({ name, unconfigured: options?.unconfigured });
+    },
+  };
+  const config: IngressConfig = {
+    provider: 'test',
+    owner: { email: 'owner@example.test' },
+    endpoints: {
+      web: { hostname: 'web.example.test' },
+      custom: { hostname: 'custom.example.test' },
+    },
+  };
+  const f = await fixture(t, config, backend);
+  const web = await f.service.publish({
+    name: 'web',
+    audience: 'restricted',
+    signal: f.signal,
+    port: 8789,
+  });
+  await f.service.publish({
+    name: 'custom',
+    audience: 'restricted',
+    signal: f.signal,
+    port: 8790,
+  });
+  await web?.close();
+  assert.deepEqual(removed, [{ name: 'web', unconfigured: undefined }]);
+  await f.service.configure(
+    {
+      ...f.ctx,
+      config: { ...config, endpoints: { web: config.endpoints!.web! } },
+    },
+    backend,
+    'en',
+  );
+  assert.deepEqual(removed.at(-1), { name: 'custom', unconfigured: true });
+});
+
 test('publication retries back off, honor Retry-After, and reset after success', async (t) => {
   const operations: string[] = [];
   const backend = provider(operations);

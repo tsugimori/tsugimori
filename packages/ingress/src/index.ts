@@ -788,8 +788,10 @@ export class Publications implements Ingress {
     this.#shutdown.abort();
     for (const entry of this.#entries.values()) entry.active?.route.close();
     return (this.#stopping = this.#enqueue(async () => {
+      // Stopping only stops serving locally. Remote publications stay so a restart
+      // or update does not tear them down; cancelling or unconfiguring removes them.
       for (const entry of this.#entries.values()) {
-        await this.#deactivate(entry);
+        await this.#deactivate(entry, false, true);
         this.#forget(entry);
       }
       await this.#stopProvider();
