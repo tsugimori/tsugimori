@@ -475,7 +475,7 @@ test('the lead rules describe each delivery mode', () => {
       'When only unlisted behavior that must not change is missing, do not stop: add it yourself. When you find nothing, go ahead and say in the report that you checked and found nothing.',
       'Work that only continues the same requirements, such as coming back to merge, does not check again.',
       'Write one test for each behavior that must not change, listed or added by you.',
-      "Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done, how you checked it and what is not verified yet; then what you actually added, compared with the list of what it adds",
+      "Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done and how you checked it, or, when you could not check it, what blocked the check and what checking it needs; then what you actually added, compared with the list of what it adds",
     ])
       assert.ok(rules(delivery).includes(rule), `${delivery}: ${rule}`);
   assert.doesNotMatch(query, /opening section/u);
@@ -528,6 +528,56 @@ test('the lead rules publish a design artifact only when the request asks for on
     /"Artifact cannot be published: the runner is not logged in with a claude\.ai account"/,
   );
   assert.doesNotMatch(token, /\/design/);
+});
+
+test('the lead checks what it can before it asks or reports', () => {
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const checkFirst =
+    "Do not ask about, assume or leave unchecked anything bearing on your result or the owner's next step that you can decide or find out with this job's access, without exceeding your permissions or touching production resources; state nothing about the owner's environment, such as accounts, versions or settings, without evidence.";
+  const changeReport =
+    'whether it is done and how you checked it, or, when you could not check it, what blocked the check and what checking it needs;';
+  const queryAnswer =
+    'then the evidence (files, commands, query output) it rests on, and for anything you could not check, what blocked it and what checking it needs.';
+  for (const artifacts of [true, false]) {
+    const query = leadRules({
+      artifacts,
+      base: 'main',
+      branch: null,
+      delivery: null,
+      repo: null,
+    });
+    const changes = (['branch', 'direct', 'pr'] as const).map((delivery) =>
+      leadRules({
+        artifacts,
+        base: 'main',
+        branch: 'tsugimori/7-a',
+        delivery,
+        repo: 'git@github.com:o/app.git',
+      }),
+    );
+    for (const text of [query, ...changes]) {
+      // The rewritten rule replaces the old one, once, in every lead prompt.
+      assert.equal(count(text, checkFirst), 1);
+      assert.doesNotMatch(text, /not verified/u);
+      assert.doesNotMatch(text, /Do not ask about anything you can decide/u);
+    }
+    for (const text of changes) {
+      // What could not be checked is still reported, with what blocked it.
+      assert.equal(count(text, changeReport), 1);
+      // The fixed prompt stays about as long as before the rewrite.
+      assert.ok(text.length < 6200, `${text.length}`);
+    }
+    assert.equal(count(query, queryAnswer), 1);
+    // A query's lead still changes nothing.
+    assert.equal(
+      count(
+        query,
+        'Change nothing outside `$TMPDIR`: no commits, no pushes, no writes to mounted data',
+      ),
+      1,
+    );
+    assert.ok(query.length < 2700, `${query.length}`);
+  }
 });
 
 test('URLs, mirrors, backoff and config', () => {

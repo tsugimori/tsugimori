@@ -124,7 +124,9 @@ paths are never created.
 Each job is one requirement for its own lead agent (Claude Code). The appended system prompt (`src/rules.ts`) makes
 it the lead: it plans, dispatches its own subagents when useful, reviews their work, rebases onto the base branch,
 reruns the project's checks, delivers the work in the job's [delivery mode](../../docs/runners.md#delivery-modes)
-(`pr`, `branch` or `direct`), reports progress, asks only when a decision is missing, and ends with a report. A follow-up
+(`pr`, `branch` or `direct`), reports progress, asks only when a decision is missing, checks before it asks or reports
+what it can find out itself with the job's access (without going beyond its permissions or touching production
+resources), states nothing about the owner's environment without evidence, and ends with a report. A follow-up
 job (`continue`) resumes the same session on the same branch.
 
 Before a change job's lead changes any file, it checks new or changed requirements against the code and their
@@ -134,8 +136,8 @@ the work needs beyond the list of what it adds, whether something in the code al
 it?" says it cannot, and which behavior that must not change is not listed. It asks once with everything it found,
 except that it adds missing behavior that must not change itself without stopping; with nothing found it goes ahead
 and says so in the report. It writes one test per behavior that must not change, and its report starts with the
-opening section: whether each point of "after this ships" is done, how it was checked and what is not verified, and
-what was actually added compared with the list. Work that only continues the same requirements, and query jobs, do
+opening section: whether each point of "after this ships" is done and how it was checked, or what blocked the check
+and what checking it needs, and what was actually added compared with the list. Work that only continues the same requirements, and query jobs, do
 not check again.
 
 - A change job gets `work/trees/<jobId>` on its branch, created from a bare mirror under `work/repos/<host>/<path>.git`.

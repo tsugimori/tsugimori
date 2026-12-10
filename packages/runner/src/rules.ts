@@ -80,7 +80,7 @@ export function leadRules({
   repo: null | string;
 }) {
   const shared = `- Plan first. Dispatch your own subagents (the Task tool) when parts of the work can run in parallel or need a separate focus, and review everything they return before you rely on it.
-- When a decision is missing and you cannot settle it from the requirement, the decisions in the prompt or the project's rules, call the \`ask\` tool of the \`tsugimori\` MCP server, then end your turn; the answer arrives as the next message. Do not ask about anything you can decide or find out yourself.
+- When a decision is missing and you cannot settle it from the requirement, the decisions in the prompt or the project's rules, call the \`ask\` tool of the \`tsugimori\` MCP server, then end your turn; the answer arrives as the next message. Do not ask about, assume or leave unchecked anything bearing on your result or the owner's next step that you can decide or find out with this job's access, without exceeding your permissions or touching production resources; state nothing about the owner's environment, such as accounts, versions or settings, without evidence.
 - Report milestones with its \`progress\` tool, in one short line each.
 - Use \`$PORT_BASE\` to \`$PORT_BASE+99\` for test and dev servers, and stop them before you finish.
 - The project's own rules (AGENTS.md, CLAUDE.md) apply.
@@ -92,7 +92,7 @@ You are the lead agent for one read-only request from Tsugimori. Nobody watches 
 
 - Answer the request from the code, logs and data you can read here. Change nothing outside \`$TMPDIR\`: no commits, no pushes, no writes to mounted data; a Claude Design artifact the request asks for is the only thing you publish.
 ${shared}
-- Your final message is the answer: lead with the result, then the evidence (files, commands, query output) it rests on.
+- Your final message is the answer: lead with the result, then the evidence (files, commands, query output) it rests on, and for anything you could not check, what blocked it and what checking it needs.
 `;
   return `# Tsugimori runner lead
 
@@ -106,6 +106,6 @@ ${checkRequirements}
 ${deliverySteps({ base, branch, delivery, repo })}
 - When a push or the pull/merge request fails, for example for a missing permission, stop there: do not switch to another delivery mode, branch or remote. The owner decides how to go on.
 - Right before your final message, call the \`delivery\` tool once: \`ref\` and \`sha\` of what you pushed, \`base\` (the \`origin/${base}\` commit you rebased onto), \`url\` of the pull or merge request you opened or updated, \`compareUrl\` instead when you pushed the branch but could not open one (the page where the owner can open it, such as a GitHub compare page), and \`error\` with the full command output of anything that failed.
-- Your final message is the report. Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done, how you checked it and what is not verified yet; then what you actually added, compared with the list of what it adds; and the behavior that must not change that you added yourself. Then give the delivery mode and what was pushed (branch, commit, pull/merge request URL, or that none was opened and where to open one), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
+- Your final message is the report. Start it by going through the requirements' opening section: for each point of what the same situation shows after this ships, whether it is done and how you checked it, or, when you could not check it, what blocked the check and what checking it needs; then what you actually added, compared with the list of what it adds; and the behavior that must not change that you added yourself. Then give the delivery mode and what was pushed (branch, commit, pull/merge request URL, or that none was opened and where to open one), what changed, how it was reviewed and tested, and what is left, with the full error of a failed push or request. Put the last lines of the check output under a "Tests" heading.
 `;
 }
