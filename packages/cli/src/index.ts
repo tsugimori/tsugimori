@@ -728,6 +728,7 @@ async function startGateway(
       ? new AdminServer(
           {
             reader: gateway.admin,
+            develop: gateway.develop,
             ingress: gateway.ingress,
             logError: (error) => gateway.logError('web.request_failed', error),
           },

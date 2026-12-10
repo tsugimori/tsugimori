@@ -7731,3 +7731,256 @@ test('the agent’s own decisions wait on nobody: not in /tickets waiting or the
   assert.ok(state);
   assert.deepEqual(state.waitingOnOwner ?? [], []);
 });
+
+test('a console message starts a ticket turn whose replies stay in the work chat', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const sent = f.platform.sent.length;
+  const turns = f.turns.length;
+  assert.deepEqual(
+    await f.gateway.develop.sendMessage({ ticketId: 1, text: 'Keep going' }),
+    { ok: true },
+  );
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(lastMessage(f.turns.at(-1)!), 'Keep going');
+  // Nothing reached the platform: no reply, typing or progress message.
+  assert.equal(f.platform.sent.length, sent);
+  const [question, answer] = f.store
+    .recentMessages(work(1), {
+      limit: 2,
+      throughSeq: Number.MAX_SAFE_INTEGER,
+    })
+    .map(({ direction, messageId, text, userId }) => ({
+      direction,
+      web: messageId.startsWith('web-') && !messageId.includes('/'),
+      text,
+      userId,
+    }));
+  assert.deepEqual(question, {
+    direction: 'inbound',
+    web: true,
+    text: 'Keep going',
+    userId: 'owner',
+  });
+  assert.deepEqual(answer, {
+    direction: 'outbound',
+    web: true,
+    text: 'Done',
+    userId: null,
+  });
+  const view = f.gateway.develop.ticket(1, Date.now());
+  assert.ok('ticket' in view);
+  assert.deepEqual(
+    view.ticket.messages.slice(-2).map(({ source, text }) => [source, text]),
+    [
+      ['web', 'Keep going'],
+      ['web', 'Done'],
+    ],
+  );
+  // The chat conversation still answers on the platform.
+  assert.ok(
+    view.ticket.messages.some(
+      ({ source, text }) => source === 'platform' && text.includes('Export'),
+    ),
+  );
+  assert.deepEqual(
+    await f.gateway.develop.sendMessage({ ticketId: 9, text: 'x' }),
+    { ok: false, error: 'notFound' },
+  );
+});
+
+test('a console answer records a question like a reply to its questions message', async (t) => {
+  const f = await ticketsFixture(t);
+  const { edits } = editable(f);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const asked = await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
+    ],
+  });
+  await f.settled();
+  const listed = f.gateway.develop.activity(Date.now()).questions;
+  assert.deepEqual(
+    listed.map(({ id, status, ticketTitle }) => [id, status, ticketTitle]),
+    [
+      ['#1-Q1', 'open', 'Export'],
+      ['#1-Q2', 'open', 'Export'],
+    ],
+  );
+  const sent = f.platform.sent.length;
+  let turns = f.turns.length;
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 1,
+      action: 'accept',
+    }),
+    { ok: true },
+  );
+  // The agent wakes as it does for a reply in the chat.
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(lastMessage(f.turns.at(-1)!), '#1-Q1: as proposed');
+  // The questions message shows the answer.
+  await until(t, () => edits.length === 1);
+  assert.equal(
+    edits[0]!.messageId,
+    parseMirrorId(asked.messageId as string)!.messageId,
+  );
+  assert.match(
+    edits[0]!.text,
+    /#1-Q1 CSV or JSON\?\nProposal: CSV\nAnswered: as proposed/u,
+  );
+  turns = f.turns.length;
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 2,
+      action: 'change',
+      text: 'Weekly',
+    }),
+    { ok: true },
+  );
+  await until(t, () => f.turns.length > turns);
+  await f.settled();
+  assert.equal(lastMessage(f.turns.at(-1)!), '#1-Q2: Weekly');
+  // A changed answer waits for the agent to log the decision, as in the chat.
+  assert.deepEqual(
+    f.store
+      .ticketQuestions({ ticketId: 1 })
+      .map(({ status, answer, closedAt }) => [
+        status,
+        answer,
+        closedAt !== null,
+      ]),
+    [
+      ['accepted', null, true],
+      ['answered', 'Weekly', false],
+    ],
+  );
+  assert.deepEqual(
+    f.store
+      .ticketEvents({ ticketId: 1, kind: 'answer' })
+      .map(({ data }) => data),
+    [
+      { questions: [1], status: 'accepted', source: 'web' },
+      { questions: [2], status: 'answered', source: 'web' },
+    ],
+  );
+  // Replies stay in the console; the answered question is no longer open.
+  assert.equal(f.platform.sent.length, sent);
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 2,
+      action: 'accept',
+    }),
+    { ok: false, error: 'notOpen' },
+  );
+  assert.deepEqual(f.gateway.develop.activity(Date.now()).questions, []);
+  assert.deepEqual(
+    await f.gateway.develop.answerQuestion({
+      ticketId: 1,
+      n: 7,
+      action: 'accept',
+    }),
+    { ok: false, error: 'notFound' },
+  );
+});
+
+test('the development pages read tickets, jobs, deliveries and runners', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.call('m2', 'ticket.open', {
+    kind: 'ops',
+    title: 'Restart',
+    parent: 1,
+    distinctFrom: [1],
+  });
+  await f.settled();
+  const now = Date.now();
+  const running = newJobRecord({
+    ...work(1),
+    label: 'build export',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: now - 60_000,
+    status: 'waiting_input',
+    ticketId: 1,
+    userId: 'owner',
+  });
+  f.store.createJob(running, { chat: 10, total: 10 });
+  f.store.addJobEvent({
+    jobId: running.id,
+    seq: 1,
+    kind: 'progress',
+    text: 'Writing tests',
+    data: null,
+    at: now - 30_000,
+  });
+  f.store.addJobEvent({
+    jobId: running.id,
+    seq: 2,
+    kind: 'question',
+    text: 'Which format?',
+    data: { questionId: 'q1', options: ['CSV', 'JSON'] },
+    at: now - 20_000,
+  });
+  const loose = newJobRecord({
+    ...work(1),
+    label: 'query',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: now - 10_000,
+    status: 'running',
+    ticketId: null,
+    userId: 'owner',
+  });
+  f.store.createJob(loose, { chat: 10, total: 10 });
+  const overview = f.gateway.develop.overview(now);
+  const [restart, exportTicket] = overview.tickets;
+  assert.deepEqual(
+    [exportTicket?.id, exportTicket?.childIds, exportTicket?.jobCounts],
+    [1, [2], { active: 1, failed: 0, waiting: 1 }],
+  );
+  assert.deepEqual(
+    [restart?.id, restart?.kind, restart?.parentId, restart?.mergedInto],
+    [2, 'ops', 1, null],
+  );
+  assert.deepEqual(
+    overview.unticketedJobs.map(({ id }) => id),
+    [loose.id],
+  );
+  const activity = f.gateway.develop.activity(now);
+  const waiting = activity.jobs.find(({ id }) => id === running.id);
+  assert.deepEqual(waiting?.question, {
+    text: 'Which format?',
+    options: ['CSV', 'JSON'],
+    askedAt: now - 20_000,
+    link: null,
+    platformName: null,
+  });
+  assert.deepEqual(waiting?.lastProgress, {
+    at: now - 30_000,
+    text: 'Writing tests',
+  });
+  assert.deepEqual(activity.deliveries, []);
+  const page = f.gateway.develop.ticket(1, now);
+  assert.ok('ticket' in page);
+  assert.deepEqual(page.ticket.children, [
+    { id: 2, title: 'Restart', status: 'discussing' },
+  ]);
+  assert.equal(page.ticket.jobs[0]?.report, null);
+  assert.deepEqual(page.ticket.jobs[0]?.progress, [
+    { at: now - 30_000, text: 'Writing tests' },
+  ]);
+  assert.ok(page.ticket.events.some(({ kind }) => kind === 'opened'));
+  assert.deepEqual(f.gateway.develop.ticket(5, now), {
+    missing: { latestId: 2 },
+  });
+});

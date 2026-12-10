@@ -15,6 +15,9 @@ import type {
   AdminReader,
   ApprovalFeedback,
   ChatRef,
+  DevelopReader,
+  DevelopWriter,
+  DevelopWriteResult,
   InboundMessage,
   JobRecord,
   OutboundMessage,
@@ -40,6 +43,7 @@ import type {
   Store,
   TaskRecord,
   TicketQuestion,
+  TicketRecord,
   TriggerMode,
   UpdateWatcher,
 } from '@tsugimori/storage';
@@ -132,6 +136,7 @@ import {
   rulesWriteTool,
 } from './content-write.ts';
 import { reviewDecision } from './decision-review.ts';
+import { developReader } from './develop.ts';
 import { describeError } from './errors.ts';
 import {
   Executions,
@@ -155,7 +160,13 @@ import {
   RunnerJobProgress,
   runnerJobState,
 } from './job-progress.ts';
-import { jobDuration, Jobs, runnerJobProvider, shortJobId } from './jobs.ts';
+import {
+  jobDuration,
+  jobQuestion,
+  Jobs,
+  runnerJobProvider,
+  shortJobId,
+} from './jobs.ts';
 import { Memory } from './memory.ts';
 import {
   type BranchMerge,
@@ -202,7 +213,7 @@ import {
 import { sourceReplyTo, startedByGateway } from './task-source.ts';
 import { reply, Tasks } from './tasks.ts';
 import { ticketMessages } from './ticket-messages.ts';
-import { openTicketStatuses, Tickets } from './tickets.ts';
+import { openTicketStatuses, questionId, Tickets } from './tickets.ts';
 import { ToolDetails } from './tool-details.ts';
 import {
   shouldTrigger as decideTrigger,
@@ -453,6 +464,8 @@ export class Gateway {
   #stopping?: Promise<void>;
   #startedAt = 0;
   readonly admin: AdminReader;
+  /** The admin console's development pages: reads, and the owner's writes. */
+  readonly develop: DevelopReader & DevelopWriter;
   readonly #adminReload = new Set<(event: AdminEvent) => void>();
   #state: 'new' | 'starting' | 'running' | 'stopping' = 'new';
 
@@ -886,6 +899,18 @@ export class Gateway {
       store,
       trace: this.#trace,
     });
+    this.develop = {
+      ...developReader({
+        adapter: (id) => this.#runtime.getAdapter(id),
+        config: () => this.#runtime.config,
+        platformLabel: (kind) => this.#registry.platformLabel(kind),
+        runners: this.#runners,
+        store,
+      }),
+      answerQuestion: (input) => this.#webAnswer(input),
+      replyJob: (input) => this.#webJobReply(input),
+      sendMessage: (input) => this.#webMessage(input),
+    };
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal, write) =>
         this.activateLogin(target, signal, write),
@@ -3810,6 +3835,129 @@ export class Gateway {
       ),
     );
     return true;
+  }
+
+  /**
+   * The owner's message from the admin console: recorded in the ticket's work
+   * chat, it starts a turn there like the owner's message in the chat would,
+   * and the replies stay in the work chat for the console.
+   */
+  async #webMessage({
+    ticketId,
+    text,
+  }: Parameters<DevelopWriter['sendMessage']>[0]): Promise<DevelopWriteResult> {
+    const ticket = this.#tickets.get(ticketId);
+    if (!ticket) return { ok: false, error: 'notFound' };
+    if (this.#isStopping()) return { ok: false, error: 'unavailable' };
+    const stored = this.#tickets.webMessage(ticket, text);
+    if (!stored) return { ok: false, error: 'unavailable' };
+    this.#webTurn(ticket, stored);
+    return { ok: true };
+  }
+
+  /**
+   * The owner's answer to a ticket question from the admin console, recorded
+   * as a reply to its questions message would be; the agent's turn follows.
+   */
+  async #webAnswer({
+    action,
+    n,
+    text,
+    ticketId,
+  }: Parameters<
+    DevelopWriter['answerQuestion']
+  >[0]): Promise<DevelopWriteResult> {
+    const ticket = this.#tickets.get(ticketId);
+    const question = ticket
+      ? this.#deps.store
+          .ticketQuestions({ ticketId })
+          .find((item) => item.n === n)
+      : undefined;
+    if (!ticket || !question) return { ok: false, error: 'notFound' };
+    if (question.status !== 'open') return { ok: false, error: 'notOpen' };
+    if (action === 'change' && !text?.trim())
+      return { ok: false, error: 'invalid' };
+    if (this.#isStopping()) return { ok: false, error: 'unavailable' };
+    const id = questionId(ticketId, n);
+    const m = ticketMessages(this.#runtime.config.locale).webAnswer;
+    const stored = this.#tickets.webMessage(
+      ticket,
+      action === 'accept' ? m.accepted(id) : m.changed(id, text!.trim()),
+    );
+    if (!stored) return { ok: false, error: 'unavailable' };
+    this.#tickets.answeredFromWeb(
+      question,
+      stored,
+      action === 'accept' ? { action } : { action, text: text!.trim() },
+    );
+    this.#webTurn(ticket, stored);
+    return { ok: true };
+  }
+
+  /** Starts the turn for a console message in a ticket's work chat. */
+  #webTurn(ticket: TicketRecord, stored: MessageRecord) {
+    const chat = workChat(ticket.id);
+    const at = stored.metadata?.at ?? this.#now();
+    const message: InboundMessage = {
+      type: 'message',
+      chatId: chat.chatId,
+      chatKind: 'dm',
+      messageId: stored.messageId,
+      userId: workOwnerId,
+      text: stored.text,
+      at,
+      mentionsBot: true,
+    };
+    this.#trace.span('task.dispatch', { ...chat, source: 'web' }, () =>
+      this.#tasks.dispatch(
+        this.#tickets.workAdapter.forWeb(ticket.id),
+        chat,
+        { message, seq: stored.seq, receivedAt: at },
+        (taskId) =>
+          this.#tickets.turnStarted(taskId, chat, workOwnerId, ticket.id),
+      ),
+    );
+  }
+
+  /** The owner's answer to a runner job's question from the admin console. */
+  async #webJobReply({
+    jobId,
+    text,
+  }: Parameters<DevelopWriter['replyJob']>[0]): Promise<DevelopWriteResult> {
+    const { store } = this.#deps;
+    const job = store.getJob(jobId);
+    if (!job || job.provider !== runnerJobProvider)
+      return { ok: false, error: 'notFound' };
+    const question =
+      job.status === 'waiting_input' ? jobQuestion(store, job.id) : undefined;
+    if (!question) return { ok: false, error: 'notWaiting' };
+    if (!this.#runners.connected(job.runnerId ?? ''))
+      return { ok: false, error: 'offline', detail: job.runnerId ?? undefined };
+    try {
+      const answered = await this.#runnerRelay.answer(
+        job.id,
+        question.questionId,
+        text.trim(),
+        'web',
+      );
+      return answered ? { ok: true } : { ok: false, error: 'notWaiting' };
+    } catch (error) {
+      const detail = describeError(error, (value) =>
+        this.#runtime.redactSecrets(value),
+      );
+      this.#deps.log({
+        level: 'warn',
+        event: 'job.owner_reply_failed',
+        jobId: job.id,
+        error: detail,
+      });
+      this.#jobs.event(job.id, 'error', 'owner reply failed', { detail });
+      return {
+        ok: false,
+        error: 'unavailable',
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /** The adapter for a task in a chat; ticket work chats use their ticket's view. */

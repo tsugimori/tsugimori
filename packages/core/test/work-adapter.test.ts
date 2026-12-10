@@ -191,3 +191,55 @@ test('review4 #4: a ticket turn has the capabilities of the platform it replies 
       /teams cannot send/u.test(String(error.cause)),
   );
 });
+
+test('a console turn records its replies only, but relays approval cards to the ticket chat', async () => {
+  const telegram = {
+    ...platform('tg', { images: true }),
+    capabilities: {
+      images: { maxBytes: 1_000 },
+      inlineButtons: true,
+      richText: true,
+    },
+  };
+  const relayed: unknown[] = [];
+  const work = new WorkAdapter({
+    adapter: (id) => (id === 'tg' ? telegram : undefined),
+    adapters: () => [telegram],
+    outbound: {
+      send: (target: PlatformAdapter, message: { text: string }) => {
+        relayed.push([target.id, message.text]);
+        return Promise.resolve({ messageId: '77' });
+      },
+    } as unknown as Outbound,
+    ownerChat: () => undefined,
+    store: {
+      deliveryAddress: () => ({ chatId: 'native' }),
+      getTicket: () => ({ originAdapterId: 'tg', originChatId: 'group' }),
+    } as unknown as Store,
+  });
+  const web = work.forWeb(1);
+  // Buttons follow the ticket's platform, for approval cards; media is off.
+  assert.equal(web.capabilities.inlineButtons, true);
+  assert.equal(web.capabilities.richText, true);
+  assert.equal(web.capabilities.images, undefined);
+  assert.equal(web.sendImage, undefined);
+  assert.equal(web.sendFile, undefined);
+  const reply = await web.send({ chatId: '1', text: 'Done' });
+  assert.match(reply.messageId, /^web-[0-9a-f-]{36}$/u);
+  assert.deepEqual(relayed, []);
+  // No progress message reaches a platform.
+  assert.ok('reason' in web.relayTarget({ chatId: '1' }));
+  const card = await web.send({
+    chatId: '1',
+    text: 'Approve?',
+    approval: true,
+  });
+  assert.deepEqual(relayed, [['tg', 'Approve?']]);
+  assert.equal(
+    card.messageId,
+    mirrorId({ adapterId: 'tg', chatId: 'group', messageId: '77' }),
+  );
+  // The ticket's ordinary turns still relay their replies.
+  await work.forTicket(1).send({ chatId: '1', text: 'Hi' });
+  assert.deepEqual(relayed.at(-1), ['tg', 'Hi']);
+});

@@ -1217,6 +1217,8 @@ export interface Store {
     runs: PromptRunRecord[];
     sessions: PromptSessionRecord[];
   };
+  /** Runner jobs, newest first. */
+  listRunnerJobs(limit: number): JobRecord[];
   listRunners(): RunnerRecord[];
   listSchedules(ref: ChatRef): ScheduleRecord[];
   /**

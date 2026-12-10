@@ -3017,6 +3017,16 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  listRunnerJobs(limit: number) {
+    return this.#db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.provider, 'runner'))
+      .orderBy(desc(jobs.startedAt), desc(jobs.id))
+      .limit(limit)
+      .all();
+  }
+
   listTicketJobs(ticketId: number, running?: boolean) {
     return this.#db
       .select()
