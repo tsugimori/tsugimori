@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>總覽</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.ov a{color:var(--priTx);text-decoration:none}.ov a:hover{text-decoration:underline}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 12px/20px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}.t-out{color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}.brk{overflow-wrap:anywhere;word-break:break-all}
+.cd{font:400 11px/16px var(--mono);color:var(--mut)}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.bt:hover{background:var(--hover);text-decoration:none}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}.bt-pri:hover{background:var(--priHover)}.bt:disabled{color:var(--mut);cursor:default;background:var(--card)}
+.lk{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:var(--priTx);font:500 13px/20px var(--sans);cursor:pointer;white-space:nowrap}.lk:hover{text-decoration:underline}
+.ib{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex:0 0 24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--mut);cursor:pointer}.ib:hover{background:var(--hover);color:var(--fg)}
+.pn{border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden;min-width:0}.ph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.ph h2{margin:0;font:600 14px/20px var(--sans)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+.hd{font:500 11px/16px var(--sans);color:var(--mut)}
+.kv{display:grid;gap:4px 16px;padding:10px 14px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);align-items:start}
+.rw{border-top:1px solid var(--line)}.rw:hover{background:var(--hover)}
+.ov button:focus-visible,.ov a:focus-visible,.ov input:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+</style>
+</helmet>
+<dc-import name="Shell" current="overview" mobile="{{m}}" theme="{{theme}}" pending="{{pendingNum}}" min-h="100vh" hint-size="100%,1700px">
+<main class="ov" style="box-sizing:border-box;width:100%;padding:{{pad}};display:flex;flex-direction:column;gap:{{gap}};font:400 13px/20px var(--sans)">
+
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px">
+    <h1 style="margin:0;font:600 20px/28px var(--sans)">總覽</h1>
+    <span style="font:400 12px/16px var(--sans);color:var(--mut)">{{updated}}</span>
+  </div>
+
+  <sc-if value="{{isErr}}" hint-placeholder-val="{{ false }}">
+    <div role="alert" style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg);font:400 13px/20px var(--sans)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>
+      <div style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:4px">
+        <div style="font-weight:600;color:var(--bad)">無法載入資料</div>
+        <div>閘道器發生錯誤。</div>
+        <div><button type="button" class="lk" onClick="{{toggleDetail}}" aria-expanded="{{detailOpen}}" style="font-size:12px;color:var(--fg)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{detailRot}}"><path d="m9 6 6 6-6 6"></path></svg>技術細節</button></div>
+        <dl style="display:{{detailD}};grid-template-columns:72px minmax(0,1fr);gap:2px 12px;margin:0;font:400 12px/18px var(--sans)">
+          <dt style="color:var(--mut)">HTTP 狀態</dt><dd style="margin:0"><span class="mono">500</span></dd>
+          <dt style="color:var(--mut)">請求</dt><dd class="brk" style="margin:0"><span class="mono">GET /api/overview</span></dd>
+          <dt style="color:var(--mut)">時間</dt><dd style="margin:0">12/10 15:02:11 · 台北</dd>
+        </dl>
+      </div>
+      <div style="display:flex;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+    </div>
+    <div class="emp" style="padding:40px 16px">其他區塊都需要這份資料，恢復後會一起顯示。</div>
+  </sc-if>
+
+  <sc-if value="{{isLoad}}" hint-placeholder-val="{{ false }}">
+    <div aria-busy="true" aria-label="載入中" style="display:flex;flex-direction:column;gap:{{gap}}">
+      <div style="display:grid;grid-template-columns:{{statCols}};gap:12px">
+        <sc-for list="{{sk5}}" as="x" hint-placeholder-count="5"><div class="pn" style="display:flex;flex-direction:column;gap:10px;padding:14px;grid-column:{{x.span}}"><span class="sk" style="width:48%"></span><span class="sk" style="width:32%;height:22px"></span><span class="sk" style="width:60%"></span></div></sc-for>
+      </div>
+      <div class="pn" style="display:flex;align-items:center;gap:12px;padding:14px"><span class="sk" style="width:96px"></span><span class="sk" style="width:40%"></span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:{{gap}};align-items:flex-start">
+        <div class="pn" style="flex:2 1 720px"><div class="ph"><span class="sk" style="width:60px"></span></div><sc-for list="{{sk3}}" as="x" hint-placeholder-count="3"><div style="display:flex;align-items:center;gap:24px;padding:14px;border-top:1px solid var(--line)"><span class="sk" style="width:{{x.w}};flex:0 1 auto"></span><span style="flex:1"></span><span class="sk" style="width:56px;height:20px"></span><span class="sk" style="width:40px"></span></div></sc-for></div>
+        <div class="pn" style="flex:1 1 380px"><div class="ph"><span class="sk" style="width:72px"></span></div><sc-for list="{{sk5r}}" as="x" hint-placeholder-count="5"><div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-top:1px solid var(--line)"><span class="sk" style="width:{{x.w}}"></span><span class="sk" style="width:40%"></span></div></sc-for></div>
+      </div>
+      <div class="pn"><div class="ph"><span class="sk" style="width:64px"></span></div><sc-for list="{{sk6}}" as="x" hint-placeholder-count="6"><div style="display:flex;align-items:center;gap:24px;padding:14px;border-top:1px solid var(--line)"><span class="sk" style="width:56px;height:20px"></span><span class="sk" style="width:{{x.w}};flex:0 1 auto"></span><span style="flex:1"></span><span class="sk" style="width:64px"></span><span class="sk" style="width:48px"></span></div></sc-for></div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isData}}" hint-placeholder-val="{{ true }}">
+
+  <div style="display:grid;grid-template-columns:{{statCols}};gap:12px" aria-label="今日統計">
+    <sc-for list="{{stats}}" as="s" hint-placeholder-count="5"><a href="{{s.href}}" class="pn" style="display:flex;flex-direction:column;gap:2px;padding:12px 14px;color:var(--fg);text-decoration:none;grid-column:{{s.span}}"><span style="display:flex;align-items:center;gap:6px;font:500 12px/16px var(--sans);color:var(--mut)"><span class="dot" style="background:{{s.dot}}"></span>{{s.label}}</span><span style="font:600 24px/32px var(--sans);color:{{s.fg}}">{{s.value}}</span><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{s.sub}}</span></a></sc-for>
+  </div>
+
+  <sc-if value="{{statusCompact}}" hint-placeholder-val="{{ false }}">
+    <section class="pn" aria-label="工作區狀態" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 14px">
+      <sc-if value="{{healthOk}}" hint-placeholder-val="{{ true }}">
+        <span style="display:flex;align-items:center;gap:6px;font-weight:600;color:var(--ok)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>全部正常</span>
+        <span style="color:var(--mut);flex:1 1 240px;min-width:0">{{okSummary}}</span>
+      </sc-if>
+      <sc-if value="{{healthBad}}" hint-placeholder-val="{{ false }}">
+        <h2 style="margin:0;font:600 14px/20px var(--sans)">工作區狀態</h2>
+        <span class="tg t-bad">2 個問題</span>
+        <span style="flex:1 1 200px;min-width:0;color:var(--fg)"><b style="color:var(--bad)">LINE</b> 平台無法使用 · 文件站 端點失敗</span>
+      </sc-if>
+      <button type="button" class="bt" onClick="{{toggleStatus}}" aria-expanded="false">查看細節</button>
+    </section>
+  </sc-if>
+
+  <sc-if value="{{statusFull}}" hint-placeholder-val="{{ true }}">
+    <section class="pn" aria-labelledby="hs">
+      <div class="ph" style="border-bottom:0">
+        <h2 id="hs">工作區狀態</h2>
+        <span class="tg {{statusTag.cls}}">{{statusTag.t}}</span>
+        <span style="flex:1"></span>
+        <span style="font:400 12px/16px var(--sans);color:var(--mut)">探測於 15:01:58</span>
+        <button type="button" class="bt" onClick="{{toggleStatus}}" aria-expanded="true" style="height:24px">收合</button>
+      </div>
+      <div class="kv" style="grid-template-columns:{{kvCols}}">
+        <span class="hd" style="line-height:20px">入口 Webhook</span>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0">
+          <span class="tg t-ok">正常</span>
+          <span style="display:flex;align-items:center;gap:2px;min-width:0;max-width:440px"><span class="mono tr1" title="https://bot.example.tw">https://bot.example.tw</span><button type="button" class="ib" aria-label="複製 Webhook 網址"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span>
+          <span style="color:var(--mut);font-size:12px">檢查於 12 秒前</span>
+        </div>
+      </div>
+      <div class="kv" style="grid-template-columns:{{kvCols}}">
+        <span class="hd" style="line-height:20px">對外發布端點</span>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+          <sc-for list="{{endpoints}}" as="e" hint-placeholder-count="3"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0"><span style="flex:0 0 100px;font-weight:500">{{e.name}}</span><span class="tg {{e.cls}}" style="min-width:48px;justify-content:center">{{e.status}}</span><span class="mono tr1" title="{{e.url}}" style="flex:0 1 280px;min-width:0;color:{{e.urlFg}}">{{e.url}}</span><span style="display:{{e.reasonD}};gap:6px;align-items:baseline;min-width:0;color:{{e.reasonFg}}">{{e.reason}}<code class="cd">{{e.code}}</code></span></div></sc-for>
+        </div>
+      </div>
+      <div class="kv" style="grid-template-columns:{{kvCols}}">
+        <span class="hd" style="line-height:20px">平台</span>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+          <div style="display:flex;align-items:center;gap:8px"><span style="flex:0 0 100px;font-weight:500">Telegram</span><span class="tg t-ok">執行中</span><span style="color:var(--mut);font-size:12px">已登入</span></div>
+          <sc-if value="{{healthBad}}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;min-width:0"><span style="flex:0 0 100px;font-weight:600;color:var(--bad)">LINE</span><span class="tg t-bad">無法使用</span><span>需要登入 · 機器人收不到也送不出 LINE 訊息</span></div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;padding-left:{{errIndent}}"><code class="mono tr1" style="flex:0 1 auto;min-width:0;color:var(--fg)">LINE 存取權杖無效或已過期，請重新設定 channel access token。</code><button type="button" class="lk" onClick="{{togglePlat}}" aria-expanded="{{platOpen}}" style="font-size:12px">{{platBtn}}</button></div>
+            <pre style="display:{{platD}};margin:0 0 0 {{errIndent}};padding:10px 12px;background:var(--code);border:1px solid var(--line);border-radius:8px;overflow-x:auto;font:400 12px/18px var(--mono);white-space:pre;color:var(--fg)">id: line
+kind: line
+state: unavailable
+login: required
+failure: LINE 存取權杖無效或已過期，請重新設定 channel access token。</pre>
+          </sc-if>
+          <sc-if value="{{healthOk}}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex;align-items:center;gap:8px"><span style="flex:0 0 100px;font-weight:500">LINE</span><span class="tg t-ok">執行中</span><span style="color:var(--mut);font-size:12px">已登入</span></div>
+          </sc-if>
+        </div>
+      </div>
+      <div class="kv" style="grid-template-columns:{{kvCols}}">
+        <span class="hd" style="line-height:20px">設定檢查</span>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span class="tg t-ok">通過</span><span style="color:var(--mut);font-size:12px">14 項檢查 · 15:00</span></div>
+      </div>
+      <div class="kv" style="grid-template-columns:{{kvCols}}">
+        <span class="hd" style="line-height:20px">紀錄容量</span>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0">
+          <span><b style="font-weight:600">{{cap.used}}</b> <span style="color:var(--mut)">/ 10 GB</span></span>
+          <div role="progressbar" aria-label="紀錄容量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{cap.pct}}" style="flex:0 1 240px;min-width:120px;height:6px;border-radius:3px;background:var(--line);overflow:hidden"><span style="display:block;height:6px;width:{{cap.w}};background:var(--run)"></span></div>
+          <span style="font-weight:500">{{cap.w}}</span>
+          <span style="color:var(--mut);font-size:12px">完整紀錄自 {{cap.since}}</span>
+        </div>
+      </div>
+    </section>
+  </sc-if>
+
+  <div style="display:flex;flex-wrap:wrap;gap:{{gap}};align-items:flex-start">
+
+    <section class="pn" aria-labelledby="ag" style="flex:2 1 720px">
+      <div class="ph"><h2 id="ag">代理</h2><span style="color:var(--mut)">3</span><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">點「N 個聊天室」可篩選下方聊天室</span></div>
+      <div style="display:{{tblD}};overflow-x:auto">
+        <div role="table" aria-label="代理" style="min-width:860px">
+          <div role="row" style="display:grid;grid-template-columns:minmax(150px,1.4fr) minmax(128px,1fr) 150px 104px 64px 64px minmax(108px,1fr);column-gap:12px;padding:6px 14px" class="hd">
+            <span role="columnheader">代理</span><span role="columnheader">預設模型</span><span role="columnheader">狀態／登入</span><span role="columnheader">使用中</span><span role="columnheader" style="text-align:right">今日任務</span><span role="columnheader" style="text-align:right">今日失敗</span><span role="columnheader">最近活動</span>
+          </div>
+          <sc-for list="{{agents}}" as="a" hint-placeholder-count="3">
+            <div role="row" class="rw" style="display:grid;grid-template-columns:minmax(150px,1.4fr) minmax(128px,1fr) 150px 104px 64px 64px minmax(108px,1fr);column-gap:12px;padding:8px 14px;align-items:start">
+              <span role="cell" style="display:flex;flex-direction:column;min-width:0"><span style="display:flex;align-items:center;gap:6px"><span style="font-weight:600">{{a.name}}</span><span class="tg t-pri" style="display:{{a.defD}}">預設</span></span><span class="mono" style="font-size:11px;line-height:16px;color:var(--mut)">{{a.impl}}</span></span>
+              <span role="cell" class="mono tr1" style="line-height:20px">{{a.model}}</span>
+              <span role="cell" style="display:flex;flex-wrap:wrap;gap:4px"><span class="tg {{a.runCls}}">{{a.run}}</span><span class="tg {{a.loginCls}}">{{a.login}}</span></span>
+              <span role="cell"><button type="button" class="lk" onClick="{{a.filter}}" aria-pressed="{{a.filtered}}" style="font-weight:{{a.filterFw}}">{{a.chats}} 個聊天室</button></span>
+              <span role="cell" style="text-align:right;font-variant-numeric:tabular-nums">{{a.today}}</span>
+              <span role="cell" style="text-align:right;font-variant-numeric:tabular-nums;color:{{a.failFg}};font-weight:{{a.failFw}}">{{a.fail}}</span>
+              <span role="cell"><button type="button" class="lk" onClick="{{a.toggle}}" aria-expanded="{{a.exp}}" style="color:var(--fg);font-weight:400">{{a.last}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{a.rot}}"><path d="m6 9 6 6 6-6"></path></svg></button></span>
+            </div>
+            <div style="display:{{a.recD}};flex-direction:column;gap:2px;padding:0 14px 10px 14px">
+              <span class="hd">最近任務</span>
+              <sc-for list="{{a.recent}}" as="r" hint-placeholder-count="3"><a href="#task" style="display:flex;align-items:center;gap:8px;min-width:0;color:var(--fg)"><span class="mono" style="color:var(--priTx)">{{r.id}}</span><span class="tr1" style="min-width:0">{{r.chat}}</span><span class="tg {{r.cls}}">{{r.st}}</span><span style="color:var(--mut);font-size:12px">{{r.time}}</span></a></sc-for>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display:{{cardD}}">
+        <sc-for list="{{agents}}" as="a" hint-placeholder-count="3">
+          <div class="rw" style="display:flex;flex-direction:column;gap:4px;padding:10px 14px">
+            <span style="display:flex;align-items:center;gap:6px"><span style="font-weight:600">{{a.name}}</span><span class="tg t-pri" style="display:{{a.defD}}">預設</span><span style="flex:1"></span><span class="tg {{a.runCls}}">{{a.run}}</span><span class="tg {{a.loginCls}}">{{a.login}}</span></span>
+            <span class="mono tr1" style="color:var(--mut)">{{a.impl}} · {{a.model}}</span>
+            <span style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px"><button type="button" class="lk" onClick="{{a.filter}}" aria-pressed="{{a.filtered}}" style="min-height:32px">{{a.chats}} 個聊天室</button><span>今日 {{a.today}}</span><span style="color:{{a.failFg}}">失敗 {{a.fail}}</span><span style="color:var(--mut)">{{a.last}}</span></span>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+
+    <div style="flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:{{gap}}">
+
+      <section class="pn" aria-labelledby="rt">
+        <div class="ph"><h2 id="rt">最近任務</h2><span style="flex:1"></span><a href="#tasks" style="font:500 12px/16px var(--sans)">全部任務 →</a></div>
+        <sc-for list="{{recent}}" as="r" hint-placeholder-count="5">
+          <a href="#task" class="rw" style="display:grid;grid-template-columns:72px minmax(0,1fr) auto;column-gap:10px;row-gap:1px;padding:8px 14px;color:var(--fg);text-decoration:none">
+            <span><span class="tg {{r.cls}}">{{r.st}}</span></span>
+            <span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="tr1" style="font-weight:500;min-width:0">{{r.chat}}</span><span class="tg t-out" style="height:18px;font-size:11px">{{r.pf}}</span></span>
+            <span style="font-variant-numeric:tabular-nums;color:var(--mut);font-size:12px">{{r.dur}}</span>
+            <span style="grid-column:2 / 4;font-size:12px;line-height:16px;color:var(--mut)">{{r.meta}}</span>
+            <span style="display:{{r.noteD}};grid-column:2 / 4;font-size:12px;line-height:18px;color:{{r.noteFg}};gap:6px;align-items:baseline;flex-wrap:wrap">{{r.note}}<code class="cd">{{r.code}}</code></span>
+          </a>
+        </sc-for>
+        <div class="emp" style="display:{{recentEmpD}};padding:24px 16px">還沒有任務。機器人收到第一則訊息後，任務會出現在這裡。</div>
+      </section>
+    </div>
+  </div>
+
+  <section class="pn" aria-labelledby="ch" id="chats-table">
+    <div class="ph"><h2 id="ch">聊天室</h2><span style="color:var(--mut)">{{chatTotal}}</span></div>
+    <div style="display:{{toolD}};flex-wrap:wrap;align-items:center;gap:6px;padding:8px 14px;border-bottom:1px solid var(--line)">
+      <label style="display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;flex:1 1 220px;max-width:{{searchMax}};box-sizing:border-box;border:1px solid var(--line2);border-radius:6px;background:var(--field);color:var(--mut)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg><input aria-label="搜尋聊天室" placeholder="搜尋名稱、ID 或主題…" style="border:0;outline:0;background:transparent;color:var(--fg);font:400 12px/16px var(--sans);width:100%;min-width:0"></label>
+      <button class="bt" type="button">平台：全部 ▾</button>
+      <button class="bt" type="button" style="border-color:{{agentBtnBd}};color:{{agentBtnFg}}">代理：{{agentLabel}} ▾</button>
+      <button class="bt" type="button" onClick="{{clearFilter}}" style="display:{{clearD}}">清除篩選</button>
+      <span style="flex:1"></span>
+      <span style="font:400 12px/16px var(--sans);color:var(--mut)">{{sortLabel}}</span>
+    </div>
+
+    <div style="display:{{chTblD}};overflow-x:auto">
+      <div role="table" aria-label="聊天室" style="min-width:1120px">
+        <div role="row" class="hd" style="display:grid;grid-template-columns:96px minmax(190px,1.3fr) minmax(220px,1.6fr) minmax(170px,1.1fr) 84px 132px 56px 84px;column-gap:12px;padding:6px 14px;align-items:center">
+          <span role="columnheader">平台</span><span role="columnheader">聊天室</span><span role="columnheader">最新訊息</span><span role="columnheader">代理設定</span>
+          <span role="columnheader" aria-sort="{{msgSortAria}}" style="text-align:right"><button type="button" onClick="{{toggleSort}}" style="padding:0;border:0;background:transparent;font:500 11px/16px var(--sans);color:{{msgSortFg}};cursor:pointer">訊息數 {{msgSortIcon}}</button></span>
+          <span role="columnheader">摘要</span><span role="columnheader">待核准</span><span role="columnheader">最近活動</span>
+        </div>
+        <sc-for list="{{chats}}" as="c" hint-placeholder-count="6">
+          <div role="row" class="rw" style="display:grid;grid-template-columns:96px minmax(190px,1.3fr) minmax(220px,1.6fr) minmax(170px,1.1fr) 84px 132px 56px 84px;column-gap:12px;padding:8px 14px;align-items:start">
+            <span role="cell" style="display:flex;align-items:center;gap:6px;height:20px"><span class="dot" style="background:{{c.dot}};box-shadow:{{c.ring}}" title="{{c.actTitle}}"></span><span class="tg t-out">{{c.pfLabel}}</span></span>
+            <span role="cell" style="display:flex;flex-direction:column;min-width:0">
+              <span style="display:flex;align-items:center;gap:6px;min-width:0"><a href="#chat" class="tr1" style="font-weight:500;color:var(--fg);min-width:0">{{c.name}}</a><span class="tg t-neu" title="主題：{{c.topic}}" style="display:{{c.topicD}};height:18px;font-size:11px">{{c.topic}}</span></span>
+              <span style="display:flex;align-items:center;gap:2px;min-width:0"><span class="mono tr1" title="{{c.id}}" style="font-size:11px;line-height:16px;color:var(--mut);min-width:0">{{c.id}}</span><button type="button" class="ib" aria-label="複製聊天室 ID" style="width:20px;height:16px;flex-basis:20px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span>
+            </span>
+            <span role="cell" style="min-width:0">
+              <span class="tr1" style="display:{{c.msgD}}"><span style="color:var(--mut)">{{c.who}} · </span>{{c.text}}</span>
+              <span style="display:{{c.runD}};align-items:center;gap:6px;min-width:0"><span class="tg t-run">{{c.running}} 個進行中的任務</span><a href="#task" class="tr1" style="font-size:12px">目前 <span class="mono">{{c.tool}}</span> →</a></span>
+            </span>
+            <span role="cell" style="display:flex;flex-direction:column;min-width:0"><span style="font-weight:500">{{c.agent}}</span><span class="tr1" style="font-size:12px;line-height:16px;color:var(--mut)"><span class="mono" style="font-size:11px">{{c.model}}</span> · 推理 {{c.effort}}{{c.fastText}}</span></span>
+            <span role="cell" style="text-align:right;font-variant-numeric:tabular-nums">{{c.msgsText}}</span>
+            <span role="cell" class="mono" style="line-height:20px;color:{{c.sumFg}}">{{c.sum}}</span>
+            <span role="cell"><span class="tg t-warn" style="display:{{c.pendD}}">{{c.pend}}</span><span style="display:{{c.noPendD}};color:var(--mut)">—</span></span>
+            <span role="cell" style="color:var(--mut)">{{c.act}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="display:{{chCardD}}">
+      <sc-for list="{{chats}}" as="c" hint-placeholder-count="6">
+        <div class="rw" style="display:flex;flex-direction:column;gap:3px;padding:10px 14px">
+          <span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="dot" style="background:{{c.dot}};box-shadow:{{c.ring}}"></span><a href="#chat" class="tr1" style="font-weight:600;color:var(--fg);min-width:0">{{c.name}}</a><span class="tg t-neu" title="主題：{{c.topic}}" style="display:{{c.topicD}};height:18px;font-size:11px">{{c.topic}}</span><span style="flex:1"></span><span class="tg t-warn" style="display:{{c.pendD}}">待核准 {{c.pend}}</span><span style="font-size:12px;color:var(--mut);white-space:nowrap">{{c.act}}</span></span>
+          <span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="tg t-out" style="height:18px;font-size:11px">{{c.pfLabel}}</span><span class="mono tr1" style="font-size:11px;color:var(--mut);min-width:0">{{c.id}}</span></span>
+          <span class="tr1" style="display:{{c.msgD}}"><span style="color:var(--mut)">{{c.who}} · </span>{{c.text}}</span>
+          <span style="display:{{c.runD}};align-items:center;gap:6px"><span class="tg t-run">{{c.running}} 個進行中的任務</span><a href="#task" style="font-size:12px">目前 <span class="mono">{{c.tool}}</span> →</a></span>
+          <span class="tr1" style="font-size:12px;color:var(--mut)">{{c.agent}} · <span class="mono" style="font-size:11px">{{c.model}}</span> · {{c.msgsText}} 則 · 摘要 {{c.sum}}</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <div style="display:{{pagerD}};flex-wrap:wrap;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid var(--line)">
+      <span style="font:400 12px/16px var(--sans);color:var(--mut)">第 {{page}} / {{pages}} 頁 · 共 {{chatTotal}} 個聊天室 · 每頁 6 個</span>
+      <span style="flex:1"></span>
+      <button class="bt" type="button" onClick="{{prev}}" disabled="{{prevDis}}">上一頁</button>
+      <button class="bt" type="button" onClick="{{next}}" disabled="{{nextDis}}">下一頁</button>
+    </div>
+
+    <div class="emp" style="display:{{chEmpD}};padding:48px 16px">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--line2)" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 9h8M8 13h5"></path></svg>
+      <div style="font:600 14px/20px var(--sans);color:var(--fg)">還沒有聊天室</div>
+      <div style="max-width:420px">還沒有聊天室，機器人收到第一則訊息後就會出現在這裡。</div>
+    </div>
+  </section>
+
+  </sc-if>
+</main>
+</dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"health":{"editor":"enum","options":["issues","ok"],"default":"issues"},"platOpen":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":1700}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { status: null, plat: null, agentFilter: null, expAgent: undefined, sort: 'recent', page: 1, detail: true }; }
+  renderVals() {
+    const m = !!this.props.mobile;
+    const st = this.props.st || 'ok';
+    const health = this.props.health || 'issues';
+    const s = this.state;
+    const plat = s.plat ?? !!this.props.platOpen;
+    const empty = st === 'empty';
+    const C = { ok:'var(--ok)', run:'var(--run)', warn:'var(--warn)', bad:'var(--bad)', mut:'var(--mut)', fg:'var(--fg)', neu:'var(--neu)', line2:'var(--line2)' };
+
+    const stats = empty ? [
+      { label:'聊天室', value:'0', sub:'等第一則訊息', dot:C.neu, fg:C.fg, href:'#chats-table' },
+      { label:'執行中', value:'0', sub:'沒有排隊', dot:C.run, fg:C.fg, href:'#tasks' },
+      { label:'今日任務', value:'0', sub:'—', dot:C.neu, fg:C.fg, href:'#tasks' },
+      { label:'今日失敗', value:'0', sub:'—', dot:C.bad, fg:C.fg, href:'#tasks' },
+      { label:'待核准', value:'0', sub:'沒有待核准', dot:C.warn, fg:C.fg, href:'ChatMain.dc.html' } ] : [
+      { label:'聊天室', value:'8', sub:'今日活躍 7', dot:C.neu, fg:C.fg, href:'#chats-table' },
+      { label:'執行中', value:'2', sub:'排隊 1', dot:C.run, fg:C.fg, href:'#tasks' },
+      { label:'今日任務', value:'146', sub:'沒有回覆 9', dot:C.neu, fg:C.fg, href:'#tasks' },
+      { label:'今日失敗', value:'3', sub:'失敗率 2.1% · 看失敗的任務 →', dot:C.bad, fg:C.bad, href:'#tasks' },
+      { label:'待核准', value:'3', sub:'到聊天室查看 →', dot:C.warn, fg:C.warn, href:'ChatMain.dc.html' } ];
+    stats.forEach((x, i) => { x.span = (m && i === 4) ? '1 / -1' : 'auto'; });
+
+    const healthBad = health === 'issues';
+    const expanded = s.status ?? (healthBad && !m);
+    const endpoints = (healthBad ? [
+      ['公開狀態頁','已發布','t-ok','https://status.example.tw','',''],
+      ['文件站','失敗','t-bad','https://docs.example.tw/mikobot/','Cloudflare Tunnel 沒有正常運作，訪客暫時連不到 · 15:04 重試','tunnel_unhealthy'],
+      ['每日摘要 RSS','未設定','t-neu','—','還沒有指定發布網址','']
+    ] : [
+      ['公開狀態頁','已發布','t-ok','https://status.example.tw','',''],
+      ['文件站','已發布','t-ok','https://docs.example.tw/mikobot/','',''],
+      ['每日摘要 RSS','就緒','t-run','https://example.tw/feeds/daily.xml','等待第一次發布','']
+    ]).map(([name, status, cls, url, reason, code]) => ({ name, status, cls, url, reason, code,
+      urlFg: url === '—' ? C.mut : C.fg, reasonD: reason ? 'inline-flex' : 'none', reasonFg: cls === 't-bad' ? C.bad : C.mut }));
+    const cap = empty ? { used:'0.1 GB', pct:1, w:'1%', since:'12/10' } : { used:'6.8 GB', pct:68, w:'68%', since:'11/02' };
+    const okSummary = empty ? '入口 Webhook 正常 · Telegram、LINE 執行中 · 紀錄容量 1%' : '入口 Webhook 正常 · 3 個對外端點正常 · Telegram、LINE 執行中 · 紀錄容量 68%（完整紀錄自 11/02）';
+
+    const af = s.agentFilter;
+    const expAgent = s.expAgent === undefined ? (m || empty ? null : 'miko') : s.expAgent;
+    const agentsRaw = [
+      { key:'miko', def:true, impl:'Claude Agent SDK', model:'claude-opus-5-5', run:'執行中 2', runCls:'t-run', login:'已登入', loginCls:'t-ok', chats:4, today:112, fail:2, last:'1 分鐘前',
+        recent:[ { id:'t_8f3a21c0', chat:'開發-mikobot · 部署', st:'執行中', cls:'t-run', time:'15:01' }, { id:'t_77c0b9e2', chat:'個人私訊', st:'已送達', cls:'t-ok', time:'15:00' }, { id:'t_6b2e90d4', chat:'家庭群組 · 晚餐', st:'已送達', cls:'t-ok', time:'14:58' } ] },
+      { key:'scribe', def:false, impl:'Codex App Server', model:'gpt-5-codex', run:'閒置', runCls:'t-neu', login:'需要登入', loginCls:'t-warn', chats:2, today:18, fail:1, last:'31 分鐘前',
+        recent:[ { id:'t_c41e07d9', chat:'讀書會', st:'失敗', cls:'t-bad', time:'14:31' }, { id:'t_9ab2f610', chat:'社區管委會', st:'已送達', cls:'t-ok', time:'12/08' } ] },
+      { key:'haiku', def:false, impl:'Claude Agent SDK', model:'claude-haiku-5-5', run:'閒置', runCls:'t-neu', login:'已登入', loginCls:'t-ok', chats:2, today:16, fail:0, last:'42 分鐘前',
+        recent:[ { id:'t_1e6d8c35', chat:'旅遊規劃 · 京都', st:'已送達', cls:'t-ok', time:'14:20' }, { id:'t_0d7a4b19', chat:'爸媽', st:'已送達', cls:'t-ok', time:'09:58' } ] } ];
+    const agents = agentsRaw.map(a => {
+      const chats = empty ? 0 : a.chats, today = empty ? 0 : a.today, fail = empty ? 0 : a.fail;
+      const exp = expAgent === a.key;
+      return { name:a.key, impl:a.impl, model:a.model, defD: a.def ? 'inline-flex' : 'none',
+        run: empty ? '閒置' : a.run, runCls: empty ? 't-neu' : a.runCls, login:a.login, loginCls:a.loginCls,
+        chats, today:String(today), fail:String(fail), failFg: fail > 0 ? C.bad : C.mut, failFw: fail > 0 ? '600' : '400',
+        last: empty ? '還沒有活動' : a.last, filtered: af === a.key ? 'true' : 'false', filterFw: af === a.key ? '700' : '500',
+        filter: () => this.setState({ agentFilter: af === a.key ? null : a.key, page: 1 }),
+        exp: exp ? 'true' : 'false', rot: exp ? 'rotate(180deg)' : 'none', recD: exp && !empty ? 'flex' : 'none', recent:a.recent,
+        toggle: () => this.setState({ expAgent: exp ? null : a.key }) };
+    });
+
+    const recent = empty ? [] : [
+      { st:'執行中', cls:'t-run', chat:'開發-mikobot · 部署', pf:'Telegram', dur:'38 秒…', meta:'miko · 15:01', note:'目前工具 web_fetch', code:'', noteFg:C.mut },
+      { st:'已送達', cls:'t-ok', chat:'個人私訊', pf:'Telegram', dur:'12.4 秒', meta:'miko · 15:00', note:'', code:'', noteFg:C.mut },
+      { st:'已送達', cls:'t-ok', chat:'家庭群組 · 晚餐', pf:'Telegram', dur:'8.2 秒', meta:'miko · 14:58', note:'', code:'', noteFg:C.mut },
+      { st:'沒有回覆', cls:'t-wait', chat:'公司-前端組', pf:'LINE', dur:'3.9 秒', meta:'miko · 14:46', note:'代理判斷不用回：只是貼圖，沒有問題', code:'', noteFg:'var(--wait)' },
+      { st:'失敗', cls:'t-bad', chat:'讀書會', pf:'LINE', dur:'0.8 秒', meta:'scribe · 14:31', note:'啟動代理時失敗：需要重新登入', code:'', noteFg:C.bad } ];
+    recent.forEach(r => { r.noteD = r.note ? 'flex' : 'none'; });
+
+    const chatsRaw = empty ? [] : [
+      { pf:'tg', name:'開發-mikobot', id:'-1002048813377', topic:'部署', running:2, tool:'web_fetch', act:'剛剛', min:0, agent:'miko', model:'claude-opus-5-5', effort:'高', fast:false, msgs:5330, sum:'#5,301 / #5,330', pend:0 },
+      { pf:'tg', name:'個人私訊', id:'51234098', topic:'', who:'你', text:'幫我查一下明天早上台北到台中的高鐵班次', act:'2 分鐘前', min:2, agent:'miko', model:'claude-opus-5-5', effort:'高', fast:false, msgs:8450, sum:'#8,431 / #8,450', pend:2 },
+      { pf:'tg', name:'家庭群組', id:'-1001882736451', topic:'晚餐', who:'媽媽', text:'今晚誰要去接妹妹？我七點才下班', act:'4 分鐘前', min:4, agent:'miko', model:'claude-sonnet-5-5', effort:'中', fast:true, msgs:1284, sum:'#1,270 / #1,284', pend:1 },
+      { pf:'line', name:'公司-前端組', id:'C4f8a1e0b6d2c9a7e3f1b5d8c0a2e4f6', topic:'', who:'Ken', text:'[貼圖]', act:'16 分鐘前', min:16, agent:'miko', model:'claude-sonnet-5-5', effort:'低', fast:true, msgs:3912, sum:'#3,880 / #3,912', pend:0 },
+      { pf:'line', name:'讀書會', id:'C9b2d7e4a1f0c8b6d3e5a2f9c7b1d4e8', topic:'', who:'阿哲', text:'下週讀第 7 章，記得帶筆記', act:'31 分鐘前', min:31, agent:'scribe', model:'gpt-5-codex', effort:'中', fast:false, msgs:642, sum:'#600 / #642', pend:0 },
+      { pf:'tg', name:'旅遊規劃', id:'-1002233445566', topic:'京都', who:'小安', text:'清水寺那天要不要改搭公車？', act:'42 分鐘前', min:42, agent:'haiku', model:'claude-haiku-5-5', effort:'低', fast:false, msgs:1020, sum:'#990 / #1,020', pend:0 },
+      { pf:'line', name:'爸媽', id:'U7e1c4b9a2d5f8e0c3b6a9d2f5e8c1b4a', topic:'', who:'爸爸', text:'明天中午回來吃飯嗎？', act:'5 小時前', min:300, agent:'haiku', model:'claude-haiku-5-5', effort:'低', fast:false, msgs:388, sum:'#388 / #388', pend:0 },
+      { pf:'line', name:'社區管委會', id:'C2a5f9d1e7b3c6a0d4f8e2b5c9a1d7e3', topic:'', who:'主委', text:'下週六上午 10 點開會，地點在交誼廳', act:'2 天前', min:2900, agent:'scribe', model:'gpt-5-codex', effort:'中', fast:false, msgs:210, sum:'#180 / #210', pend:0 } ];
+    let list = chatsRaw.filter(c => !af || c.agent === af);
+    if (s.sort === 'msgs') list = list.slice().sort((a, b) => b.msgs - a.msgs);
+    const per = 6, total = list.length, pages = Math.max(1, Math.ceil(total / per));
+    const page = Math.min(s.page, pages);
+    const chats = list.slice((page - 1) * per, page * per).map(c => {
+      const fresh = c.min <= 5, today = c.min < 900;
+      const summarized = c.sum.split(' / ');
+      return Object.assign({}, c, {
+        pfLabel: c.pf === 'tg' ? 'Telegram' : 'LINE',
+        dot: fresh ? C.ok : today ? C.neu : 'transparent', ring: fresh || today ? 'none' : 'inset 0 0 0 2px ' + C.mut,
+        actTitle: fresh ? '5 分鐘內有活動' : today ? '今天有活動' : '超過一天沒有活動',
+        topicD: c.topic ? 'inline-flex' : 'none',
+        msgD: c.running ? 'none' : 'block', runD: c.running ? 'flex' : 'none',
+        who: c.who || '', text: c.text || '', running: c.running || 0, tool: c.tool || '',
+        fastText: c.fast ? ' · 快速' : '',
+        msgsText: c.msgs.toLocaleString('en-US'),
+        sumFg: summarized[0] === summarized[1] ? C.mut : C.fg,
+        pendD: c.pend ? 'inline-flex' : 'none', noPendD: c.pend ? 'none' : 'inline' });
+    });
+    const sortMsgs = s.sort === 'msgs';
+
+    const sh = (b, d) => b ? (d || 'block') : 'none';
+    const w = ['62%','48%','71%','55%','40%','66%','52%'];
+    const isData = st === 'ok' || st === 'empty';
+    return {
+      m, theme: this.props.theme || 'light', pendingNum: st === 'empty' ? 0 : 3,
+      pad: m ? '12px 12px 24px' : '14px 16px 32px', gap: m ? '12px' : '16px',
+      updated: st === 'loading' ? '載入中…' : st === 'error' ? '上次成功更新 14:58:40 · 台北' : '更新於 15:02:11 · 台北',
+      isErr: st === 'error', isLoad: st === 'loading', isData,
+      detailOpen: s.detail ? 'true' : 'false', detailD: s.detail ? 'grid' : 'none', detailRot: s.detail ? 'rotate(90deg)' : 'none', toggleDetail: () => this.setState({ detail: !s.detail }),
+      statCols: m ? 'repeat(2, minmax(0, 1fr))' : 'repeat(5, minmax(0, 1fr))',
+      sk5: [0,1,2,3,4].map(i => ({ span: (m && i === 4) ? '1 / -1' : 'auto' })),
+      sk3: [{ w:'38%' },{ w:'30%' },{ w:'34%' }], sk5r: [0,1,2,3,4].map(i => ({ w: w[i] })), sk6: [0,1,2,3,4,5].map(i => ({ w: w[(i + 2) % w.length] })),
+      stats,
+      statusCompact: !expanded, statusFull: expanded, healthOk: !healthBad, healthBad,
+      toggleStatus: () => this.setState({ status: !expanded }),
+      statusTag: healthBad ? { cls:'t-bad', t:'2 個問題' } : { cls:'t-ok', t:'全部正常' },
+      okSummary, kvCols: m ? 'minmax(0, 1fr)' : '132px minmax(0, 1fr)', errIndent: m ? '0px' : '108px',
+      endpoints, cap,
+      platOpen: plat ? 'true' : 'false', platD: plat ? 'block' : 'none', platBtn: plat ? '收合完整錯誤' : '展開完整錯誤', togglePlat: () => this.setState({ plat: !plat }),
+      agents, tblD: sh(!m), cardD: sh(m),
+      hasNotes: !empty,
+      recent, recentEmpD: sh(recent.length === 0),
+      chats, chatTotal: String(total), page: String(page), pages: String(pages),
+      prevDis: page <= 1, nextDis: page >= pages,
+      prev: () => this.setState({ page: Math.max(1, page - 1) }), next: () => this.setState({ page: Math.min(pages, page + 1) }),
+      toolD: sh(total > 0 || !!af, 'flex'), pagerD: sh(total > 0, 'flex'), chEmpD: sh(total === 0, 'flex'),
+      chTblD: sh(!m && total > 0), chCardD: sh(m && total > 0),
+      searchMax: m ? 'none' : '300px',
+      agentLabel: af || '全部', agentBtnBd: af ? 'var(--pri)' : 'var(--line2)', agentBtnFg: af ? 'var(--priTx)' : 'var(--fg)', clearD: af ? 'inline-flex' : 'none',
+      clearFilter: () => this.setState({ agentFilter: null, page: 1 }),
+      sortLabel: sortMsgs ? '依訊息數排序' : '依最近活動排序',
+      toggleSort: () => this.setState({ sort: sortMsgs ? 'recent' : 'msgs', page: 1 }),
+      msgSortIcon: sortMsgs ? '↓' : '↕', msgSortFg: sortMsgs ? 'var(--priTx)' : 'var(--mut)', msgSortAria: sortMsgs ? 'descending' : 'none'
+    };
+  }
+}
+</script>
+</body>
+</html>

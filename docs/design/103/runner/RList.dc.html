@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>Runner</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:var(--priTx);text-decoration:none}a:hover{text-decoration:underline}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 12px/20px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}.t-out{color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}.brk{overflow-wrap:anywhere;word-break:break-all}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.bt:hover{background:var(--hover);text-decoration:none}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}.bt-pri:hover{background:var(--priHover)}.bt-lg{height:32px;padding:0 14px;font-size:13px}
+.pn{border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden;min-width:0}.ph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.ph h2{margin:0;font:600 14px/20px var(--sans)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+.md{font:400 14px/22px var(--sans);color:var(--fg);overflow-wrap:anywhere}.md h3{font:600 14px/20px var(--sans);margin:16px 0 6px}.md p{margin:0 0 10px}.md ul{margin:0 0 10px;padding-left:20px}.md code{font:400 12px/18px var(--mono);background:var(--code);padding:1px 4px;border-radius:4px}
+.md pre{margin:0 0 12px;padding:10px 12px;background:var(--code);border:1px solid var(--line);border-radius:8px;overflow-x:auto;font:400 12px/18px var(--mono);white-space:pre}
+.fld{width:100%;box-sizing:border-box;border:1px solid var(--line2);border-radius:6px;background:var(--field);color:var(--fg);font:400 14px/22px var(--sans);padding:8px 10px;resize:vertical}
+button:focus-visible,a:focus-visible,textarea:focus-visible,input:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 20px;padding:12px 14px;border-bottom:1px solid var(--line);font:400 13px/20px var(--sans)}
+.kv dt{font:500 11px/16px var(--sans);color:var(--mut);margin:0 0 2px}.kv dd{margin:0;min-width:0}
+.jl{display:grid;grid-template-columns:72px minmax(0,1fr) 40px auto;column-gap:10px;align-items:start;padding:6px 14px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);color:var(--fg);text-decoration:none}
+.jl:hover{background:var(--hover);text-decoration:none}.sub{font:600 12px/16px var(--sans);color:var(--mut);padding:10px 14px 6px;display:flex;gap:6px}
+</style>
+</helmet>
+<div style="{{vars}};font-family:var(--sans);background:var(--bg);color:var(--fg);min-height:100vh;display:flex;flex-direction:column">
+<header style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)">
+  <span style="display:flex;align-items:center;gap:6px;font:700 14px/20px var(--sans)"><span class="dot" style="background:var(--gold)"></span>任務台</span>
+  <nav aria-label="主選單" style="display:flex;gap:2px">
+    <a href="FList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">開發任務</a>
+    <a href="JList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">工作</a>
+    <a href="RList.dc.html" aria-current="page" style="padding:4px 8px;border-radius:4px;font:600 13px/20px var(--sans);background:var(--hl);color:var(--priTx);text-decoration:none">Runner</a>
+  </nav>
+  <div style="display:{{dFlex}};align-items:center;gap:12px;font:400 12px/16px var(--sans);color:var(--mut)">
+    <sc-for list="{{strip}}" as="r" hint-placeholder-count="3"><span style="display:flex;align-items:center;gap:5px"><span class="dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>{{r.label}}</span></sc-for>
+  </div>
+  <span style="flex:1"></span>
+  <div role="group" aria-label="主題" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
+    <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+  </div>
+</header>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:14px 16px 10px">
+  <h1 style="margin:0;font:600 20px/28px var(--sans)">Runner</h1>
+  <span style="display:{{sumD}};font:400 13px/20px var(--sans);color:var(--mut)">{{summary}}</span>
+  <span style="flex:1"></span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut)">主程式版本 <span class="mono" style="color:var(--fg)">4f2a9d1</span> · 台北 15:02</span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut)">在聊天室用 <span class="mono" style="color:var(--fg)">/setup add runner</span> 新增，配對碼會私訊給 owner</span>
+</div>
+
+<main style="flex:1;padding:0 16px 24px;display:flex;flex-direction:column;gap:12px">
+  <div role="alert" style="display:{{errD}};flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg);font:400 13px/20px var(--sans)">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>
+    <div style="flex:1 1 280px;min-width:0"><div style="font-weight:600;color:var(--bad)">無法載入資料</div><div>連不到閘道器。</div><div class="brk" style="font-size:12px;color:var(--mut)">HTTP 狀態 沒有回應 · 請求 <span class="mono">GET /api/runners</span> · 時間 12/10 15:02:40</div></div>
+    <div style="display:flex;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+  </div>
+
+  <div class="pn" style="display:{{emptyD}}">
+    <div class="emp" style="padding:48px 16px 20px">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--line2)" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+      <div style="font:600 14px/20px var(--sans);color:var(--fg)">還沒有連上的 runner</div>
+      <div style="max-width:520px">owner 在聊天室輸入下面的指令，照按鈕選「這台主機」或「另一台機器」。選另一台機器時，一次性配對碼（24 小時有效）和安裝指令會私訊給 owner。runner 連上後會出現在這裡。</div>
+    </div>
+    <div style="padding:0 16px 20px;max-width:760px;margin:0 auto;box-sizing:border-box;width:100%">
+      <pre class="mono" style="margin:0;padding:10px 12px;background:var(--code);border:1px solid var(--line);border-radius:8px;overflow-x:auto;white-space:pre;font-size:12px;line-height:18px">/setup add runner</pre>
+      <div style="display:flex;gap:6px;justify-content:center;margin-top:10px"><button class="bt bt-pri" type="button">複製指令</button></div>
+    </div>
+  </div>
+
+  <div style="display:{{loadD}};flex-direction:column;gap:12px" aria-busy="true" aria-label="載入中">
+    <sc-for list="{{skPanels}}" as="p" hint-placeholder-count="2"><div class="pn"><div class="ph"><span class="sk" style="width:140px;height:16px"></span><span class="sk" style="width:60px;height:18px"></span><span style="flex:1"></span><span class="sk" style="width:90px"></span></div><div style="padding:14px;display:flex;flex-wrap:wrap;gap:20px"><span class="sk" style="width:160px"></span><span class="sk" style="width:200px"></span><span class="sk" style="width:120px"></span><span class="sk" style="width:180px"></span></div><div style="padding:0 14px 14px;display:flex;flex-direction:column;gap:12px"><span class="sk" style="width:70%"></span><span class="sk" style="width:55%"></span><span class="sk" style="width:62%"></span></div></div></sc-for>
+  </div>
+
+  <sc-for list="{{runners}}" as="r" hint-placeholder-count="3">
+  <section class="pn" aria-label="{{r.name}}" style="border-color:{{r.border}}">
+    <div class="ph" style="background:{{r.headBg}}">
+      <span class="dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>
+      <h2 class="brk" style="min-width:0">{{r.name}}</h2>
+      <span class="tg {{r.connCls}}">{{r.conn}}</span>
+      <span style="display:{{r.seenD}};font:400 12px/16px var(--sans);color:var(--mut)">{{r.seen}}</span>
+      <span style="flex:1"></span>
+      <span style="font:400 13px/20px var(--sans)">空位 <b>{{r.free}}</b><span style="color:var(--mut)">／{{r.limit}}</span></span>
+    </div>
+    <div role="note" style="display:{{r.warnD}};gap:8px;align-items:flex-start;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--warnBg);color:var(--warn);font:400 13px/20px var(--sans)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="margin-top:2px;flex:0 0 auto"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <span style="min-width:0">{{r.warn}}</span>
+    </div>
+    <dl class="kv" style="margin:0">
+      <div><dt>版本</dt><dd style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="mono" title="{{r.verFull}}">{{r.ver}}</span><span class="tg {{r.verCls}}">{{r.verTag}}</span></dd></div>
+      <div><dt>執行方式（需 #103 新增）</dt><dd class="brk">{{r.exec}}</dd></div>
+      <div><dt>Claude 登入</dt><dd class="brk">{{r.acct}}</dd></div>
+      <div><dt>額度（每個工作各自偵測）</dt><dd><span class="tg {{r.quotaCls}}">{{r.quota}}</span></dd></div>
+      <div style="grid-column:1 / -1"><dt>gh／glab 登入（需 #103 新增）</dt><dd style="display:flex;flex-wrap:wrap;gap:4px"><sc-for list="{{r.tools}}" as="x" hint-placeholder-count="4"><span class="tg {{x.cls}}">{{x.label}}</span></sc-for></dd></div>
+    </dl>
+    <div style="display:grid;grid-template-columns:{{cols}};min-width:0">
+      <div style="min-width:0;border-right:{{colLine}}">
+        <div class="sub">正在跑與排隊 <span style="font-weight:400">{{r.liveCount}}</span></div>
+        <sc-for list="{{r.live}}" as="j" hint-placeholder-count="2"><a class="jl" href="JDetail.dc.html">
+  <span class="mono" style="line-height:20px;font-weight:500;color:var(--priTx)">{{j.id}}</span>
+  <span style="min-width:0"><span class="tr1" style="display:block">{{j.name}}</span><span style="display:{{j.reasonD}};font-size:12px;line-height:16px;color:{{j.reasonColor}}">{{j.reason}}</span></span>
+  <span class="mono" style="line-height:20px;color:{{j.tkColor}}">{{j.tk}}</span>
+  <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="tg {{j.cls}}">{{j.status}}</span><span class="mono" style="font-size:11px;line-height:14px;color:var(--mut)">{{j.time}}</span></span>
+</a></sc-for>
+        <div style="display:{{r.liveEmptyD}};padding:10px 14px 14px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);color:var(--mut)">{{r.liveEmpty}}</div>
+      </div>
+      <div style="min-width:0;border-top:{{colTop}}">
+        <div class="sub">最近完成 <span style="font-weight:400">{{r.doneCount}}</span></div>
+        <sc-for list="{{r.done}}" as="j" hint-placeholder-count="10"><a class="jl" href="JDetail.dc.html">
+  <span class="mono" style="line-height:20px;font-weight:500;color:var(--priTx)">{{j.id}}</span>
+  <span style="min-width:0"><span class="tr1" style="display:block">{{j.name}}</span><span style="display:{{j.reasonD}};font-size:12px;line-height:16px;color:{{j.reasonColor}}">{{j.reason}}</span></span>
+  <span class="mono" style="line-height:20px;color:{{j.tkColor}}">{{j.tk}}</span>
+  <span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="tg {{j.cls}}">{{j.status}}</span><span class="mono" style="font-size:11px;line-height:14px;color:var(--mut)">{{j.time}}</span></span>
+</a></sc-for>
+      </div>
+    </div>
+  </section>
+  </sc-for>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"fleet":{"editor":"enum","options":["three","one"],"default":"three"},"st":{"editor":"enum","options":["ok","empty","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":2200}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { theme: null }; }
+  componentDidMount() { if (window.matchMedia) { this.mq = window.matchMedia('(prefers-color-scheme: dark)'); this.onMq = () => this.forceUpdate(); this.mq.addEventListener('change', this.onMq); } }
+  componentWillUnmount() { if (this.mq) this.mq.removeEventListener('change', this.onMq); }
+  theme() {
+    const pref = this.state.theme || this.props.theme || 'light';
+    const dark = pref === 'dark' || (pref === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+    const L = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priHover:'#b01f55', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', field:'#ffffff', code:'#f5f2f2',
+      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded', scrim:'rgba(43,36,39,0.4)' };
+    const D = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priHover:'#ffc9da', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', field:'#110d0f', code:'#110d0f',
+      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)', scrim:'rgba(0,0,0,0.6)' };
+    const t = Object.assign({}, dark ? D : L, { sans: 'Inter, "Noto Sans TC", system-ui, sans-serif', mono: '"JetBrains Mono", ui-monospace, Menlo, monospace' });
+    const vars = Object.keys(t).map(k => '--' + k + ':' + t[k]).join(';');
+    const themeOpts = [['light','淺色'],['dark','深色'],['system','跟隨系統']].map(([v, label]) => { const on = pref === v; return { label, on: on ? 'true' : 'false', pick: () => this.setState({ theme: v }), bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut }; });
+    return { t, vars, themeOpts };
+  }
+  strip(t, fleet) {
+    const all = [ { dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/2' }, { dot: t.ok, ring: 'none', label: 'tpe-02 空位 0/2' }, { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: 'gcp-01 離線' } ];
+    return fleet === 'one' ? [{ dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/4' }] : all;
+  }
+  renderVals() {
+    const { t, vars, themeOpts } = this.theme();
+    const m = !!this.props.mobile, st = this.props.st || 'ok', fleet = this.props.fleet || 'three';
+    const S = { '執行中':'t-run', '等你回答':'t-wait', '等額度':'t-warn', '排隊中':'t-neu', '完成':'t-ok', '失敗':'t-bad', '取消':'t-neu', '中斷':'t-bad', '逾時':'t-bad' };
+    const J = (id, name, tk, status, time, reason) => ({ id, name, tk, tkColor: tk === '—' ? t.mut : t.priTx, status, cls: S[status], time, reason: reason || '', reasonD: reason ? 'block' : 'none',
+      reasonColor: status === '等額度' ? t.warn : (status === '失敗' || status === '中斷' || status === '逾時') ? t.bad : status === '等你回答' ? t.wait : t.mut });
+    const doneA = [
+      J('5d0b8e41','runner-self-check','—','完成','今天 06:03','直接推送（推到 base 分支 main）'),
+      J('9a6c3f2e','events-api','#60','失敗','今天 13:58','pytest 3 個失敗'),
+      J('a1c08e5f','heartbeat-timeout','#58','完成','12/09 22:23','PR #227 已合併'),
+      J('b9f30c48','nightly-e2e-flaky-hunt','—','逾時','12/09 21:41','timeout：實際執行滿 6 小時'),
+      J('71be4c2a','log-rotation','#57','完成','12/08 21:40','PR #226 已合併'),
+      J('e9c5b134','runner-self-check','—','完成','12/08 06:03'),
+      J('0d9c4f71','status-command','#54','完成','12/07 18:16','PR #221 已合併'),
+      J('2f6a8d07','ci-cache','#49','完成','12/07 15:05','PR #219 已合併'),
+      J('4c7e0b95','tg-retry-backoff','#50','失敗','12/07 11:42','gh 權限不足，無法開 PR'),
+      J('8f2d6a13','ticket-search-index','#52','完成','12/06 23:18','PR #216 已合併')
+    ];
+    const doneB = [
+      J('c27f1a90','deps-bump','—','取消','12/09 11:20','取消原因：user'),
+      J('5a0e7d32','timeline-ui-skeleton','#60','完成','12/09 10:51','推分支'),
+      J('b4d81c66','runner-self-check','—','完成','12/09 06:01'),
+      J('6c19f0e8','tg-markdown-escape','#56','完成','12/08 19:30','PR #225 已合併'),
+      J('f17b2a4d','runner-self-check','—','完成','12/08 06:02'),
+      J('39e6c0b1','ticket-template-v2','#53','完成','12/07 16:44','PR #220 已合併'),
+      J('ad5f2e70','sqlite-wal','#51','完成','12/06 20:12','PR #217 已合併'),
+      J('07c3b9d5','runner-self-check','—','完成','12/06 06:01'),
+      J('c8e04f1a','env-docs','—','完成','12/05 22:35','直接推送（推到 base 分支 main）'),
+      J('94b2d7e3','pr-body-template','#48','完成','12/05 14:08','PR #213 已合併')
+    ];
+    const doneC = [
+      J('4e1d7a25','disk-usage-report','—','中斷','今天 14:31','runner_offline：離線超過 10 分鐘'),
+      J('6e3b2d98','restic-backup','#55','完成','12/09 02:55','PR #224 已合併'),
+      J('1f8a6c50','runner-self-check','—','完成','12/09 06:04'),
+      J('e2d7b041','backup-verify','#55','失敗','12/08 03:12','還原測試逾時'),
+      J('58c3a9f6','runner-self-check','—','完成','12/08 06:05')
+    ];
+    const tools = (list) => list.map(([label, kind]) => ({ label, cls: kind === 'bad' ? 't-bad' : kind === 'warn' ? 't-warn' : kind === 'neu' ? 't-neu' : 't-out' }));
+    const R = (o) => Object.assign({ seen: '', seenD: 'none', warn: '', warnD: 'none', border: t.line, headBg: 'transparent', ring: 'none' }, o, {
+      liveCount: o.live.length + ' 個', doneCount: Math.min(o.done.length, 10) + ' 個', liveEmptyD: o.live.length ? 'none' : 'block', warnD: o.warn ? 'flex' : 'none', seenD: o.seen ? 'inline' : 'none' });
+    const tpe01 = R({ name: 'runner-tpe-01', dot: t.ok, conn: '連線中', connCls: 't-ok', free: 0, limit: 2,
+      ver: '4f2a9d1', verFull: '4f2a9d1c83e05b7a6f19d2e4c0b8a37f5e61d920', verTag: '版本一致', verCls: 't-ok',
+      exec: 'podman · 一個常駐容器 tsugimori-runner-runner-tpe-01，isolated 工作才另開臨時容器', acct: '登入剩 12 天 · 帳號需 #103 新增', quota: '0 個工作等額度', quotaCls: 't-out',
+      tools: tools([['gh 已登入'],['glab 未登入','neu']]),
+      live: [ J('7c2e41ab','events-table-migration','#60','執行中','38 分','2 分前有進度'), J('e04a7d19','review-classifier','#61','執行中','1 時 12 分','6 分前有進度') ].concat(fleet === 'one' ? [ J('b81e5c07','legacy-cleanup','#60','等你回答','9 分','舊欄位保留多久？'), J('3f9d0b62','timeline-api','#60','等額度','52 分','quota · 重設時間需 #103 新增'), J('2b7e9c14','deps-audit','—','排隊中','4 分','runner 空位已滿（runner_busy）') ] : [ J('2b7e9c14','deps-audit','—','排隊中','4 分','runner 空位已滿（runner_busy）') ]),
+      done: doneA, liveEmpty: '' });
+    if (fleet === 'one') { tpe01.limit = 4; tpe01.free = 0; tpe01.quota = '1 個工作等額度'; tpe01.quotaCls = 't-warn'; tpe01.liveCount = tpe01.live.length + ' 個'; }
+    const tpe02 = R({ name: 'runner-tpe-02.lab.home.arpa', dot: t.warn, conn: '連線中', connCls: 't-ok', free: 0, limit: 2,
+      ver: '1c7b3e8', verFull: '1c7b3e8a04f6d29b5e17c3a80d4f62b9e1c57a03', verTag: '版本不一致', verCls: 't-warn', border: t.warn,
+      warn: '版本和主程式（4f2a9d1）不一致，會立刻更新：正在跑的工作繼續，新工作會短暫以 updating 等待；更新後 2 分鐘內沒連回會回滾。',
+      exec: 'podman · 一個常駐容器 tsugimori-runner-runner-tpe-02.lab.home.arpa，isolated 工作才另開臨時容器', acct: '登入剩 3 天 · 帳號需 #103 新增', quota: '1 個工作等額度', quotaCls: 't-warn',
+      tools: tools([['gh 已登入'],['glab 未登入','neu']]),
+      live: [ J('b81e5c07','legacy-cleanup','#60','等你回答','9 分','舊欄位保留多久？'), J('3f9d0b62','timeline-api','#60','等額度','52 分','quota · 重設時間需 #103 新增') ],
+      done: doneB, liveEmpty: '' });
+    const gcp = R({ name: 'runner-gcp-01', dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, conn: '離線', connCls: 't-neu', seen: '離線自 12/10 14:21（41 分前）', free: '—', limit: 1, headBg: t.hover,
+      ver: 'b71c0e2', verFull: 'b71c0e2f9a3d58c4e60b17a2d93f4c85e0a6b1d7', verTag: '版本不一致', verCls: 't-warn',
+      warn: '離線 41 分。離線滿 10 分鐘時，這台已接手的工作改成中斷（4e1d7a25 在 14:31 中斷）；派給這台但還沒送到的排隊中工作會繼續等它連回來。重新連上後會自動更新到 4f2a9d1。',
+      exec: 'podman · 一個常駐容器 tsugimori-runner-runner-gcp-01，isolated 工作才另開臨時容器', acct: '登入剩 20 天 · 帳號需 #103 新增', quota: '0 個工作等額度', quotaCls: 't-out',
+      tools: tools([['gh 已登入'],['glab 未登入','neu']]),
+      live: [], done: doneC, liveEmpty: '離線中，不會接新工作。' });
+    const runners = st !== 'ok' ? [] : fleet === 'one' ? [tpe01] : [tpe01, tpe02, gcp];
+    const sh = (c, d) => c ? (d || 'block') : 'none';
+    const summary = fleet === 'one' ? '1 台 · 連線 1 · 空位 0／4' : '3 台 · 連線 2 · 離線 1 · 空位 0／4 · 排隊中 1';
+    return { vars, themeOpts, runners, strip: this.strip(t, fleet), dFlex: m ? 'none' : 'flex', summary, sumD: st === 'ok' ? 'inline' : 'none',
+      errD: sh(st === 'error', 'flex'), emptyD: sh(st === 'empty'), loadD: sh(st === 'loading', 'flex'), skPanels: [{},{}],
+      cols: m ? 'minmax(0,1fr)' : 'minmax(0,1fr) minmax(0,1fr)', colLine: m ? '0' : '1px solid var(--line)', colTop: m ? '1px solid var(--line)' : '0' };
+  }
+}
+</script>
+</body>
+</html>

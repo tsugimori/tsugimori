@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>聊天室・桌機</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<dc-import name="Chat" theme="{{theme}}" st="{{st}}" room="{{room}}" tab="{{tab}}" mobile="{{no}}" hint-size="100%,3300px"></dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","noRooms","loading","error"],"default":"ok"},"room":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["msgs","tasks"],"default":"msgs"},"$preview":{"width":1440,"height":3300}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { theme: this.props.theme ?? 'light', st: this.props.st ?? 'ok', room: this.props.room ?? true, tab: this.props.tab ?? 'msgs', no: false };
+  }
+}
+</script>
+</body>
+</html>

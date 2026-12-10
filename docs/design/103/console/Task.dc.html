@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>任務詳情</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.tk a{color:var(--priTx);text-decoration:none}.tk a:hover{text-decoration:underline}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 12px/20px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}.t-out{color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}.brk{overflow-wrap:anywhere;word-break:break-all}
+.cd{font:400 11px/16px var(--mono);color:var(--mut)}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.bt:hover{background:var(--hover);text-decoration:none}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}.bt-pri:hover{background:var(--priHover)}
+.tk a.bt{color:var(--fg)}.tk a.bt-pri{color:var(--priOn)}.tk a.bt:hover{text-decoration:none}
+.lk{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:var(--priTx);font:500 13px/20px var(--sans);cursor:pointer;white-space:nowrap}.lk:hover{text-decoration:underline}
+.ib{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex:0 0 24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--mut);cursor:pointer}.ib:hover{background:var(--hover);color:var(--fg)}
+.pn{border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden;min-width:0}.ph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.ph h2{margin:0;font:600 14px/20px var(--sans)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+.hd{font:500 11px/16px var(--sans);color:var(--mut)}
+.kv{display:grid;gap:4px 12px;padding:9px 14px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);align-items:start}
+.rw{border-top:1px solid var(--line)}.rw:hover{background:var(--hover)}
+.pre{margin:0;padding:10px 12px;background:var(--code);border:1px solid var(--line);border-radius:6px;overflow-x:auto;font:400 12px/18px var(--mono);white-space:pre;color:var(--fg)}
+.seg{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer}
+.jmp{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;box-shadow:inset 0 0 0 1px var(--line2);font:500 12px/16px var(--sans);white-space:nowrap}
+.tk a.jmp{color:var(--fg)}.tk a.jmp:hover{background:var(--hover);text-decoration:none}
+.tk button:focus-visible,.tk a:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+.prn{display:flex;align-items:center;gap:6px;padding:8px 12px;border-radius:6px;background:var(--neuBg);color:var(--neu);font:400 12px/18px var(--sans)}
+</style>
+</helmet>
+<dc-import name="Shell" current="tasks" mobile="{{m}}" theme="{{theme}}" pending="{{pendingNum}}" min-h="100vh" hint-size="100%,3850px">
+<main class="tk" style="box-sizing:border-box;width:100%;padding:{{pad}};display:flex;flex-direction:column;gap:{{gap}};font:400 13px/20px var(--sans)">
+
+  <nav aria-label="麵包屑" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font:400 13px/20px var(--sans);color:var(--mut);min-width:0">
+    <a href="TasksMain.dc.html">任務</a>
+    <span aria-hidden="true">›</span>
+    <a href="#chat" class="tr1" style="display:{{crumbChatD}};max-width:220px">{{T.chat}}</a>
+    <span style="display:{{crumbNoChatD}}">—</span>
+    <span aria-hidden="true">›</span>
+    <span aria-current="page" style="color:var(--fg)">任務詳情</span>
+  </nav>
+
+  <sc-if value="{{isErr}}" hint-placeholder-val="{{ false }}">
+    <div role="alert" style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg);font:400 13px/20px var(--sans)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>
+      <div style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:4px">
+        <div style="font-weight:600;color:var(--bad)">無法載入資料</div>
+        <div>閘道器發生錯誤。</div>
+        <div><button type="button" class="lk" onClick="{{toggleDetail}}" aria-expanded="{{detailOpen}}" style="font-size:12px;color:var(--fg)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{detailRot}}"><path d="m9 6 6 6-6 6"></path></svg>技術細節</button></div>
+        <dl style="display:{{detailD}};grid-template-columns:72px minmax(0,1fr);gap:2px 12px;margin:0;font:400 12px/18px var(--sans)">
+          <dt style="color:var(--mut)">HTTP 狀態</dt><dd style="margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px"><span class="mono">500</span><code class="cd">internal</code></dd>
+          <dt style="color:var(--mut)">請求</dt><dd class="brk" style="margin:0"><span class="mono">GET /api/task?id=3f6c2a9e-8b41-4d27-9f0e-1c5d7a2b4e60</span></dd>
+          <dt style="color:var(--mut)">時間</dt><dd style="margin:0">12/10 15:02:11 · 台北</dd>
+        </dl>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+    </div>
+    <div class="emp" style="padding:40px 16px">任務的上下文、執行紀錄與追蹤都需要這份資料，恢復後會一起顯示。</div>
+  </sc-if>
+
+  <sc-if value="{{isNotFound}}" hint-placeholder-val="{{ false }}">
+    <section class="pn" role="alert" style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:40px 20px 32px;text-align:center">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--line2)" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3M8 11h6"></path></svg>
+      <h1 style="margin:0;font:600 16px/24px var(--sans)">找不到這個任務</h1>
+      <div style="max-width:520px;color:var(--mut)">網址裡的任務 ID 不存在。可能是 ID 複製不完整，或這個任務所屬的訊息、聊天室已被刪除或忘記。</div>
+      <div style="display:flex;align-items:center;gap:2px;max-width:100%;min-width:0"><span class="mono tr1" title="3c88789a-a9ab-4ce1-97e1-f6f9aab980e4" style="min-width:0">3c88789a-a9ab-4ce1-97e1-f6f9aab980e4</span><button type="button" class="ib" aria-label="複製任務 ID"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></div>
+      <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px"><a class="bt bt-pri" href="TasksMain.dc.html">回任務列表</a><button class="bt" type="button">重試</button></div>
+      <div style="width:100%;max-width:560px;text-align:left">
+        <button type="button" class="lk" onClick="{{toggleDetail}}" aria-expanded="{{detailOpen}}" style="font-size:12px;color:var(--fg)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{detailRot}}"><path d="m9 6 6 6-6 6"></path></svg>技術細節</button>
+        <dl style="display:{{detailD}};grid-template-columns:72px minmax(0,1fr);gap:2px 12px;margin:6px 0 0;font:400 12px/18px var(--sans)">
+          <dt style="color:var(--mut)">HTTP 狀態</dt><dd style="margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px"><span class="mono">404</span><code class="cd">notFound</code></dd>
+          <dt style="color:var(--mut)">請求</dt><dd class="brk" style="margin:0"><span class="mono">GET /api/task?id=3c88789a-a9ab-4ce1-97e1-f6f9aab980e4</span></dd>
+          <dt style="color:var(--mut)">時間</dt><dd style="margin:0">12/10 15:02:11 · 台北</dd>
+        </dl>
+      </div>
+    </section>
+  </sc-if>
+
+  <sc-if value="{{isLoad}}" hint-placeholder-val="{{ false }}">
+    <div aria-busy="true" aria-label="載入中" style="display:flex;flex-direction:column;gap:{{gap}}">
+      <div class="pn" style="display:flex;flex-direction:column;gap:14px;padding:16px">
+        <div style="display:flex;align-items:center;gap:10px"><span class="sk" style="width:280px;height:20px"></span><span class="sk" style="width:56px;height:20px"></span><span class="sk" style="width:56px;height:20px"></span></div>
+        <span class="sk" style="width:240px"></span>
+        <div style="display:grid;grid-template-columns:{{metricCols}};gap:12px"><sc-for list="{{sk6}}" as="x" hint-placeholder-count="6"><div style="display:flex;flex-direction:column;gap:8px"><span class="sk" style="width:50%"></span><span class="sk" style="width:{{x.w}};height:18px"></span></div></sc-for></div>
+        <div style="display:flex;gap:8px"><sc-for list="{{sk6}}" as="x" hint-placeholder-count="6"><span class="sk" style="width:72px;height:24px;border-radius:12px"></span></sc-for></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:{{gap}};align-items:flex-start">
+        <div style="flex:999 1 720px;min-width:0;display:flex;flex-direction:column;gap:{{gap}}">
+          <div class="pn"><div class="ph"><span class="sk" style="width:48px"></span></div><div style="display:flex;flex-direction:column;gap:12px;padding:14px"><span class="sk" style="height:20px"></span><span class="sk" style="height:28px"></span></div></div>
+          <div class="pn"><div class="ph"><span class="sk" style="width:64px"></span></div><sc-for list="{{sk5}}" as="x" hint-placeholder-count="5"><div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-top:1px solid var(--line)"><span class="sk" style="width:{{x.w}};flex:0 1 auto"></span><span style="flex:1"></span><span class="sk" style="width:64px"></span></div></sc-for></div>
+          <div class="pn"><div class="ph"><span class="sk" style="width:72px"></span></div><sc-for list="{{sk5}}" as="x" hint-placeholder-count="5"><div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-top:1px solid var(--line)"><span class="sk" style="width:40px"></span><span class="sk" style="width:56px;height:20px"></span><span class="sk" style="width:{{x.w}};flex:0 1 auto"></span></div></sc-for></div>
+        </div>
+        <div class="pn" style="flex:1 1 340px;min-width:0"><div class="ph"><span class="sk" style="width:40px"></span></div><sc-for list="{{sk6}}" as="x" hint-placeholder-count="6"><div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-top:1px solid var(--line)"><span class="sk" style="width:30%"></span><span class="sk" style="width:{{x.w}}"></span></div></sc-for></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isData}}" hint-placeholder-val="{{ true }}">
+
+  <section class="pn" aria-labelledby="tk-h">
+    <div style="display:flex;flex-direction:column;gap:12px;padding:14px 16px">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0">
+        <h1 id="tk-h" style="margin:0;display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;font:600 18px/26px var(--sans)"><span style="flex:0 0 auto">任務</span><span class="tr1" title="{{T.id}}" style="min-width:0;font:500 15px/26px var(--mono)">{{T.id}}</span><button type="button" class="ib" aria-label="複製任務 ID"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></h1>
+        <span style="display:flex;flex-wrap:wrap;gap:6px"><span class="tg {{T.stCls}}">{{T.stLabel}}</span><span class="tg {{T.resCls}}">{{T.resTag}}</span><span class="tg t-out">{{T.pf}}</span></span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0">
+        <span class="hd" style="line-height:20px">所屬 ticket</span>
+        <sc-if value="{{T.hasTicket}}" hint-placeholder-val="{{ true }}"><span style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0"><a href="https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-FTicket" target="_blank" rel="noopener" class="tr1" style="min-width:0;font-weight:500"><span class="mono" style="font-size:13px">#60</span> 時間軸改用事件表儲存 →</a><span title="資料來源：工作聊天室、jobs、觸發訊息、ticket.* 呼叫四者的聯集" style="font:400 11px/16px var(--sans);color:var(--mut)">需 #103 新增</span></span></sc-if>
+        <sc-if value="{{T.noTicket}}" hint-placeholder-val="{{ false }}"><span style="color:var(--mut)">沒有 ticket</span></sc-if>
+        <span aria-hidden="true" style="width:1px;height:14px;background:var(--line2)"></span>
+        <span style="color:var(--mut)">{{T.chat}} · {{T.sender}} · {{T.turn}}</span>
+      </div>
+      <dl style="display:grid;grid-template-columns:{{metricCols}};gap:10px 16px;margin:0;padding:12px 0 0;border-top:1px solid var(--line)">
+        <sc-for list="{{T.metrics}}" as="x" hint-placeholder-count="6"><div style="display:flex;flex-direction:column;min-width:0"><dt class="hd">{{x.label}}</dt><dd style="margin:0;font:600 16px/24px var(--sans);font-variant-numeric:tabular-nums" class="tr1">{{x.value}}</dd><dd style="margin:0;font:400 12px/16px var(--sans);color:var(--mut)" class="tr1">{{x.sub}}</dd></div></sc-for>
+      </dl>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0">
+        <span class="hd" style="line-height:20px">已送出訊息 ID</span>
+        <sc-for list="{{T.sent}}" as="s" hint-placeholder-count="2"><span style="display:inline-flex;align-items:center;gap:2px;padding-left:6px;border-radius:4px;box-shadow:inset 0 0 0 1px var(--line)"><span class="mono">{{s.id}}</span><span style="font-size:12px;color:var(--mut)">{{s.note}}</span><button type="button" class="ib" aria-label="複製訊息 ID {{s.id}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span></sc-for>
+        <span style="display:{{T.noSentD}};color:var(--mut)">沒有送出訊息</span>
+      </div>
+      <nav aria-label="區段跳轉" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px">
+        <sc-for list="{{jumps}}" as="j" hint-placeholder-count="7"><a class="jmp" href="{{j.href}}">{{j.label}}<span style="display:{{j.nD}};margin-left:4px;color:var(--mut)">{{j.n}}</span></a></sc-for>
+      </nav>
+    </div>
+  </section>
+
+  <sc-if value="{{pruned}}" hint-placeholder-val="{{ false }}">
+    <div role="status" style="display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--neuBg);color:var(--fg);font:400 13px/20px var(--sans)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--neu)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:0 0 18px;margin-top:1px"><rect x="2" y="4" width="20" height="5" rx="1"></rect><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"></path><path d="M10 13h4"></path></svg>
+      <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+        <span style="font-weight:600;color:var(--neu)">紀錄已精簡</span>
+        <span>記錄空間超過上限，這個任務的模型輸入與輸出、執行紀錄、工具參數與結果已移除。耗時、token、結果、送出的訊息 ID 與對話原文仍保留。</span>
+      </div>
+    </div>
+  </sc-if>
+
+  <div style="display:flex;flex-wrap:wrap;gap:{{gap}};align-items:flex-start">
+
+    <div style="flex:999 1 720px;min-width:0;display:flex;flex-direction:column;gap:{{gap}}">
+
+      <section class="pn" id="t-timing" aria-labelledby="h-timing">
+        <div class="ph"><h2 id="h-timing">耗時</h2><span style="color:var(--mut)">{{T.totalText}}</span><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">首字時間 <b style="color:var(--fg);font-weight:600">{{T.ttftText}}</b></span></div>
+        <div style="display:flex;flex-direction:column;gap:14px;padding:14px">
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div role="img" aria-label="{{T.phaseAria}}" style="display:flex;height:14px;border-radius:4px;overflow:hidden;gap:2px">
+              <sc-for list="{{T.phases}}" as="p" hint-placeholder-count="4"><span style="display:block;flex:0 0 auto;width:{{p.w}};min-width:3px;background:{{p.bg}}"></span></sc-for>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px 16px;font:400 12px/16px var(--sans)">
+              <sc-for list="{{T.phases}}" as="p" hint-placeholder-count="4"><span style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:{{p.bg}};border-radius:2px"></span>{{p.label}} <b style="font-weight:600">{{p.secText}}</b><span style="color:var(--mut)">{{p.pctText}}</span></span></sc-for>
+            </div>
+          </div>
+          <div style="overflow-x:auto">
+            <div style="min-width:{{laneMin}};display:grid;grid-template-columns:52px minmax(0,1fr);row-gap:6px;column-gap:10px;align-items:center;font:400 12px/16px var(--sans)">
+              <span class="hd">模型</span>
+              <div style="position:relative;height:16px;border-radius:3px;background:var(--hover)">
+                <sc-for list="{{T.modelSpans}}" as="b" hint-placeholder-count="6"><span title="{{b.tip}}" style="position:absolute;top:2px;bottom:2px;left:{{b.left}};width:{{b.w}};border-radius:2px;background:var(--pri)"></span></sc-for>
+                <span aria-hidden="true" style="position:absolute;top:-4px;bottom:-4px;left:{{T.ttftLeft}};width:2px;background:var(--fg)"></span>
+              </div>
+              <span class="hd">工具</span>
+              <div style="position:relative;height:16px;border-radius:3px;background:var(--hover)">
+                <sc-for list="{{T.toolSpans}}" as="b" hint-placeholder-count="6"><span title="{{b.tip}}" style="position:absolute;top:2px;bottom:2px;left:{{b.left}};width:{{b.w}};border-radius:2px;background:{{b.bg}}"></span></sc-for>
+              </div>
+              <span></span>
+              <div style="position:relative;height:16px;color:var(--mut);font:400 11px/16px var(--mono)">
+                <sc-for list="{{T.ticks}}" as="k" hint-placeholder-count="5"><span style="position:absolute;left:{{k.left}};transform:{{k.tx}}">{{k.t}}</span></sc-for>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px 16px;font:400 12px/16px var(--sans);color:var(--mut)">
+            <span style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:var(--pri);border-radius:2px"></span>模型 <b style="color:var(--fg);font-weight:600">{{T.modelText}}</b></span>
+            <span style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:var(--run);border-radius:2px"></span>工具 <b style="color:var(--fg);font-weight:600">{{T.toolText}}</b></span>
+            <span style="display:{{T.failLegendD}};align-items:center;gap:6px"><span class="dot" style="background:var(--bad);border-radius:2px"></span>失敗的嘗試</span>
+            <span style="display:flex;align-items:center;gap:6px"><span aria-hidden="true" style="display:inline-block;width:2px;height:12px;background:var(--fg)"></span>首字時間（從代理開始執行算起）</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="pn" id="t-ctx" aria-labelledby="h-ctx">
+        <div class="ph"><h2 id="h-ctx">上下文</h2><span style="color:var(--mut)">{{T.ctxSummary}}</span><span style="flex:1"></span><span class="tg {{T.instCls}}">指示 {{T.instTag}}</span></div>
+        <sc-for list="{{ctx}}" as="c" hint-placeholder-count="6">
+          <div class="rw">
+            <button type="button" onClick="{{c.toggle}}" aria-expanded="{{c.exp}}" style="display:flex;align-items:center;gap:8px;width:100%;min-height:40px;padding:6px 14px;border:0;background:transparent;color:var(--fg);font:400 13px/20px var(--sans);text-align:left;cursor:pointer">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:0 0 12px;transform:{{c.rot}}"><path d="m9 6 6 6-6 6"></path></svg>
+              <span style="font-weight:500;flex:0 0 auto">{{c.label}}</span>
+              <span class="tr1" style="min-width:0;color:var(--mut);font-size:12px">{{c.meta}}</span>
+              <span style="flex:1"></span>
+              <span class="tg {{c.tagCls}}" style="display:{{c.tagD}}">{{c.tag}}</span>
+            </button>
+            <div style="display:{{c.bodyD}};padding:0 14px 12px 34px;flex-direction:column;gap:6px;min-width:0">
+              <sc-if value="{{c.isText}}" hint-placeholder-val="{{ true }}"><div style="padding:8px 12px;border-radius:6px;background:var(--code);white-space:pre-line;color:var(--fg)">{{c.body}}</div></sc-if>
+              <sc-if value="{{c.isPre}}" hint-placeholder-val="{{ false }}"><pre class="pre">{{c.body}}</pre></sc-if>
+              <sc-if value="{{c.isPruned}}" hint-placeholder-val="{{ false }}"><div class="prn">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div></sc-if>
+              <sc-if value="{{c.isKv}}" hint-placeholder-val="{{ false }}">
+                <dl style="display:grid;grid-template-columns:{{kvAttach}};gap:2px 12px;margin:0;padding:8px 12px;border-radius:6px;background:var(--code);font:400 12px/18px var(--sans)">
+                  <sc-for list="{{c.rows}}" as="r" hint-placeholder-count="5"><dt style="color:var(--mut)">{{r.k}}</dt><dd style="margin:0;display:flex;align-items:center;gap:2px;min-width:0"><span class="tr1 {{r.cls}}" title="{{r.v}}" style="min-width:0">{{r.v}}</span><button type="button" class="ib" aria-label="複製 {{r.k}}" style="display:{{r.copyD}};width:20px;height:18px;flex-basis:20px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></dd></sc-for>
+                </dl>
+              </sc-if>
+            </div>
+          </div>
+        </sc-for>
+      </section>
+
+      <section class="pn" id="t-cli" aria-labelledby="h-cli">
+        <div class="ph"><h2 id="h-cli">agent CLI 自己加的內容</h2><span style="color:var(--mut)">{{T.cliCount}}</span><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">不是我們組的提示，是 {{T.implName}} 在送出前自己附加的</span></div>
+        <sc-for list="{{T.cli}}" as="c" hint-placeholder-count="4">
+          <div class="rw" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:8px 14px">
+            <span style="font-weight:500;min-width:0">{{c.label}}</span>
+            <span style="color:var(--mut);font-size:12px">{{c.size}}</span>
+            <span class="mono" style="color:var(--mut);font-size:11px">{{c.sha}}</span>
+            <span style="flex:1"></span>
+            <span class="tg {{c.cls}}">{{c.tag}}</span>
+          </div>
+        </sc-for>
+        <sc-if value="{{pruned}}" hint-placeholder-val="{{ false }}"><div style="padding:10px 14px"><div class="prn">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div></div></sc-if>
+      </section>
+
+      <section class="pn" id="t-log" aria-labelledby="h-log">
+        <div class="ph">
+          <h2 id="h-log">執行紀錄</h2><span style="color:var(--mut)">{{T.logSummary}}</span><span style="flex:1"></span>
+          <button type="button" class="bt" onClick="{{toggleReason}}" aria-pressed="{{reasonOn}}" style="height:26px;display:{{reasonBtnD}}">{{reasonBtn}}</button>
+        </div>
+        <sc-if value="{{pruned}}" hint-placeholder-val="{{ false }}"><div style="padding:10px 14px"><div class="prn">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位（工具只剩名稱、狀態與耗時）</div></div></sc-if>
+        <ol style="list-style:none;margin:0;padding:0">
+          <sc-for list="{{events}}" as="e" hint-placeholder-count="10">
+            <li class="rw" id="{{e.anchor}}" style="display:grid;grid-template-columns:{{logCols}};column-gap:10px;padding:8px 14px;align-items:start">
+              <span class="mono" style="color:var(--mut);line-height:20px;font-size:11px">{{e.t}}</span>
+              <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+                <sc-if value="{{e.isTool}}" hint-placeholder-val="{{ false }}">
+                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0">
+                    <span class="tg t-run">工具 {{e.n}}</span>
+                    <span class="mono" style="font-weight:500;font-size:13px">{{e.name}}</span>
+                    <span class="mono tr1" title="{{e.target}}" style="min-width:0;flex:0 1 auto;color:var(--mut)">{{e.target}}</span>
+                    <span style="flex:1"></span>
+                    <span class="tg {{e.stCls}}">{{e.st}}</span>
+                    <span style="color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums">{{e.dur}}</span>
+                    <button type="button" class="lk" onClick="{{e.toggle}}" aria-expanded="{{e.exp}}" style="font-size:12px">{{e.btn}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{e.rot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  </div>
+                  <div style="display:{{e.errD}};align-items:baseline;gap:6px;flex-wrap:wrap;color:var(--bad);font-size:12px;line-height:18px">{{e.err}}<code class="cd">{{e.errCode}}</code></div>
+                  <div style="display:{{e.bodyD}};flex-direction:column;gap:8px;min-width:0">
+                    <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span class="hd">參數</span><pre class="pre" style="display:{{e.fullD}}">{{e.args}}</pre><div class="prn" style="display:{{e.prD}}">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div></div>
+                    <sc-if value="{{e.hasDiff}}" hint-placeholder-val="{{ false }}">
+                      <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span class="hd">差異 · <span class="mono" style="font-size:11px">{{e.diffFile}}</span> <span style="color:var(--ok)">+{{e.add}}</span> <span style="color:var(--bad)">−{{e.del}}</span></span>
+                        <div style="border:1px solid var(--line);border-radius:6px;overflow-x:auto;background:var(--code)"><div style="min-width:560px;padding:6px 0"><sc-for list="{{e.diff}}" as="d" hint-placeholder-count="8"><div style="display:grid;grid-template-columns:36px 16px minmax(0,1fr);padding:0 10px;font:400 12px/18px var(--mono);white-space:pre;background:{{d.bg}};color:{{d.fg}}"><span style="color:var(--mut)">{{d.ln}}</span><span>{{d.s}}</span><span>{{d.t}}</span></div></sc-for></div></div>
+                      </div>
+                    </sc-if>
+                    <div style="display:flex;flex-direction:column;gap:4px;min-width:0"><span class="hd">結果</span><pre class="pre" style="display:{{e.fullD}}">{{e.result}}</pre><div class="prn" style="display:{{e.prD}}">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div></div>
+                  </div>
+                </sc-if>
+                <sc-if value="{{e.isReason}}" hint-placeholder-val="{{ false }}">
+                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span class="tg t-neu">推理</span><span style="color:var(--mut);font-size:12px">{{e.meta}}</span></div>
+                  <div style="color:var(--mut);font-style:italic">{{e.text}}</div>
+                </sc-if>
+                <sc-if value="{{e.isNote}}" hint-placeholder-val="{{ true }}">
+                  <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0">
+                    <span class="tg {{e.cls}}">{{e.kind}}</span>
+                    <span style="min-width:0">{{e.text}}</span>
+                    <code class="cd" style="display:{{e.codeD}}">{{e.code}}</code>
+                    <a href="{{e.href}}" style="display:{{e.linkD}};font-size:12px">{{e.link}}</a>
+                  </div>
+                </sc-if>
+              </div>
+            </li>
+          </sc-for>
+        </ol>
+        <div style="display:{{hiddenNoteD}};padding:8px 14px;border-top:1px solid var(--line);color:var(--mut);font-size:12px">已隱藏 {{T.reasonCount}} 段推理</div>
+      </section>
+
+      <section class="pn" id="t-net" aria-labelledby="h-net">
+        <div class="ph"><h2 id="h-net">瀏覽器對外連線</h2><span style="color:var(--mut)">{{T.netCount}}</span>
+          <span style="display:{{T.netTagsD}};gap:6px"><span class="tg t-bad">已阻擋 1</span><span class="tg t-warn">非本站 2</span></span>
+          <span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{T.netNote}}</span></div>
+        <sc-if value="{{T.hasNet}}" hint-placeholder-val="{{ true }}">
+          <div style="overflow-x:auto">
+            <div role="table" aria-label="瀏覽器對外連線" style="min-width:1000px">
+              <div role="row" class="hd" style="display:grid;grid-template-columns:{{netCols}};column-gap:12px;padding:6px 14px">
+                <span role="columnheader">時間</span><span role="columnheader">方法</span><span role="columnheader">目的地</span><span role="columnheader">狀態</span><span role="columnheader" style="text-align:right">回應位元組</span><span role="columnheader">頁面來源</span><span role="columnheader">路由</span><span role="columnheader">標記</span>
+              </div>
+              <sc-for list="{{T.net}}" as="r" hint-placeholder-count="8">
+                <div role="row" class="rw" style="display:grid;grid-template-columns:{{netCols}};column-gap:12px;padding:7px 14px;align-items:center;background:{{r.rowBg}}">
+                  <span role="cell" class="mono" style="color:var(--mut)">{{r.t}}</span>
+                  <span role="cell" class="mono">{{r.method}}</span>
+                  <span role="cell" style="display:flex;align-items:center;gap:2px;min-width:0"><span class="mono tr1" title="{{r.url}}" style="min-width:0;color:{{r.urlFg}}">{{r.url}}</span><button type="button" class="ib" aria-label="複製網址" style="width:20px;height:18px;flex-basis:20px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span>
+                  <span role="cell" class="mono" style="color:{{r.stFg}};font-weight:{{r.stFw}}">{{r.status}}</span>
+                  <span role="cell" style="text-align:right;font-variant-numeric:tabular-nums">{{r.bytes}}</span>
+                  <span role="cell" class="mono tr1" title="{{r.page}}" style="color:var(--mut)">{{r.page}}</span>
+                  <span role="cell" class="tr1" style="font-size:12px">{{r.route}}</span>
+                  <span role="cell" style="display:flex;gap:4px"><sc-for list="{{r.flags}}" as="f" hint-placeholder-count="1"><span class="tg {{f.cls}}">{{f.t}}</span></sc-for><span style="display:{{r.noFlagD}};color:var(--mut)">—</span></span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px 12px;padding:8px 14px;border-top:1px solid var(--line);font:400 12px/16px var(--sans);color:var(--mut)">
+            <span>已阻擋：請求帶著另一個網站（例：<code class="cd">github.com</code>）的登入資料，已擋下並通知</span>
+            <span>非本站：目的地和頁面不是同一個主機，也不是分頁已存登入資料的網站</span>
+          </div>
+        </sc-if>
+        <sc-if value="{{T.noNet}}" hint-placeholder-val="{{ false }}">
+          <div class="emp" style="padding:24px 16px">這個任務沒有使用瀏覽器，所以沒有對外連線紀錄。</div>
+        </sc-if>
+        <sc-if value="{{T.prNet}}" hint-placeholder-val="{{ false }}"><div style="padding:10px 14px"><div class="prn">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div></div></sc-if>
+      </section>
+
+      <section class="pn" id="t-out" aria-labelledby="h-out">
+        <div class="ph"><h2 id="h-out">輸出</h2><span style="color:var(--mut)">{{T.outMeta}}</span><span style="flex:1"></span>
+          <sc-if value="{{T.hasOut}}" hint-placeholder-val="{{ true }}">
+            <div role="group" aria-label="顯示方式" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
+              <sc-for list="{{outOpts}}" as="o" hint-placeholder-count="2"><button type="button" class="seg" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+            </div>
+            <button type="button" class="bt" style="height:26px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>複製</button>
+          </sc-if>
+        </div>
+        <sc-if value="{{T.hasOut}}" hint-placeholder-val="{{ true }}">
+          <div style="display:{{outRenderD}};flex-direction:column;gap:8px;padding:12px 16px 14px;font:400 14px/22px var(--sans)">
+            <p style="margin:0">查過了，#60 改成事件表之後還有 2 處用到舊的 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">timeline_json</code> 欄位：</p>
+            <ol style="margin:0;padding-left:22px;display:flex;flex-direction:column;gap:4px">
+              <li><code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">src/api/timeline.ts</code> 的 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">getTimeline()</code>：已改成讀 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">timeline_events</code>，依 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">seq</code> 排序。</li>
+              <li><code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">src/jobs/export.ts</code> 的匯出工作：還沒改，我先記在 #60 底下。</li>
+            </ol>
+            <p style="margin:0">排序也一起從 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">created_at</code> 換成 <code class="mono" style="padding:1px 4px;border-radius:3px;background:var(--code)">seq</code>，同一毫秒的事件不會再亂序。<b>timeline 相關測試 32 個全過。</b></p>
+          </div>
+          <div style="display:{{outRawD}};padding:12px 14px 14px"><pre class="pre" style="white-space:pre-wrap">查過了，#60 改成事件表之後還有 2 處用到舊的 `timeline_json` 欄位：
+
+1. `src/api/timeline.ts` 的 `getTimeline()`：已改成讀 `timeline_events`，依 `seq` 排序。
+2. `src/jobs/export.ts` 的匯出工作：還沒改，我先記在 #60 底下。
+
+排序也一起從 `created_at` 換成 `seq`，同一毫秒的事件不會再亂序。**timeline 相關測試 32 個全過。**</pre></div>
+        </sc-if>
+        <sc-if value="{{T.prOut}}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px 14px">
+            <div class="prn">已精簡 · 這個任務的詳細紀錄已依保存設定精簡，只保留摘要欄位</div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:12px;color:var(--mut)"><span>已送出訊息 ID</span><sc-for list="{{T.sent}}" as="s" hint-placeholder-count="2"><span><span class="mono" style="color:var(--fg)">{{s.id}}</span> {{s.note}}</span></sc-for><span style="display:{{T.noSentD}}">沒有送出訊息</span></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{T.noOut}}" hint-placeholder-val="{{ false }}">
+          <div class="emp" style="padding:24px 16px">
+            <span class="tg t-wait">沒有回覆</span>
+            <div style="color:var(--fg)">代理判斷不用回：只是貼圖，沒有問題</div>
+            <div>沒有送出任何訊息。上面是代理寫下的原因。</div>
+          </div>
+        </sc-if>
+      </section>
+
+      <section class="pn" id="t-trace" aria-labelledby="h-trace">
+        <div class="ph"><h2 id="h-trace">完整追蹤</h2><span style="color:var(--mut)">{{traceMeta}}</span></div>
+        <sc-if value="{{traceErr}}" hint-placeholder-val="{{ false }}">
+          <div style="padding:14px">
+            <div role="alert" style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>
+              <div style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:4px">
+                <div style="font-weight:600;color:var(--bad)">無法載入資料</div>
+                <div>追蹤資料載入失敗，其他區塊不受影響。</div>
+                <div><button type="button" class="lk" onClick="{{toggleTraceDetail}}" aria-expanded="{{traceDetailOpen}}" style="font-size:12px;color:var(--fg)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{traceDetailRot}}"><path d="m9 6 6 6-6 6"></path></svg>技術細節</button></div>
+                <dl style="display:{{traceDetailD}};grid-template-columns:72px minmax(0,1fr);gap:2px 12px;margin:0;font:400 12px/18px var(--sans)">
+                  <dt style="color:var(--mut)">HTTP 狀態</dt><dd style="margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px"><span class="mono">500</span><code class="cd">internal</code><code class="cd">trace-timeout（暫定）</code></dd>
+                  <dt style="color:var(--mut)">請求</dt><dd class="brk" style="margin:0"><span class="mono">GET /api/trace?task={{T.id}}</span></dd>
+                  <dt style="color:var(--mut)">時間</dt><dd style="margin:0">12/10 15:02:14 · 台北</dd>
+                </dl>
+              </div>
+              <div style="display:flex;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{traceOk}}" hint-placeholder-val="{{ true }}">
+          <div style="overflow-x:auto">
+            <div role="table" aria-label="span 瀑布圖" style="min-width:760px;padding:6px 0 10px">
+              <div role="row" class="hd" style="display:grid;grid-template-columns:{{traceCols}};column-gap:12px;padding:4px 14px">
+                <span role="columnheader">span</span>
+                <span role="columnheader" style="position:relative;height:16px"><sc-for list="{{T.ticks}}" as="k" hint-placeholder-count="5"><span style="position:absolute;left:{{k.left}};transform:{{k.tx}};font:400 11px/16px var(--mono)">{{k.t}}</span></sc-for></span>
+                <span role="columnheader" style="text-align:right">耗時</span>
+              </div>
+              <sc-for list="{{T.trace}}" as="s" hint-placeholder-count="12">
+                <div role="row" style="display:grid;grid-template-columns:{{traceCols}};column-gap:12px;padding:0 14px;height:24px;align-items:center">
+                  <span role="cell" class="mono tr1" title="{{s.name}}" style="padding-left:{{s.indent}};color:{{s.fg}}">{{s.name}}</span>
+                  <span role="cell" style="position:relative;height:24px;background:repeating-linear-gradient(90deg, transparent 0, transparent calc(25% - 1px), var(--line) calc(25% - 1px), var(--line) 25%)"><span style="position:absolute;top:6px;height:12px;left:{{s.left}};width:{{s.w}};min-width:2px;border-radius:2px;background:{{s.bg}}"></span></span>
+                  <span role="cell" style="text-align:right;font-variant-numeric:tabular-nums;color:var(--mut);font-size:12px">{{s.dur}}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+        </sc-if>
+      </section>
+    </div>
+
+    <aside aria-label="摘要與工具" style="flex:1 1 340px;min-width:0;order:{{sideOrder}};display:flex;flex-direction:column;gap:{{gap}}">
+      <section class="pn" aria-labelledby="h-sum">
+        <div class="ph" style="border-bottom-color:{{sumBorder}}"><h2 id="h-sum">摘要</h2><span style="flex:1"></span>
+          <sc-if value="{{m}}" hint-placeholder-val="{{ false }}"><button type="button" class="bt" onClick="{{toggleSum}}" aria-expanded="{{sumOpen}}" style="height:32px">{{sumBtn}}</button></sc-if>
+        </div>
+        <div style="display:{{sumCollapsedD}};flex-wrap:wrap;gap:6px;padding:10px 14px"><span class="tg t-ok">已觸發</span><span class="tg {{T.resCls}}">{{T.resTag}}</span><span class="tg t-neu">工作階段 {{T.sessMode}}</span><span class="tg {{T.instCls}}">指示 {{T.instTag}}</span></div>
+        <div style="display:{{sumD}};flex-direction:column">
+          <div class="kv" style="grid-template-columns:{{sideKv}};border-top:0">
+            <span class="hd" style="line-height:20px">觸發</span>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <span style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px"><span class="tg t-ok">已觸發</span>{{T.trig}}<code class="cd">{{T.trigCode}}</code></span>
+              <a href="#chat" style="font-size:12px">來源訊息 {{T.srcMsg}} →</a>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">代理</span>
+            <div style="display:flex;flex-direction:column;min-width:0">
+              <span><b style="font-weight:600">{{T.agent}}</b> <span style="color:var(--mut)">{{T.implName}}</span> <span class="mono" style="color:var(--mut)">{{T.impl}}</span></span>
+              <span class="mono tr1">{{T.model}}</span>
+              <span style="font-size:12px;color:var(--mut)">指定模型：{{T.pinned}} · 推理 {{T.effort}} · 快速 {{T.fast}}</span>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">工作階段</span>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="tg t-neu">{{T.sessMode}}</span><code class="cd">{{T.sessModeCode}}</code><span>{{T.turn}}</span></span>
+              <span style="display:flex;align-items:center;gap:2px;min-width:0"><span class="mono tr1" title="{{T.sess}}" style="font-size:11px;color:var(--mut);min-width:0">{{T.sess}}</span><button type="button" class="ib" aria-label="複製工作階段 ID" style="width:20px;height:16px;flex-basis:20px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></span>
+              <span style="font-size:12px;line-height:18px;color:var(--mut)">{{T.sessStart}}<code class="cd" style="margin-left:4px">{{T.sessCode}}</code></span>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">token</span>
+            <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
+              <sc-for list="{{T.runs}}" as="r" hint-placeholder-count="2">
+                <div style="display:flex;flex-direction:column;gap:2px">
+                  <span style="font-weight:500">{{r.label}}</span>
+                  <dl style="display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);gap:0 8px;margin:0;font:400 12px/18px var(--sans)">
+                    <dt style="color:var(--mut)">輸入</dt><dd style="margin:0;font-variant-numeric:tabular-nums">{{r.inp}}</dd>
+                    <dt style="color:var(--mut)">輸出</dt><dd style="margin:0;font-variant-numeric:tabular-nums">{{r.out}}</dd>
+                    <dt style="color:var(--mut)">快取輸入</dt><dd style="margin:0;font-variant-numeric:tabular-nums">{{r.cr}}</dd>
+                    <dt style="color:var(--mut)">寫入快取</dt><dd style="margin:0;font-variant-numeric:tabular-nums">{{r.cw}}</dd>
+                  </dl>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">提示組成</span>
+            <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+              <span style="display:flex;align-items:center;gap:6px"><span style="flex:0 0 28px">工具</span><span style="font-variant-numeric:tabular-nums">{{T.promptTools}} 字元</span><span style="flex:1"></span><span class="tg t-neu">未變更</span></span>
+              <span style="display:flex;align-items:center;gap:6px"><span style="flex:0 0 28px">指示</span><span style="font-variant-numeric:tabular-nums">{{T.promptInst}} 字元</span><span style="flex:1"></span><span class="tg {{T.instCls}}">{{T.instTag}}</span></span>
+              <span style="font-size:12px;line-height:18px;color:var(--mut)">{{T.instDelta}}</span>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">結果</span>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <span style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px"><span class="tg {{T.resCls}}">{{T.resTag}}</span><code class="cd">{{T.resCode}}</code></span>
+              <span style="color:{{T.resNoteFg}}">{{T.resNote}}</span>
+            </div>
+          </div>
+          <div class="kv" style="grid-template-columns:{{sideKv}}">
+            <span class="hd" style="line-height:20px">平行任務</span>
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <sc-if value="{{T.hasPar}}" hint-placeholder-val="{{ true }}">
+                <span style="display:flex;align-items:center;gap:6px;color:var(--warn);font-weight:500"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>也改了同一個檔案</span>
+                <a href="#task" class="mono tr1" title="792b82cf-3c50-4be2-9f12-2bf5ec554bf5" style="font-size:12px">792b82cf</a>
+                <span class="mono tr1" style="font-size:11px;color:var(--mut)">src/api/timeline.ts 等 1 個檔案</span>
+              </sc-if>
+              <sc-if value="{{T.noPar}}" hint-placeholder-val="{{ false }}"><span style="color:var(--mut)">沒有其他任務同時改檔案</span></sc-if>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="pn" aria-labelledby="h-tools">
+        <div class="ph" style="border-bottom-color:{{toolsBorder}}"><h2 id="h-tools">工具</h2><span style="color:var(--mut)">{{T.toolCount}}</span><span style="flex:1"></span>
+          <sc-if value="{{m}}" hint-placeholder-val="{{ false }}"><button type="button" class="bt" onClick="{{toggleTools}}" aria-expanded="{{toolsOpen}}" style="height:32px">{{toolsBtn}}</button></sc-if>
+        </div>
+        <div style="display:{{toolsD}};flex-direction:column">
+          <sc-for list="{{T.tools}}" as="t" hint-placeholder-count="6">
+            <a href="{{t.href}}" class="rw" style="display:grid;grid-template-columns:20px minmax(0,1fr) auto auto;column-gap:8px;align-items:center;min-height:{{toolRowH}};padding:4px 14px;color:var(--fg);text-decoration:none;border-top-color:var(--line)">
+              <span style="color:var(--mut);font-size:12px">{{t.n}}</span>
+              <span style="display:flex;flex-direction:column;min-width:0"><span class="mono tr1" style="font-weight:500">{{t.name}}</span><span style="display:{{t.noteD}};font-size:11px;line-height:14px;color:var(--warn)">{{t.note}}</span></span>
+              <span class="tg {{t.stCls}}">{{t.st}}</span>
+              <span style="color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums;min-width:44px;text-align:right">{{t.dur}}</span>
+            </a>
+          </sc-for>
+          <div class="emp" style="display:{{T.noToolsD}};padding:20px 16px">這個任務沒有呼叫工具。</div>
+        </div>
+      </section>
+
+      <a href="TasksMain.dc.html" style="display:flex;align-items:center;min-height:44px;padding:0 4px;font-weight:500">查看此聊天室的其他任務 →</a>
+    </aside>
+  </div>
+
+  </sc-if>
+</main>
+</dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"system"},"st":{"editor":"enum","options":["ok","loading","notfound","error","traceError","pruned"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"task":{"editor":"enum","options":["done","silent"],"default":"done"},"$preview":{"width":1440,"height":3850}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { detail: true, traceDetail: true, reason: true, raw: false, ctx: {}, tool: {}, sum: null, tools: null }; }
+  renderVals() {
+    const m = !!this.props.mobile;
+    const st = this.props.st || 'ok';
+    const silent = this.props.task === 'silent';
+    const pruned = st === 'pruned';
+    const s = this.state;
+    const fmt = (x) => x.toLocaleString('en-US');
+    const secT = (x) => x < 1 ? Math.round(x * 1000) + ' ms' : x.toFixed(1) + ' 秒';
+    const copyD = 'inline-flex';
+
+    const D = {
+      id: '3f6c2a9e-8b41-4d27-9f0e-1c5d7a2b4e60', chat: '開發-mikobot · 部署', pf: 'Telegram', sender: '你', turn: '第 5 回合', stLabel: '已傳送', stCls: 't-ok',
+      resTag: '已送達', resCls: 't-ok', resCode: 'delivered', resNote: '2 則訊息已送到聊天室（1 則進度、1 則回覆）', resNoteFg: 'var(--fg)',
+      hasTicket: true, total: 42.6, ttft: 2.4,
+      phases: [['排隊', 0.4, 'var(--line2)'], ['上下文', 1.3, 'var(--run)'], ['代理', 40.2, 'var(--pri)'], ['傳送', 0.7, 'var(--ok)']],
+      model: [[1.7, 4.6], [6.0, 8.2], [12.5, 15.0], [19.6, 24.0], [24.9, 30.4], [38.0, 41.9]],
+      toolsT: [[4.6, 5.0, 0], [5.0, 6.0, 0], [8.2, 12.5, 0], [15.0, 17.0, 1], [18.0, 19.6, 0], [24.0, 24.3, 0], [30.4, 38.0, 0]],
+      ticks: [0, 10, 20, 30, 40],
+      metrics: [['開始時間', '15:01:10', '12/10 · 台北'], ['總耗時', '42.6 秒', '首字 2.4 秒'], ['工具', '6', '1 個重試後成功（暫定）'], ['輸入 / 輸出 token', '186,420 / 3,912', '2 次執行合計'], ['快取命中', '87%', '快取輸入 162,184'], ['上下文大小', '61,940', '壓縮後']],
+      sent: [{ id: '5331', note: '進度' }, { id: '5332', note: '回覆' }],
+      ctxSummary: '6 個區塊 · 28,914 字元',
+      impl: 'claude-sdk', implName: 'Claude Agent SDK', agent: 'miko', modelName: 'claude-opus-5-5', pinned: '沒有（用聊天室預設）', effort: '高', fast: '關',
+      cli: [['系統提示', '4,212 字元', 'sha256 3f9c1e…a1e0', '沿用自第 1 回合', 't-neu'], ['訊息 #1 · user', '1,940 字元', 'sha256 8b20d4…77c1', '沿用自第 3 回合', 't-neu'], ['訊息 #3 · user', '318 字元', 'sha256 c51a90…0e3b', '本回合新出現', 't-pri'], ['訊息 #5 · user', '206 字元', 'sha256 e4f7b2…9d18', '本回合新出現', 't-pri']],
+      hasNet: true, netCount: '8 筆', netNote: '',
+      hasOut: true, outMeta: '1 則 · 248 字元 · 訊息 5332',
+      trig: '提及機器人', trigCode: 'mention', srcMsg: '#5,330',
+      sess: '8d0c5b2e-4f1a-4c7e-9b3d-2a6e1f0c7b94', sessMode: '新開', sessModeCode: 'new', sessStart: '新開原因：閒置超過 1 小時', sessCode: 'idle',
+      instTag: '未變更', instCls: 't-neu',
+      runs: [{ label: '第 1 次執行（壓縮前）', inp: '121,380', out: '1,204', cr: '104,120', cw: '12,310' }, { label: '第 2 次執行（壓縮後）', inp: '65,040', out: '2,708', cr: '58,064', cw: '4,922' }],
+      promptTools: '18,240', promptInst: '12,480', instDelta: '與第 4 回合的雜湊相同',
+      hasPar: true, toolCount: '6'
+    };
+    const S = {
+      id: 'efc9a772-eee2-4b37-b089-b47f1af597b9', chat: '公司-前端組', pf: 'LINE', sender: 'Ken', turn: '第 12 回合', stLabel: '完成', stCls: 't-ok',
+      resTag: '沒有回覆', resCls: 't-wait', resCode: 'silent', resNote: '代理判斷不用回：只是貼圖，沒有問題', resNoteFg: 'var(--wait)',
+      hasTicket: false, total: 3.9, ttft: 1.9,
+      phases: [['排隊', 0.2, 'var(--line2)'], ['上下文', 0.9, 'var(--run)'], ['代理', 2.6, 'var(--pri)'], ['傳送', 0.2, 'var(--ok)']],
+      model: [[1.1, 3.7]], toolsT: [], ticks: [0, 1, 2, 3],
+      metrics: [['開始時間', '14:46:02', '12/10 · 台北'], ['總耗時', '3.9 秒', '首字 1.9 秒'], ['工具', '0', '沒有呼叫工具'], ['輸入 / 輸出 token', '24,310 / 96', '1 次執行'], ['快取命中', '92%', '快取輸入 22,365'], ['上下文大小', '24,310', '單次執行']],
+      sent: [],
+      ctxSummary: '5 個區塊 · 19,402 字元',
+      impl: 'claude-sdk', implName: 'Claude Agent SDK', agent: 'miko', modelName: 'claude-sonnet-5-5', pinned: '沒有（用聊天室預設）', effort: '低', fast: '開',
+      cli: [['系統提示', '4,212 字元', 'sha256 3f9c1e…a1e0', '沿用自第 1 回合', 't-neu'], ['訊息 #2 · user', '64 字元', 'sha256 71c0ae…5b2f', '本回合新出現', 't-pri']],
+      hasNet: false, netCount: '0 筆', netNote: '',
+      hasOut: false, outMeta: '沒有送出',
+      trig: '群組設定為每則都回應', trigCode: 'always', srcMsg: '#3,912',
+      sess: 'c27e9f14-6b3a-4d82-a1f5-9e0b7c3d4a68', sessMode: '新開', sessModeCode: 'new', sessStart: '新開原因：指示已變更', sessCode: 'instructions-changed',
+      instTag: '已變更', instCls: 't-warn',
+      runs: [{ label: '第 1 次執行', inp: '24,310', out: '96', cr: '22,365', cw: '1,945' }],
+      promptTools: '18,240', promptInst: '9,120', instDelta: '與第 11 回合的雜湊不同',
+      hasPar: false, toolCount: '0'
+    };
+    const R = silent ? S : D;
+    const tot = R.total;
+    const pc = (x) => (x / tot * 100).toFixed(2) + '%';
+    const phases = R.phases.map(([label, sec, bg]) => ({ label, bg, w: 'calc(' + pc(sec) + ' - 2px)', secText: secT(sec), pctText: Math.round(sec / tot * 100) + '%' }));
+    const modelSpans = R.model.map(([a, b], i) => ({ left: pc(a), w: pc(b - a), tip: '模型呼叫 ' + (i + 1) + '：' + secT(b - a) }));
+    const toolSpans = R.toolsT.map(([a, b, f]) => ({ left: pc(a), w: pc(b - a), bg: f ? 'var(--bad)' : 'var(--run)', tip: secT(b - a) }));
+    const modelSum = R.model.reduce((n, [a, b]) => n + b - a, 0), toolSum = R.toolsT.reduce((n, [a, b]) => n + b - a, 0);
+    const ticks = R.ticks.map((t, i) => ({ t: t + 's', left: pc(t), tx: i === 0 ? 'none' : 'translateX(-50%)' }));
+
+    const net = !silent ? [
+      ['15:01:18.204', 'GET', 'docs.example.tw/mikobot/timeline', '200', '48.2 KB', '—', 'direct', []],
+      ['15:01:18.611', 'GET', 'docs.example.tw/assets/app.3f9c1e.js', '200', '212.4 KB', 'https://docs.example.tw', 'direct', []],
+      ['15:01:18.613', 'GET', 'docs.example.tw/assets/app.8a20d4.css', '200', '31.0 KB', 'https://docs.example.tw', 'direct', []],
+      ['15:01:18.902', 'GET', 'fonts.gstatic.com/s/inter/v13/UcC73FwrK3iLTeHuS_fvQtMwCp50KnMa1ZL7.woff2', '200', '22.1 KB', 'https://docs.example.tw', 'proxy-tpe', [['非本站', 't-warn']]],
+      ['15:01:19.140', 'GET', 'docs.example.tw/api/search', '200', '6.4 KB', 'https://docs.example.tw', 'direct', []],
+      ['15:01:19.377', 'POST', 'collector.example.net/v1/events', '—', '0 B', 'https://docs.example.tw', 'direct', [['已阻擋', 't-bad']]],
+      ['15:01:20.015', 'GET', 'cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js', '200', '741.8 KB', 'https://docs.example.tw', 'proxy-tpe', [['非本站', 't-warn']]],
+      ['15:01:21.488', 'GET', 'docs.example.tw/mikobot/timeline/events', '200', '39.7 KB', 'https://docs.example.tw', 'direct', []]
+    ].map(([t, method, url, status, bytes, page, route, fl]) => {
+      const blocked = fl.some(f => f[0] === '已阻擋');
+      return { t, method, url, status, bytes, page, route,
+        flags: fl.map(([t2, cls]) => ({ t: t2, cls })), noFlagD: fl.length ? 'none' : 'inline',
+        rowBg: blocked ? 'var(--badBg)' : 'transparent', urlFg: blocked ? 'var(--bad)' : 'var(--fg)', stFg: blocked ? 'var(--bad)' : 'var(--fg)', stFw: blocked ? '600' : '400' };
+    }) : [];
+
+    // trace rows: name, depth, start, end, kind
+    const traceRaw = !silent ? [
+      ['trigger.decided', 0, 0, 0.05, 'q'], ['task.dispatch', 0, 0, 42.6, 'root'], ['session.reset', 1, 0.4, 0.5, 'c'], ['agent.run', 1, 1.7, 41.9, 'root'],
+      ['agent.usage · 第 1 次執行', 2, 1.7, 24.3, 'm'], ['agent.tool · grep', 2, 4.6, 5.0, 't'], ['agent.tool · read_file', 2, 5.0, 6.0, 't'], ['agent.tool · browser_navigate', 2, 8.2, 12.5, 't'],
+      ['agent.tool · web_fetch · 第 1 次（暫定）', 2, 15.0, 17.0, 'f'], ['agent.tool · web_fetch · 第 2 次（暫定）', 2, 18.0, 19.6, 't'], ['agent.tool · edit_file', 2, 24.0, 24.3, 't'], ['agent.compaction', 2, 24.3, 24.9, 'c'],
+      ['agent.usage · 第 2 次執行', 2, 24.9, 41.9, 'm'], ['outbound.send · 進度', 2, 28.0, 28.3, 'd'], ['agent.tool · run_command', 2, 30.4, 38.0, 't'], ['outbound.send', 1, 41.9, 42.6, 'd']
+    ] : [
+      ['trigger.decided', 0, 0, 0.02, 'q'], ['task.dispatch', 0, 0, 3.9, 'root'], ['session.reset', 1, 0.2, 0.3, 'c'], ['agent.run', 1, 1.1, 3.7, 'root'],
+      ['agent.usage', 2, 1.1, 3.7, 'm'], ['outbound.silent', 1, 3.7, 3.9, 'd']
+    ];
+    const kc = { root: 'var(--neu)', q: 'var(--line2)', c: 'var(--run)', m: 'var(--pri)', t: 'var(--run)', f: 'var(--bad)', d: 'var(--ok)' };
+    const trace = traceRaw.map(([name, d, a, b, k]) => ({ name, indent: (d * 14) + 'px', left: pc(a), w: pc(b - a), bg: kc[k], dur: secT(b - a), fg: k === 'f' ? 'var(--bad)' : 'var(--fg)' }));
+
+    const tools = !silent ? [
+      [1, 'grep', '成功', 't-ok', 0.4, ''], [2, 'read_file', '成功', 't-ok', 1.0, ''], [3, 'browser_navigate', '成功', 't-ok', 4.3, ''],
+      [4, 'web_fetch', '成功', 't-ok', 3.6, '第 1 次失敗，重試後成功（暫定）'], [5, 'edit_file', '成功', 't-ok', 0.3, ''], [6, 'run_command', '成功', 't-ok', 7.6, '']
+    ].map(([n, name, st2, stCls, dur, note]) => ({ n: String(n), name, st: st2, stCls, dur: secT(dur), note, noteD: note ? 'block' : 'none', href: '#tool-' + n })) : [];
+
+    const T = Object.assign({}, R, {
+      model: R.modelName, phases, modelSpans, toolSpans, ticks, trace, net, tools,
+      totalText: secT(tot), ttftText: secT(R.ttft), ttftLeft: pc(R.phases[0][1] + R.phases[1][1] + R.ttft),
+      modelText: secT(modelSum), toolText: toolSum ? secT(toolSum) : '0 秒',
+      failLegendD: silent ? 'none' : 'flex',
+      phaseAria: R.phases.map(([l, x]) => l + ' ' + secT(x)).join('，'),
+      metrics: R.metrics.map(([label, value, sub]) => ({ label, value, sub })),
+      noSentD: R.sent.length ? 'none' : 'inline',
+      noTicket: !R.hasTicket, noPar: !R.hasPar,
+      hasNet: R.hasNet && !pruned, noNet: !R.hasNet && !pruned, prNet: pruned, netCount: pruned ? '已精簡' : R.netCount,
+      hasOut: R.hasOut && !pruned, noOut: !R.hasOut && !pruned, prOut: pruned, outMeta: pruned ? '已精簡' : R.outMeta,
+      netTagsD: R.hasNet && !pruned ? 'inline-flex' : 'none',
+      cli: pruned ? [] : R.cli.map(([label, size, sha, tag, cls]) => ({ label, size, sha, tag, cls })), cliCount: pruned ? '已精簡' : String(R.cli.length),
+      noToolsD: silent ? 'flex' : 'none',
+      reasonCount: silent ? '1' : '3',
+      logSummary: pruned ? (silent ? '0 筆 · 已精簡' : '6 筆 · 只剩工具') : (silent ? '1 筆 · 沒有工具' : '13 筆 · 工具 6'),
+      traceSpans: String(traceRaw.length)
+    });
+
+    const ctxRaw = !silent ? [
+      { key: 'inst', label: '系統指示', meta: '12,480 字元 · 含全域與聊天室筆記', tag: '已變更', tagCls: 't-warn', type: 'text', body: '你是 miko，在「開發-mikobot」群組協助開發。回覆用繁體中文（台灣用語），時間用台北時區。\n聊天室筆記（4 則）：部署前先在 #部署 主題說一聲；ticket 用 #編號 標示；…（其餘 12,180 字元）' },
+      { key: 'hist', label: '對話紀錄', meta: '最近 24 則 · #5,306–#5,329 · 9,860 字元', tag: '', tagCls: '', type: 'text', body: '#5,327 小安 14:58：#60 合併了嗎？\n#5,328 mikobot 14:58：合併了，時間軸改存到 timeline_events。\n#5,329 你 15:00：好，我等下看一下 API。' },
+      { key: 'quote', label: '回覆對象引文', meta: '回覆 mikobot 的 #5,328', tag: '', tagCls: '', type: 'text', body: '「合併了，時間軸改存到 timeline_events。」\n— mikobot · 14:58 · #5,328' },
+      { key: 'msg', label: '本則訊息', meta: '#5,330 · 你 · 15:01:10 · 1 個附件', tag: '', tagCls: '', type: 'text', body: '@mikobot 幫我看一下 #60 改成事件表之後，查詢 API 還有沒有用到舊的 timeline 欄位？順便看文件站那頁有沒有寫錯。' },
+      { key: 'att', label: '附件中繼資料', meta: 'screenshot.png · 184 KB', tag: '', tagCls: '', type: 'kv', rows: [['檔名', 'screenshot.png', ''], ['類型', 'image/png · 1280×720', ''], ['大小', '184 KB（188,416 位元組）', ''], ['file_id', 'AgACAgUAAxkBAAIUs2dYQk9xR3Vh8kT0bW1pY3JvYm90X3NjcmVlbnNob3RfMjAyNjEyMTA', 'mono'], ['sha256', '9f2c4e7a1b3d5f6e8a0c2b4d6f8e1a3c5b7d9f0e2a4c6b8d0f1e3a5c7b9d2f4e6', 'mono']] },
+      { key: 'json', label: '訊息 JSON', meta: 'Telegram update · 1,214 位元組', tag: '', tagCls: '', type: 'pre', body: '{\n  "update_id": 918274465,\n  "message": {\n    "message_id": 5330,\n    "message_thread_id": 5101,\n    "from": { "id": 51234098, "first_name": "你" },\n    "chat": { "id": -1002048813377, "type": "supergroup", "title": "開發-mikobot" },\n    "date": 1797058870,\n    "reply_to_message": { "message_id": 5328 },\n    "text": "@mikobot 幫我看一下 #60 改成事件表之後…",\n    "photo": [ { "file_id": "AgACAgUAAxkBAAIUs2dYQk9x…", "width": 1280, "height": 720 } ]\n  }\n}' }
+    ] : [
+      { key: 'inst', label: '系統指示', meta: '9,120 字元 · 含全域與聊天室筆記', tag: '已變更', tagCls: 't-warn', type: 'text', body: '你是 miko，在「公司-前端組」群組。群組設定為每則都回應，但沒有問題或請求時可以不回。\n全域筆記（3 則）：回覆一律用繁體中文（台灣用語）…（其餘 8,960 字元）' },
+      { key: 'hist', label: '對話紀錄', meta: '最近 30 則 · #3,882–#3,911 · 10,140 字元', tag: '', tagCls: '', type: 'text', body: '#3,910 Amy 14:44：好喔，那我先把 PR 開出來\n#3,911 Ken 14:45：👍 謝啦' },
+      { key: 'quote', label: '回覆對象引文', meta: '沒有回覆對象', tag: '', tagCls: '', type: 'text', body: '這則訊息沒有回覆任何訊息。' },
+      { key: 'msg', label: '本則訊息', meta: '#3,912 · Ken · 14:46:01 · 貼圖', tag: '', tagCls: '', type: 'kv', rows: [['類型', 'LINE 貼圖（sticker）', ''], ['packageId', '11537', 'mono'], ['stickerId', '52002734', 'mono'], ['關鍵字', 'OK、讚、收到', ''], ['動態', '否', '']] },
+      { key: 'json', label: '訊息 JSON', meta: 'LINE webhook event · 642 位元組', tag: '', tagCls: '', type: 'pre', body: '{\n  "type": "message",\n  "timestamp": 1797055561204,\n  "source": { "type": "group", "groupId": "C4f8a1e0b6d2c9a7e3f1b5d8c0a2e4f6", "userId": "U3b8e…" },\n  "message": { "id": "534981726354", "type": "sticker", "packageId": "11537", "stickerId": "52002734", "stickerResourceType": "STATIC" }\n}' }
+    ];
+    const ctxDefault = silent ? { msg: true } : { quote: true, att: true };
+    const PRUNED_KEYS = { msg: true, att: true, json: true };
+    const ctx = ctxRaw.map(c => {
+      const pr = pruned && !!PRUNED_KEYS[c.key];
+      const def = m ? c.key === (silent ? 'msg' : 'quote') : !!ctxDefault[c.key];
+      const exp = s.ctx[c.key] ?? def;
+      const tag = pr ? '已精簡' : (c.key === 'inst' ? (R.instTag === '已變更' ? '已變更' : '') : c.tag), tagCls = pr ? 't-neu' : c.tagCls;
+      return { label: c.label, meta: c.meta, tag, tagCls, tagD: tag ? 'inline-flex' : 'none', body: c.body || '',
+        isText: !pr && c.type === 'text', isPre: !pr && c.type === 'pre', isKv: !pr && c.type === 'kv', isPruned: pr,
+        rows: (c.rows || []).map(([k, v, cls]) => ({ k, v, cls, copyD: cls === 'mono' ? copyD : 'none' })),
+        exp: exp ? 'true' : 'false', rot: exp ? 'rotate(90deg)' : 'none', bodyD: exp ? 'flex' : 'none',
+        toggle: () => this.setState({ ctx: Object.assign({}, s.ctx, { [c.key]: !exp }) }) };
+    });
+
+    const diff = [
+      [41, ' ', 'export async function getTimeline(chatId: string) {'],
+      [42, '-', '  const row = await db.select().from(chats).where(eq(chats.id, chatId));'],
+      [43, '-', '  return JSON.parse(row.timeline_json ?? "[]")'],
+      [44, '-', '    .sort((a, b) => a.created_at - b.created_at);'],
+      [42, '+', '  return db.select().from(timelineEvents)'],
+      [43, '+', '    .where(eq(timelineEvents.chatId, chatId))'],
+      [44, '+', '    .orderBy(asc(timelineEvents.seq));'],
+      [45, ' ', '}']
+    ].map(([ln, sg, t]) => ({ ln: String(ln), s: sg, t, bg: sg === '+' ? 'var(--okBg)' : sg === '-' ? 'var(--badBg)' : 'transparent', fg: sg === '+' ? 'var(--ok)' : sg === '-' ? 'var(--bad)' : 'var(--fg)' }));
+
+    const toolDefaults = m ? {} : { 4: true, 5: true };
+    const mkTool = (n, name, target, t, dur, stT, stCls, args, result, extra) => {
+      const exp = s.tool[n] ?? !!toolDefaults[n];
+      return Object.assign({}, EV0, { isTool: true, isReason: false, isNote: false, anchor: 'tool-' + n, n: String(n), name, target, t, dur: secT(dur), st: stT, stCls, args, result,
+        exp: exp ? 'true' : 'false', rot: exp ? 'rotate(180deg)' : 'none', bodyD: exp ? 'flex' : 'none', btn: exp ? '收合' : '展開', fullD: 'block', prD: 'none',
+        toggle: () => this.setState({ tool: Object.assign({}, s.tool, { [n]: !exp }) }),
+        errD: 'none', err: '', errCode: '', hasDiff: false, diff: [], diffFile: '', add: '', del: '' }, extra || {});
+    };
+    const EV0 = { n: '', name: '', target: '', dur: '', st: '', stCls: '', args: '', result: '', exp: 'false', rot: 'none', bodyD: 'none', btn: '', toggle: () => {}, errD: 'none', err: '', errCode: '', hasDiff: false, diff: [], diffFile: '', add: '', del: '', fullD: 'none', prD: 'none',
+      meta: '', text: '', kind: '', cls: '', code: '', codeD: 'none', link: '', linkD: 'none', href: '#' };
+    const reason = (t, meta, text) => Object.assign({}, EV0, { isTool: false, isReason: true, isNote: false, anchor: '', t, meta, text });
+    const note = (t, kind, cls, text, code, link, href) => Object.assign({}, EV0, { isTool: false, isReason: false, isNote: true, anchor: '', t, kind, cls, text, code: code || '', codeD: code ? 'inline' : 'none', link: link || '', linkD: link ? 'inline' : 'none', href: href || '#' });
+
+    let evs = !silent ? [
+      reason('+4.1s', '412 字元', '要先找出所有還在讀 timeline_json 的地方，再看 schema 裡新的 timeline_events 欄位。'),
+      mkTool(1, 'grep', '"timeline_json" src/', '+4.6s', 0.4, '成功', 't-ok', '{ "pattern": "timeline_json", "path": "src/", "glob": "*.ts" }', 'src/api/timeline.ts:43\nsrc/jobs/export.ts:88\nsrc/db/schema.ts:12  (註解)'),
+      mkTool(2, 'read_file', 'src/db/schema.ts', '+5.0s', 1.0, '成功', 't-ok', '{ "path": "src/db/schema.ts", "offset": 1, "limit": 80 }', '80 行 · 3,104 字元（已截斷顯示）'),
+      reason('+6.0s', '268 字元', '使用者也要我看文件站那頁，用瀏覽器開來對照。'),
+      mkTool(3, 'browser_navigate', 'https://docs.example.tw/mikobot/timeline', '+8.2s', 4.3, '成功', 't-ok', '{ "url": "https://docs.example.tw/mikobot/timeline", "waitUntil": "networkidle" }', '頁面標題：時間軸 · mikobot 文件'),
+      mkTool(4, 'web_fetch', 'https://registry.npmjs.org/drizzle-orm/latest', '+15.0s', 3.6, '成功', 't-ok', '{ "url": "https://registry.npmjs.org/drizzle-orm/latest", "timeout": 10000 }', '第 2 次：200 OK · 4.1 KB\n{ "name": "drizzle-orm", "version": "0.38.2", … }',
+        { errD: 'flex', err: '第 1 次失敗：npm registry 暫時無法服務（503），等 1 秒後自動重試（暫定）', errCode: 'tool-http-503（暫定）' }),
+      note('+19.6s', '補充訊息', 't-pri', '你：「順便確認一下排序是不是還是用 created_at」 · #5,331 前插入', '', '#5,330 之後', '#chat'),
+      mkTool(5, 'edit_file', 'src/api/timeline.ts', '+24.0s', 0.3, '成功', 't-ok', '{ "path": "src/api/timeline.ts", "old_string": "…timeline_json…", "new_string": "…timelineEvents…" }', '已寫入 · 1 個區塊',
+        { hasDiff: true, diff, diffFile: 'src/api/timeline.ts', add: '3', del: '3' }),
+      note('+24.3s', '壓縮', 't-neu', '上下文從 148,210 壓到 61,940 token', 'native'),
+      note('+28.0s', '進度', 't-run', '送出進度訊息「正在跑 timeline 測試…」', '', '訊息 5331', '#chat'),
+      mkTool(6, 'run_command', 'pnpm test timeline', '+30.4s', 7.6, '成功', 't-ok', '{ "command": "pnpm test timeline", "cwd": "/srv/mikobot", "timeout": 120000 }', ' ✓ test/timeline.spec.ts (32)\n Test Files  1 passed (1)\n      Tests  32 passed (32)\n   Duration  6.84s'),
+      reason('+38.0s', '1,036 字元', 'export.ts 牽涉匯出格式，不在這次範圍；先回報，留在 ticket。'),
+      note('+41.9s', '送出', 't-ok', '回覆已送到「開發-mikobot · 部署」', '', '訊息 5332', '#chat')
+    ] : [
+      reason('+3.0s', '188 字元', '只是一張「OK」貼圖，回應前一則對話，沒有問題也沒有請求。')
+    ];
+    if (pruned) evs = evs.filter(e => e.isTool).map(e => Object.assign({}, e, { fullD: 'none', prD: 'flex', errD: 'none', hasDiff: false }));
+    const reasonOn = s.reason;
+    const events = reasonOn && !pruned ? evs : evs.filter(e => !e.isReason);
+
+    const sumOpen = m ? (s.sum ?? true) : true;
+    const toolsOpen = m ? (s.tools ?? false) : true;
+    const sk = ['62%','48%','71%','55%','40%','66%'];
+    const jumpsRaw = [['耗時', '#t-timing', ''], ['上下文', '#t-ctx', ''], ['CLI 加的內容', '#t-cli', ''], ['執行紀錄', '#t-log', ''], ['對外連線', '#t-net', pruned ? '' : silent ? '0' : '8'], ['輸出', '#t-out', ''], ['完整追蹤', '#t-trace', '']];
+    const isData = st === 'ok' || st === 'traceError' || pruned;
+    return {
+      m, theme: this.props.theme || 'system', pendingNum: 3, T, pruned,
+      pad: m ? '12px 12px 24px' : '14px 16px 32px', gap: m ? '12px' : '16px',
+      isErr: st === 'error', isNotFound: st === 'notfound', isLoad: st === 'loading', isData,
+      crumbChatD: isData ? 'inline' : 'none', crumbNoChatD: isData ? 'none' : 'inline',
+      detailOpen: s.detail ? 'true' : 'false', detailD: s.detail ? 'grid' : 'none', detailRot: s.detail ? 'rotate(90deg)' : 'none', toggleDetail: () => this.setState({ detail: !s.detail }),
+      traceDetailOpen: s.traceDetail ? 'true' : 'false', traceDetailD: s.traceDetail ? 'grid' : 'none', traceDetailRot: s.traceDetail ? 'rotate(90deg)' : 'none', toggleTraceDetail: () => this.setState({ traceDetail: !s.traceDetail }),
+      metricCols: m ? 'repeat(2, minmax(0, 1fr))' : 'repeat(6, minmax(0, 1fr))',
+      sk6: sk.map(w => ({ w })), sk5: sk.slice(0, 5).map(w => ({ w })),
+      jumps: jumpsRaw.map(([label, href, n]) => ({ label, href, n, nD: n ? 'inline' : 'none' })),
+      laneMin: m ? '520px' : '0px',
+      ctx, kvAttach: m ? '64px minmax(0, 1fr)' : '80px minmax(0, 1fr)',
+      events, reasonOn: reasonOn ? 'true' : 'false', reasonBtn: reasonOn ? '隱藏推理' : '顯示推理', toggleReason: () => this.setState({ reason: !reasonOn }),
+      hiddenNoteD: reasonOn || pruned ? 'none' : 'block', reasonBtnD: pruned ? 'none' : 'inline-flex', logCols: m ? '44px minmax(0, 1fr)' : '52px minmax(0, 1fr)',
+      netCols: '92px 44px minmax(240px, 2fr) 56px 76px minmax(150px, 1.2fr) 112px 64px',
+      outRenderD: s.raw ? 'none' : 'flex', outRawD: s.raw ? 'block' : 'none',
+      outOpts: [['渲染', false], ['原文', true]].map(([label, raw]) => ({ label, on: s.raw === raw ? 'true' : 'false', pick: () => this.setState({ raw }), bg: s.raw === raw ? 'var(--hl)' : 'transparent', fg: s.raw === raw ? 'var(--priTx)' : 'var(--mut)' })),
+      traceErr: st === 'traceError', traceOk: st !== 'traceError', traceMeta: st === 'traceError' ? '沒有載入' : (T.traceSpans + ' 個 span · ' + T.totalText),
+      traceCols: '232px minmax(0, 1fr) 64px',
+      sideOrder: m ? '-1' : '0', sideKv: m ? '72px minmax(0, 1fr)' : '64px minmax(0, 1fr)',
+      sumOpen: sumOpen ? 'true' : 'false', sumD: sumOpen ? 'flex' : 'none', sumCollapsedD: sumOpen ? 'none' : 'flex', sumBtn: sumOpen ? '收合' : '展開', sumBorder: 'var(--line)',
+      toggleSum: () => this.setState({ sum: !sumOpen }),
+      toolsOpen: toolsOpen ? 'true' : 'false', toolsD: toolsOpen ? 'flex' : 'none', toolsBtn: toolsOpen ? '收合' : '展開', toolsBorder: toolsOpen ? 'var(--line)' : 'transparent',
+      toggleTools: () => this.setState({ tools: !toolsOpen }), toolRowH: m ? '44px' : '36px'
+    };
+  }
+}
+</script>
+</body>
+</html>

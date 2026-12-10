@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>task 單頁・完成</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<dc-import name="Task" theme="{{theme}}" st="{{st}}" mobile="{{no}}" task="{{task}}" hint-size="100%,3850px"></dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","loading","notfound","error","traceError","pruned"],"default":"ok"},"task":{"editor":"enum","options":["done","silent"],"default":"done"},"$preview":{"width":1440,"height":3850}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { theme: this.props.theme ?? 'light', st: this.props.st ?? 'ok', task: this.props.task ?? 'done', no: false };
+  }
+}
+</script>
+</body>
+</html>

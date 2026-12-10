@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>Shell 共用外框</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.sh-dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}
+.sh-grp{font:500 11px/16px var(--sans);color:var(--mut);padding:0 4px 0 2px}
+.sh-bdg{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--warnBg);color:var(--warn);font:600 11px/18px var(--sans)}
+.sh-nv{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:4px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none;white-space:nowrap}
+.sh-nv:hover{background:var(--hover);color:var(--fg)}
+.sh-mi{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;border-radius:6px;font:500 14px/20px var(--sans);text-decoration:none;box-sizing:border-box}
+.sh-mi:hover{background:var(--hover)}
+.sh-brand{display:flex;align-items:baseline;gap:6px;font:700 14px/20px var(--sans);min-width:0}
+.sh-mark{color:var(--pri);font-weight:400}
+.sh-sub{font:400 11px/16px var(--sans);color:var(--mut)}
+.sh-x button:focus-visible,.sh-x a:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+</style>
+</helmet>
+<div class="sh-x" style="{{vars}};font-family:var(--sans);background:var(--bg);color:var(--fg);min-height:{{minH}};display:flex;flex-direction:column;position:relative">
+
+<header style="display:{{dHead}};flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)">
+  <span class="sh-brand"><span class="sh-mark" aria-hidden="true">✿</span>{{workspace}}<span class="sh-sub">tsugimori</span></span>
+  <nav aria-label="主選單" style="display:flex;flex-wrap:wrap;align-items:center;gap:2px">
+    <span class="sh-grp">營運</span>
+    <sc-for list="{{opsItems}}" as="it" hint-placeholder-count="4"><a class="sh-nv" href="{{it.href}}" target="{{it.target}}" rel="{{it.rel}}" aria-current="{{it.cur}}" style="font-weight:{{it.fw}};background:{{it.bg}};color:{{it.fg}}">{{it.label}}<span class="sh-bdg" style="display:{{it.badgeD}}" aria-label="{{it.badgeAria}}">{{it.badge}}</span></a></sc-for>
+    <span aria-hidden="true" style="width:1px;height:16px;background:var(--line2);margin:0 8px"></span>
+    <sc-if value="{{devInline}}" hint-placeholder-val="{{ true }}">
+      <span class="sh-grp">開發</span>
+      <sc-for list="{{devItems}}" as="it" hint-placeholder-count="3"><a class="sh-nv" href="{{it.href}}" target="{{it.target}}" rel="{{it.rel}}" aria-current="{{it.cur}}" style="font-weight:{{it.fw}};background:{{it.bg}};color:{{it.fg}}">{{it.label}}</a></sc-for>
+    </sc-if>
+    <sc-if value="{{devDrop}}" hint-placeholder-val="{{ false }}">
+      <div style="position:relative">
+        <button type="button" class="sh-nv" onClick="{{toggleDev}}" aria-expanded="{{devMenuOpen}}" aria-haspopup="menu" style="border:0;cursor:pointer;font-weight:{{devBtn.fw}};background:{{devBtn.bg}};color:{{devBtn.fg}}">{{devBtn.label}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <div role="menu" aria-label="開發" style="display:{{devMenuD}};position:absolute;top:32px;left:0;z-index:40;width:200px;flex-direction:column;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--card);box-shadow:0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1)">
+          <sc-for list="{{devItems}}" as="it" hint-placeholder-count="3"><a role="menuitem" href="{{it.href}}" target="{{it.target}}" rel="{{it.rel}}" aria-current="{{it.cur}}" style="display:flex;align-items:center;padding:6px 8px;border-radius:4px;font:500 13px/20px var(--sans);text-decoration:none;font-weight:{{it.fw}};background:{{it.bg}};color:{{it.fgMenu}}">{{it.label}}</a></sc-for>
+        </div>
+      </div>
+    </sc-if>
+  </nav>
+  <div style="display:flex;align-items:center;gap:12px;font:400 12px/16px var(--sans);color:var(--mut)" aria-label="Runner 狀態">
+    <sc-for list="{{strip}}" as="r" hint-placeholder-count="3"><span style="display:flex;align-items:center;gap:5px"><span class="sh-dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>{{r.label}}</span></sc-for>
+  </div>
+  <span style="flex:1"></span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut);white-space:nowrap">台北 <time style="font:500 12px/16px var(--mono);color:var(--fg)">{{clock}}</time></span>
+  <div role="group" aria-label="主題" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
+    <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+  </div>
+</header>
+
+<header style="display:{{mHead}};align-items:center;gap:2px;height:48px;padding:0 12px 0 2px;border-bottom:1px solid var(--line);background:var(--card);position:relative;z-index:31">
+  <button type="button" onClick="{{toggleDrawer}}" aria-expanded="{{drawerOpen}}" aria-label="{{burgerAria}}" style="position:relative;width:44px;height:44px;border:0;border-radius:6px;background:transparent;color:var(--fg);display:inline-flex;align-items:center;justify-content:center;cursor:pointer">
+    <sc-if value="{{drawerClosed}}" hint-placeholder-val="{{ true }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"></path></svg></sc-if>
+    <sc-if value="{{drawerOpen}}" hint-placeholder-val="{{ false }}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></sc-if>
+    <span style="display:{{burgerBadgeD}};position:absolute;top:5px;right:3px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:var(--warn);color:var(--card);font:700 10px/16px var(--sans);align-items:center;justify-content:center" aria-hidden="true">{{pendingText}}</span>
+  </button>
+  <span class="sh-brand"><span class="sh-mark" aria-hidden="true">✿</span>{{workspace}}<span class="sh-sub">tsugimori</span><span style="font-weight:400;color:var(--mut)">·</span><span style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{currentLabel}}</span></span>
+  <span style="flex:1"></span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut);white-space:nowrap">台北 <time style="font:500 12px/16px var(--mono);color:var(--fg)">{{clock}}</time></span>
+</header>
+
+<div style="display:{{drawerD}};position:absolute;top:48px;left:0;right:0;bottom:0;z-index:30">
+  <button type="button" onClick="{{toggleDrawer}}" aria-label="關閉選單" style="position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:rgba(17,13,15,0.45);cursor:pointer"></button>
+  <nav aria-label="主選單" style="position:absolute;top:0;left:0;bottom:0;width:300px;max-width:85%;box-sizing:border-box;background:var(--card);border-right:1px solid var(--line);overflow-y:auto;display:flex;flex-direction:column">
+    <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+      <div style="border-bottom:1px solid var(--line)">
+        <button type="button" onClick="{{g.toggle}}" aria-expanded="{{g.exp}}" style="display:flex;align-items:center;gap:8px;width:100%;height:44px;padding:0 16px;border:0;background:transparent;color:var(--mut);font:600 12px/16px var(--sans);cursor:pointer;text-align:left">
+          <span>{{g.label}}</span>
+          <span class="sh-bdg" style="display:{{g.badgeD}}">待核准 {{g.badge}}</span>
+          <span style="flex:1"></span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{g.rot}}"><path d="m6 9 6 6 6-6"></path></svg>
+        </button>
+        <div style="display:{{g.listD}};flex-direction:column;gap:2px;padding:0 8px 8px">
+          <sc-for list="{{g.items}}" as="it" hint-placeholder-count="3"><a class="sh-mi" href="{{it.href}}" target="{{it.target}}" rel="{{it.rel}}" aria-current="{{it.cur}}" style="font-weight:{{it.fw}};background:{{it.bg}};color:{{it.fgM}}">{{it.label}}<span style="flex:1"></span><span class="sh-bdg" style="display:{{it.badgeD}}" aria-label="{{it.badgeAria}}">{{it.badge}}</span></a></sc-for>
+        </div>
+      </div>
+    </sc-for>
+    <div style="display:flex;flex-direction:column;gap:8px;padding:14px 16px;font:400 13px/20px var(--sans)">
+      <span style="font:600 12px/16px var(--sans);color:var(--mut)">Runner</span>
+      <sc-for list="{{strip}}" as="r" hint-placeholder-count="3"><span style="display:flex;align-items:center;gap:8px"><span class="sh-dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>{{r.label}}</span></sc-for>
+      <span style="font:600 12px/16px var(--sans);color:var(--mut);margin-top:6px">主題</span>
+      <div role="group" aria-label="主題" style="display:flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
+        <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="flex:1;height:36px;border:0;border-radius:4px;font:500 13px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+      </div>
+    </div>
+  </nav>
+</div>
+
+<div style="flex:1;display:flex;flex-direction:column;min-width:0">
+  <sc-if value="{{hasKids}}" hint-placeholder-val="{{ true }}">{{kids}}</sc-if>
+  <sc-if value="{{noKids}}" hint-placeholder-val="{{ false }}">
+    <div style="flex:1;margin:16px;min-height:200px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line2);border-radius:8px;color:var(--mut);font:400 13px/20px var(--sans)">頁面內容（dc-import Shell 時，放在標籤裡面的內容會出現在這裡）</div>
+  </sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"current":{"editor":"enum","options":["overview","tasks","chats","develop","jobs","runner"],"default":"overview"},"mobile":{"editor":"boolean","default":false},"theme":{"editor":"enum","options":["light","dark","system"],"default":"system"},"workspace":{"editor":"text","default":"mikobot"},"drawer":{"editor":"boolean","default":false},"open":{"editor":"enum","options":["auto","ops","dev","both","none"],"default":"auto"},"pending":{"editor":"int","min":0,"max":99,"default":3},"collapseDev":{"editor":"boolean","default":false},"devMenu":{"editor":"boolean","default":false},"minH":{"editor":"text","default":"100vh"},"children":{"editor":null},"$preview":{"width":1440,"height":400}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { theme: null, drawer: null, open: null, devMenu: null }; }
+  componentDidMount() { if (window.matchMedia) { this.mq = window.matchMedia('(prefers-color-scheme: dark)'); this.onMq = () => this.forceUpdate(); this.mq.addEventListener('change', this.onMq); } }
+  componentWillUnmount() { if (this.mq) this.mq.removeEventListener('change', this.onMq); }
+  renderVals() {
+    const pref = this.state.theme || this.props.theme || 'system';
+    const dark = pref === 'dark' || (pref === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+    const L = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priHover:'#b01f55', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', field:'#ffffff', code:'#f5f2f2',
+      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded' };
+    const D = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priHover:'#ffc9da', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', field:'#110d0f', code:'#110d0f',
+      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)' };
+    const t = Object.assign({}, dark ? D : L, { sans: 'Inter, "Noto Sans TC", system-ui, sans-serif', mono: '"JetBrains Mono", ui-monospace, Menlo, monospace' });
+    const vars = Object.keys(t).map(k => '--' + k + ':' + t[k]).join(';');
+    const m = !!this.props.mobile;
+    const cur = this.props.current || 'overview';
+    const pending = this.props.pending ?? 3;
+    const themeOpts = [['light','淺'],['dark','深'],['system','系統']].map(([v, label]) => { const on = pref === v; return { label, on: on ? 'true' : 'false', pick: () => this.setState({ theme: v }), bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut }; });
+    const mk = (id, label, href, badge, ext) => {
+      const on = cur === id;
+      const b = badge && pending > 0;
+      return { id, label, href, target: ext ? '_blank' : '_self', rel: ext ? 'noopener' : '', cur: on ? 'page' : 'false', fw: on ? '600' : '500', bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut, fgMenu: on ? t.priTx : t.fg, fgM: on ? t.priTx : t.fg,
+        badge: b ? String(pending) : '', badgeD: b ? 'inline-flex' : 'none', badgeAria: b ? ('待核准 ' + pending + ' 項') : '' };
+    };
+    const opsItems = [ mk('overview','總覽','Main.dc.html'), mk('tasks','任務','TasksMain.dc.html'), mk('chats','聊天室','ChatMain.dc.html', true) ];
+    const devItems = [ mk('develop','開發任務','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-FList', false, true), mk('jobs','工作','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-JList', false, true), mk('runner','Runner','https://claude.ai/artifact/FV7oV6HmZf63ByWx6PDGCG#artboard-RList', false, true) ];
+    const inDev = devItems.some(i => i.id === cur);
+    const curItem = opsItems.concat(devItems).find(i => i.id === cur) || opsItems[0];
+    const collapseDev = !!this.props.collapseDev;
+    const devMenuOpen = this.state.devMenu ?? !!this.props.devMenu;
+    const devBtn = { label: inDev ? ('開發 · ' + curItem.label) : '開發', fw: inDev ? '600' : '500', bg: inDev ? t.hl : 'transparent', fg: inDev ? t.priTx : t.mut };
+    const drawerOpen = m && (this.state.drawer ?? !!this.props.drawer);
+    const openPref = this.state.open || this.props.open || 'auto';
+    const auto = inDev ? 'dev' : 'ops';
+    const openSet = openPref === 'auto' ? auto : openPref;
+    const isOpen = (g) => openSet === 'both' || openSet === g;
+    const toggleGroup = (g) => () => {
+      const o = isOpen('ops'), d = isOpen('dev');
+      const no = g === 'ops' ? !o : o, nd = g === 'dev' ? !d : d;
+      this.setState({ open: no && nd ? 'both' : no ? 'ops' : nd ? 'dev' : 'none' });
+    };
+    const grp = (id, label, items, badge) => {
+      const exp = isOpen(id);
+      const showBadge = !exp && badge && pending > 0;
+      return { label, items, exp: exp ? 'true' : 'false', listD: exp ? 'flex' : 'none', rot: exp ? 'rotate(180deg)' : 'none', toggle: toggleGroup(id), badge: String(pending), badgeD: showBadge ? 'inline-flex' : 'none' };
+    };
+    const groups = [ grp('ops', '營運', opsItems, true), grp('dev', '開發', devItems, false) ];
+    const strip = [ { dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/2' }, { dot: t.warn, ring: 'none', label: 'tpe-02 額度暫停' }, { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: 'gcp-01 離線' } ];
+    const kids = this.props.children;
+    const hasKids = kids != null && !(Array.isArray(kids) && kids.length === 0);
+    return { vars, workspace: this.props.workspace || 'mikobot', themeOpts, opsItems, devItems, groups, strip, clock: '15:02',
+      minH: this.props.minH || '100vh',
+      dHead: m ? 'none' : 'flex', mHead: m ? 'flex' : 'none',
+      devInline: !collapseDev, devDrop: collapseDev, devBtn, devMenuOpen: devMenuOpen ? 'true' : 'false', devMenuD: devMenuOpen ? 'flex' : 'none',
+      toggleDev: () => this.setState({ devMenu: !devMenuOpen }),
+      drawerOpen, drawerClosed: !drawerOpen, drawerD: drawerOpen ? 'block' : 'none',
+      toggleDrawer: () => this.setState({ drawer: !drawerOpen }),
+      burgerAria: drawerOpen ? '關閉選單' : (pending > 0 ? ('開啟選單（待核准 ' + pending + ' 項）') : '開啟選單'),
+      burgerBadgeD: !drawerOpen && pending > 0 ? 'inline-flex' : 'none', pendingText: String(pending),
+      currentLabel: curItem.label,
+      kids, hasKids, noKids: !hasKids };
+  }
+}
+</script>
+</body>
+</html>

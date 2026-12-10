@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>工作單頁</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:var(--priTx);text-decoration:none}a:hover{text-decoration:underline}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 12px/20px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}.t-out{color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}.brk{overflow-wrap:anywhere;word-break:break-all}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.bt:hover{background:var(--hover);text-decoration:none}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}.bt-pri:hover{background:var(--priHover)}.bt-lg{height:32px;padding:0 14px;font-size:13px}
+.pn{border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden;min-width:0}.ph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.ph h2{margin:0;font:600 14px/20px var(--sans)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+.md{font:400 14px/22px var(--sans);color:var(--fg);overflow-wrap:anywhere}.md h3{font:600 14px/20px var(--sans);margin:16px 0 6px}.md p{margin:0 0 10px}.md ul{margin:0 0 10px;padding-left:20px}.md code{font:400 12px/18px var(--mono);background:var(--code);padding:1px 4px;border-radius:4px}
+.md pre{margin:0 0 12px;padding:10px 12px;background:var(--code);border:1px solid var(--line);border-radius:8px;overflow-x:auto;font:400 12px/18px var(--mono);white-space:pre}
+.fld{width:100%;box-sizing:border-box;border:1px solid var(--line2);border-radius:6px;background:var(--field);color:var(--fg);font:400 14px/22px var(--sans);padding:8px 10px;resize:vertical}
+button:focus-visible,a:focus-visible,textarea:focus-visible,input:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+.kv{display:flex;flex-direction:column;gap:2px;min-width:0}.kv dt{font:500 11px/16px var(--sans);color:var(--mut)}.kv dd{margin:0;font:400 13px/20px var(--sans);overflow-wrap:anywhere}
+.opt{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;padding:10px 12px;border-radius:6px;cursor:pointer;font:400 13px/20px var(--sans);color:var(--fg);box-sizing:border-box}
+</style>
+</helmet>
+<div style="{{vars}};font-family:var(--sans);background:var(--bg);color:var(--fg);min-height:100vh;display:flex;flex-direction:column">
+<header style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)">
+  <span style="display:flex;align-items:center;gap:6px;font:700 14px/20px var(--sans)"><span class="dot" style="background:var(--gold)"></span>任務台</span>
+  <nav aria-label="主選單" style="display:flex;gap:2px">
+    <a href="FList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">開發任務</a>
+    <a href="JList.dc.html" aria-current="page" style="padding:4px 8px;border-radius:4px;font:600 13px/20px var(--sans);background:var(--hl);color:var(--priTx);text-decoration:none">工作</a>
+    <a href="RList.dc.html" style="padding:4px 8px;font:500 13px/20px var(--sans);color:var(--mut);text-decoration:none">Runner</a>
+  </nav>
+  <div style="display:{{dFlex}};align-items:center;gap:12px;font:400 12px/16px var(--sans);color:var(--mut)">
+    <sc-for list="{{strip}}" as="r" hint-placeholder-count="3"><span style="display:flex;align-items:center;gap:5px"><span class="dot" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span>{{r.label}}</span></sc-for>
+  </div>
+  <span style="flex:1"></span>
+  <div role="group" aria-label="主題" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px">
+    <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+  </div>
+</header>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:6px 16px;border-bottom:1px dashed var(--line2);font:500 12px/16px var(--sans);color:var(--mut)">
+  <span>設計稿切換（不屬於介面）· 身分：</span>
+  <div role="group" aria-label="身分" style="display:inline-flex;padding:2px;gap:2px;border:1px solid var(--line);border-radius:6px;background:var(--card)">
+    <sc-for list="{{roleOpts}}" as="o" hint-placeholder-count="2"><button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="height:22px;padding:0 8px;border:0;border-radius:4px;font:500 12px/16px var(--sans);cursor:pointer;background:{{o.bg}};color:{{o.fg}}">{{o.label}}</button></sc-for>
+  </div>
+</div>
+
+<main style="flex:1;box-sizing:border-box;padding:{{pad}};display:flex;flex-direction:column;gap:16px;min-width:0">
+  <nav aria-label="麵包屑" style="display:flex;gap:6px;font:400 13px/20px var(--sans);color:var(--mut)"><a href="JList.dc.html">工作</a><span aria-hidden="true">/</span><span class="mono" style="line-height:20px">{{crumb}}</span><span style="flex:1"></span><span>台北 15:02</span></nav>
+
+  <div style="display:{{nfD}}" class="emp">
+    <span class="mono" style="font-size:24px;color:var(--line2)">00000000</span>
+    <h1 style="margin:0;font:600 16px/24px var(--sans);color:var(--fg)">無法載入資料</h1>
+    <div style="max-width:460px">已經不存在了。</div>
+    <div role="alert" class="brk" style="max-width:560px;padding:8px 12px;border-radius:6px;background:var(--badBg);color:var(--bad);font:400 12px/18px var(--mono)">HTTP 狀態 404 · 請求 GET /api/develop/jobs/f00dbabe（暫定路徑：單一工作 API 需 #103 新增）· 時間 12/10 15:02:40</div>
+    <div style="display:flex;gap:8px"><button class="bt bt-pri bt-lg" type="button">重試</button><button class="bt bt-lg" type="button">複製錯誤</button></div>
+  </div>
+
+  <div style="display:{{loadD}};flex-direction:column;gap:16px" aria-busy="true" aria-label="載入中">
+    <div style="display:flex;gap:10px;align-items:center"><span class="sk" style="width:80px;height:18px"></span><span class="sk" style="width:260px;height:20px"></span><span class="sk" style="width:60px;height:20px"></span></div>
+    <div class="pn" style="padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px"><sc-for list="{{sk8}}" as="x" hint-placeholder-count="8"><div style="display:flex;flex-direction:column;gap:6px"><span class="sk" style="width:40%;height:10px"></span><span class="sk" style="width:{{x.w}}"></span></div></sc-for></div>
+    <div class="pn" style="padding:14px;display:flex;flex-direction:column;gap:10px"><span class="sk" style="width:120px;height:16px"></span><span class="sk" style="width:80%"></span><span class="sk" style="width:65%"></span><span class="sk" style="width:72%"></span></div>
+  </div>
+
+  <div style="display:{{okD}};flex-direction:column;gap:16px;min-width:0">
+    <header style="display:flex;flex-direction:column;gap:12px">
+      <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:10px"><span class="mono" style="font-size:16px;color:var(--mut)">{{j.id}}</span><h1 style="margin:0;font:600 20px/28px var(--sans);overflow-wrap:anywhere">{{j.name}}</h1><span class="tg {{j.cls}}">{{j.status}}</span><span style="font:400 13px/20px var(--sans);color:{{j.noteColor}}">{{j.statusNote}}</span></div>
+      <dl class="pn" style="margin:0;padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px 20px">
+        <div class="kv"><dt>所屬 ticket</dt><dd><a href="{{j.tkHref}}">{{j.tkLabel}}</a></dd></div>
+        <div class="kv"><dt>Runner</dt><dd><a href="RList.dc.html">{{j.runner}}</a></dd></div>
+        <div class="kv"><dt>交付方式</dt><dd>{{j.deliv}}</dd></div>
+        <div class="kv"><dt>PR</dt><dd class="brk">{{j.pr}}</dd></div>
+        <div class="kv" style="grid-column:span {{branchSpan}}"><dt>分支</dt><dd class="mono brk" style="line-height:20px">{{j.branch}}</dd></div>
+        <div class="kv"><dt>base → head</dt><dd><span class="mono" title="{{j.baseFull}}">{{j.base}}</span> → <span class="mono" title="{{j.headFull}}">{{j.head}}</span></dd></div>
+        <div class="kv"><dt>總時間／實際做事</dt><dd>{{j.total}}<span style="color:var(--mut)">／{{j.active}}</span></dd></div>
+        <div class="kv"><dt>開始／結束</dt><dd><span class="mono">{{j.start}}</span> → <span class="mono">{{j.end}}</span></dd></div>
+      </dl>
+    </header>
+
+    <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
+    <div style="flex:999 1 600px;min-width:0;display:flex;flex-direction:column;gap:16px">
+
+      <section aria-labelledby="hq" class="pn" style="display:{{qD}};border-color:var(--pri)">
+        <div class="ph" style="background:var(--hl)"><h2 id="hq" style="color:var(--priTx)">lead 在等你回答</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">14:53 提問 · 已等 9 分</span></div>
+        <div style="padding:14px;display:flex;flex-direction:column;gap:12px">
+          <div style="font:500 15px/24px var(--sans)">舊的 <code class="mono">tickets.events</code> JSON 欄位要保留多久再刪？</div>
+          <div style="font:400 14px/22px var(--sans);white-space:pre-line;overflow-wrap:anywhere">搬遷腳本（7c2e41ab）把資料寫進 events 表之後，舊欄位還在。
+如果現在就刪，回滾到 v2026.12.08 會讀不到時間軸；如果保留，每次寫事件都要雙寫，多一次 UPDATE（約 +3ms）。</div>
+          <div role="radiogroup" aria-label="選項" style="display:flex;flex-direction:column;gap:6px">
+            <sc-for list="{{opts}}" as="o" hint-placeholder-count="4"><button class="opt" type="button" role="radio" aria-checked="{{o.on}}" aria-disabled="{{viewerStr}}" onClick="{{o.pick}}" style="border:1px solid {{o.bd}};background:{{o.bg}};opacity:{{o.op}}"><span aria-hidden="true" style="flex:0 0 16px;height:16px;margin-top:2px;border-radius:50%;box-sizing:border-box;border:{{o.ring}}"></span><span style="flex:1;min-width:0"><span style="font-weight:500">{{o.label}}</span><sc-if value="{{o.rec}}" hint-placeholder-val="{{ false }}"> <span class="tg t-pri">lead 建議</span></sc-if><span style="display:block;color:var(--mut);font-size:12px;line-height:18px">{{o.desc}}</span></span></button></sc-for>
+          </div>
+          <div style="display:{{ownerD}};flex-direction:column;gap:8px">
+            <label for="ans" style="font:500 12px/16px var(--sans);color:var(--mut)">或直接打字回答（會原文轉給 lead）</label>
+            <textarea id="ans" class="fld" rows="3" placeholder="例如：保留 14 天，但 14 天後的刪除要先問我"></textarea>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><button class="bt bt-pri bt-lg" type="button">送出回答</button><span style="font-size:12px;color:var(--mut)">已選：{{picked}}</span></div>
+          </div>
+          <div style="display:{{viewerD}};align-items:center;gap:8px;padding:10px 12px;border-radius:6px;background:var(--bg);border:1px dashed var(--line2);font:400 13px/20px var(--sans);color:var(--mut)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>只有 owner 能回答。你目前是 viewer，可以看提問和紀錄。</div>
+        </div>
+      </section>
+
+      <section aria-labelledby="hf" class="pn" style="display:{{failD}};border-color:var(--bad)">
+        <div class="ph" style="background:var(--badBg)"><h2 id="hf" style="color:var(--bad)">{{j.endTitle}}</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{j.endMeta}}</span></div>
+        <div style="padding:12px 14px;font:400 13px/20px var(--sans)">{{j.endBody}}</div>
+      </section>
+
+      <section aria-labelledby="hp" class="pn" style="display:{{pauseD}};border-color:var(--warn)">
+        <div class="ph" style="background:var(--warnBg)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--warn)" stroke-width="2" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><h2 id="hp" style="color:var(--warn)">等額度</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">14:44 開始等 · 已等 18 分</span></div>
+        <dl style="margin:0;padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 20px">
+          <div class="kv"><dt>原因</dt><dd style="font:500 15px/24px var(--sans)">這個工作收到額度用完的回報 <span class="mono">quota</span></dd></div>
+          <div class="kv"><dt>額度重設時間</dt><dd style="font:500 15px/24px var(--sans)">需 #103 新增（resetAt 目前沒傳到網頁）</dd></div>
+        </dl>
+        <div style="padding:0 14px 12px;font:400 13px/20px var(--sans);color:var(--mut)">不需要你回答。runner 每 15 分鐘重試一次，最晚在重設時間後 60 秒重試；等額度的時間不算進執行時間上限。</div>
+      </section>
+
+      <section aria-labelledby="hh" class="pn">
+        <div class="ph"><h2 id="hh">問答紀錄</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{histCount}}</span></div>
+        <div style="display:{{histEmptyD}};padding:12px 14px;font:400 13px/20px var(--sans);color:var(--mut)">這個工作沒有提問過。</div>
+        <sc-for list="{{j.history}}" as="h" hint-placeholder-count="2"><div style="display:flex;flex-direction:column;gap:4px;padding:10px 14px;border-top:1px solid var(--line);font:400 13px/20px var(--sans)"><div style="display:flex;gap:8px;align-items:baseline"><span class="mono" style="color:var(--mut)">{{h.t}}</span><span style="font-weight:500;min-width:0;overflow-wrap:anywhere">{{h.q}}</span></div><div style="display:flex;gap:8px;align-items:baseline;padding-left:48px"><span class="tg {{h.cls}}">{{h.how}}</span><span style="min-width:0;overflow-wrap:anywhere">{{h.a}}</span></div></div></sc-for>
+      </section>
+
+      <section aria-labelledby="hr" class="pn">
+        <div class="ph"><h2 id="hr">每一輪進度</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{roundCount}}</span></div>
+        <ol style="list-style:none;margin:0;padding:12px 14px">
+          <sc-for list="{{j.rounds}}" as="r" hint-placeholder-count="6"><li style="display:flex;gap:12px"><div style="display:flex;flex-direction:column;align-items:center;flex:0 0 10px"><span style="width:9px;height:9px;margin-top:6px;border-radius:50%;background:{{r.dot}}"></span><span style="flex:1;width:1px;background:var(--line)"></span></div><div style="display:flex;flex-wrap:wrap;gap:0 10px;padding-bottom:10px;min-width:0;flex:1;font:400 13px/20px var(--sans)"><span class="mono" style="color:var(--mut);line-height:20px;flex:0 0 auto">{{r.t}}</span><span style="color:var(--mut);flex:0 0 auto">第 {{r.n}} 輪</span><span style="flex:1 1 240px;min-width:0;overflow-wrap:anywhere">{{r.s}}</span></div></li></sc-for>
+        </ol>
+      </section>
+
+      <section aria-labelledby="hrep" class="pn" style="position:{{fsPos}};inset:{{fsInset}};z-index:{{fsZ}};border-radius:{{fsRad}};display:flex;flex-direction:column">
+        <div class="ph"><h2 id="hrep">完整報告</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{repMeta}}</span><span style="flex:1"></span><button class="bt" type="button" onClick="{{toggleFs}}" style="display:{{repBtnD}}">{{fsLabel}}</button></div>
+        <div style="display:{{repNoneD}}" class="emp"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="var(--line2)" stroke-width="1.5" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><div style="font:600 13px/20px var(--sans);color:var(--fg)">{{repNoneTitle}}</div><div>{{repNoneSub}}</div></div>
+        <div class="md" style="display:{{repD}};padding:12px 16px;max-height:{{fsMaxH}};overflow:auto;flex:1">
+          <div style="display:{{repFailD}}">
+          <h3>摘要</h3>
+          <p>實作 <code>GET /tickets/:id/events</code>，用 cursor 分頁，一頁 50 筆（D6）。功能完成，但 3 個測試失敗：最後一頁的 cursor 邊界差一，以及 <code>kind</code> 篩選在舊資料上會 KeyError。</p>
+          <h3>改了什麼</h3>
+          <ul><li><code>app/api/events.py</code>：新路由與 cursor 編碼（base64 的 <code>created_at|id</code>）</li><li><code>app/services/timeline.py</code>：改從 events 表讀取</li><li>新增 12 個測試，4 個舊測試改寫</li></ul>
+          <h3>測試結果</h3>
+<pre>$ pytest -q tests/events tests/timeline --maxfail=10 -p no:cacheprovider
+..........................................................F.F...........F.....................  [100%]
+=================================== FAILURES ===================================
+______________________ test_events_pagination_cursor_roundtrip ______________________
+    def test_events_pagination_cursor_roundtrip(client, ticket_with_events):
+        page1 = client.get(f"/tickets/{ticket_with_events.id}/events?limit=50").json()
+        page2 = client.get(f"/tickets/{ticket_with_events.id}/events?limit=50&amp;cursor={page1['next_cursor']}").json()
+&gt;       assert len(page2["items"]) == 50
+E       AssertionError: expected 50 got 49
+FAILED tests/events/test_pagination.py::test_events_pagination_cursor_roundtrip - AssertionError: expected 50 got 49
+FAILED tests/events/test_pagination.py::test_events_pagination_empty_after_last
+FAILED tests/timeline/test_api.py::test_timeline_filters_by_kind - KeyError: 'kind'
+3 failed, 98 passed in 37.02s</pre>
+          <h3>建議下一步</h3>
+          <p>把 cursor 比較從 <code>&gt;</code> 改成 <code>&gt;=</code> 並排除同一筆 id；舊資料的 <code>kind</code> 用 <code>payload.get("kind", "legacy")</code>。CI 紀錄：<a href="#ci">https://git.example.tw/mikobot/mikobot/-/pipelines/48213/jobs/912774/artifacts/browse/reports/pytest-junit-events-api-9a6c3f2e.xml</a></p>
+          </div>
+          <div style="display:{{repOkD}}">
+          <h3>摘要</h3>
+          <p>每日備份從 rsync 改用 restic：增量、去重、加密，保留 7 個日備份、4 個週備份、6 個月備份（D2）。所有測試通過，還原演練成功，已開 PR #224。</p>
+          <h3>改了什麼</h3>
+          <ul><li><code>scripts/backup/restic-backup.sh</code>：新的備份腳本（<code>restic backup</code> 後接 <code>forget --prune</code>）</li><li><code>scripts/backup/rsync-backup.sh</code>：移除舊的 rsync 腳本</li><li><code>systemd/restic-backup.service</code>、<code>restic-backup.timer</code>：每天 03:00 執行，失敗會通知 Telegram</li><li><code>docs/runbook/backup-restore.md</code>：改寫還原步驟</li><li>新增還原演練腳本 <code>tests/backup/test_restore_drill.sh</code></li></ul>
+          <h3>測試結果</h3>
+<pre>$ bats tests/backup
+ ✓ restic repo init is idempotent
+ ✓ backup excludes cache and node_modules
+ ✓ forget --prune keeps 7 daily, 4 weekly, 6 monthly
+ ✓ missing RESTIC_PASSWORD_FILE fails fast
+ ✓ timer is scheduled at 03:00 Asia/Taipei
+ ✓ failure hook sends telegram notice
+6 tests, 0 failures</pre>
+          <h3>還原演練</h3>
+<pre>$ ./tests/backup/test_restore_drill.sh --snapshot latest --target /tmp/restore-drill
+restored 18,342 files (2.41 GiB) in 3m12s
+sha256 verify: 18,342 / 18,342 match
+restore drill: OK</pre>
+          <h3>建議下一步</h3>
+          <p>第一次排程會在 12/10 03:00 跑。請到 home-infra 看一次 <code>restic snapshots</code> 有沒有新的快照，確認後把 #55 的「待驗證」改成已驗證。</p>
+          </div>
+        </div>
+      </section>
+      <div style="display:{{scrimD}};position:fixed;inset:0;z-index:40;background:var(--scrim)"></div>
+
+      <section aria-labelledby="hc" class="pn">
+        <div class="ph"><h2 id="hc">變更</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{chgSum}}</span></div>
+        <div style="display:{{chgEmptyD}};padding:12px 14px;font:400 13px/20px var(--sans);color:var(--mut)">{{chgEmptyText}}</div>
+        <div style="display:{{chgD}};overflow-x:auto">
+          <table style="width:100%;min-width:480px;table-layout:fixed;border-collapse:separate;border-spacing:0;overflow:clip;font:400 13px/20px var(--sans)">
+            <thead><tr><th scope="col" style="width:70%;text-align:left;padding:6px 14px;font:500 11px/16px var(--sans);color:var(--mut);border-bottom:1px solid var(--line)">檔案</th><th scope="col" style="width:15%;text-align:right;padding:6px 8px;font:500 11px/16px var(--sans);color:var(--mut);border-bottom:1px solid var(--line)">新增</th><th scope="col" style="width:15%;text-align:right;padding:6px 14px;font:500 11px/16px var(--sans);color:var(--mut);border-bottom:1px solid var(--line)">刪除</th></tr></thead>
+            <tbody>
+              <sc-for list="{{j.files}}" as="f" hint-placeholder-count="6"><tr><td class="mono brk" style="padding:6px 14px;border-bottom:1px solid var(--line);line-height:20px">{{f.p}}</td><td class="mono" style="padding:6px 8px;text-align:right;color:var(--ok);border-bottom:1px solid var(--line)">+{{f.a}}</td><td class="mono" style="padding:6px 14px;text-align:right;color:var(--bad);border-bottom:1px solid var(--line)">−{{f.d}}</td></tr></sc-for>
+            </tbody>
+          </table>
+          <div style="padding:10px 14px 4px;font:500 11px/16px var(--sans);color:var(--mut)">Commit</div>
+          <sc-for list="{{j.commits}}" as="c" hint-placeholder-count="3"><div style="display:flex;gap:10px;padding:4px 14px;font:400 13px/20px var(--sans)"><a class="mono" href="#c" title="{{c.full}}" style="line-height:20px">{{c.sha}}</a><span style="flex:1;min-width:0;overflow-wrap:anywhere">{{c.msg}}</span><span class="mono" style="color:var(--mut);line-height:20px">{{c.t}}</span></div></sc-for>
+          <div style="height:8px"></div>
+        </div>
+      </section>
+    </div>
+
+    <aside aria-label="狀態變化" style="flex:1 1 280px;max-width:{{asideMax}};min-width:0;display:flex;flex-direction:column;gap:16px">
+      <section aria-labelledby="hs" class="pn">
+        <div class="ph"><h2 id="hs">狀態變化</h2></div>
+        <ol style="list-style:none;margin:0;padding:12px 14px">
+          <sc-for list="{{j.states}}" as="x" hint-placeholder-count="5"><li style="display:flex;gap:10px"><div style="display:flex;flex-direction:column;align-items:center;flex:0 0 10px"><span style="width:9px;height:9px;margin-top:6px;border-radius:50%;background:{{x.dot}}"></span><span style="flex:1;width:1px;background:var(--line)"></span></div><div style="display:flex;flex-direction:column;padding-bottom:10px;min-width:0;font:400 13px/20px var(--sans)"><span><span class="mono" style="color:var(--mut)">{{x.t}}</span> <b style="font-weight:600">{{x.s}}</b></span><span style="font-size:12px;color:var(--mut);overflow-wrap:anywhere">{{x.note}}</span></div></li></sc-for>
+        </ol>
+      </section>
+      <section aria-labelledby="hsib" class="pn" style="display:{{sibD}}">
+        <div class="ph"><h2 id="hsib">同一張 ticket 的工作</h2></div>
+        <sc-for list="{{sibs}}" as="b" hint-placeholder-count="3"><a href="JDetail.dc.html" style="display:flex;gap:8px;align-items:center;padding:8px 14px;border-top:1px solid var(--line);color:var(--fg);text-decoration:none;font:400 13px/20px var(--sans)"><span class="mono">{{b.id}}</span><span class="tr1" style="flex:1;min-width:0;color:var(--mut)">{{b.name}}</span><span class="tg {{b.cls}}">{{b.st}}</span></a></sc-for>
+        <div style="display:{{sibEmptyD}};padding:12px 14px;font:400 13px/20px var(--sans);color:var(--mut)">這張 ticket 沒有其他工作。</div>
+      </section>
+    </aside>
+    </div>
+  </div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"job":{"editor":"enum","options":["waiting_input","failed","queued","running","waiting_quota","done","cancelled","interrupted","timed_out"],"default":"waiting_input"},"role":{"editor":"enum","options":["owner","viewer"],"default":"owner"},"st":{"editor":"enum","options":["ok","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":2000}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { theme: null, role: null, pick: 0, fs: false }; }
+  componentDidMount() { if (window.matchMedia) { this.mq = window.matchMedia('(prefers-color-scheme: dark)'); this.onMq = () => this.forceUpdate(); this.mq.addEventListener('change', this.onMq); } }
+  componentWillUnmount() { if (this.mq) this.mq.removeEventListener('change', this.onMq); }
+  theme() {
+    const pref = this.state.theme || this.props.theme || 'light';
+    const dark = pref === 'dark' || (pref === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+    const L = { bg:'#fbf9f9', card:'#ffffff', hover:'#f5f2f2', line:'#e9e4e5', line2:'#d8d0d2', fg:'#2b2427', mut:'#71666a', pri:'#d42a68', priHover:'#b01f55', priTx:'#b01f55', priOn:'#ffffff', hl:'#fff5f8', gold:'#d4a437', field:'#ffffff', code:'#f5f2f2',
+      ok:'#1f7a50', okBg:'#e6f4ec', run:'#1d6fa5', runBg:'#e6f1fa', warn:'#94500e', warnBg:'#fcefdf', bad:'#b3261e', badBg:'#fcebe9', wait:'#6a43a8', waitBg:'#f1ebfa', neu:'#5c5256', neuBg:'#f1eded', scrim:'rgba(43,36,39,0.4)' };
+    const D = { bg:'#110d0f', card:'#1c1719', hover:'#2b2427', line:'#3a3236', line2:'#5c5256', fg:'#fbf9f9', mut:'#a99fa2', pri:'#ffa6c1', priHover:'#ffc9da', priTx:'#ffa6c1', priOn:'#1c1719', hl:'rgba(255,166,193,0.14)', gold:'#e6bf62', field:'#110d0f', code:'#110d0f',
+      ok:'#5fcf98', okBg:'rgba(95,207,152,0.14)', run:'#6bb8ea', runBg:'rgba(107,184,234,0.14)', warn:'#f0a35a', warnBg:'rgba(240,163,90,0.14)', bad:'#f2766d', badBg:'rgba(242,118,109,0.14)', wait:'#b794e6', waitBg:'rgba(183,148,230,0.16)', neu:'#cfc6c9', neuBg:'rgba(255,255,255,0.07)', scrim:'rgba(0,0,0,0.6)' };
+    const t = Object.assign({}, dark ? D : L, { sans: 'Inter, "Noto Sans TC", system-ui, sans-serif', mono: '"JetBrains Mono", ui-monospace, Menlo, monospace' });
+    const vars = Object.keys(t).map(k => '--' + k + ':' + t[k]).join(';');
+    const themeOpts = [['light','淺色'],['dark','深色'],['system','跟隨系統']].map(([v, label]) => { const on = pref === v; return { label, on: on ? 'true' : 'false', pick: () => this.setState({ theme: v }), bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut }; });
+    return { t, vars, themeOpts };
+  }
+  strip(t, fleet) {
+    const all = [ { dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/2' }, { dot: t.ok, ring: 'none', label: 'tpe-02 空位 0/2' }, { dot: 'transparent', ring: 'inset 0 0 0 2px ' + t.mut, label: 'gcp-01 離線' } ];
+    return fleet === 'one' ? [{ dot: t.ok, ring: 'none', label: 'tpe-01 空位 0/4' }] : all;
+  }
+  renderVals() {
+    const { t, vars, themeOpts } = this.theme();
+    const s = this.state, m = !!this.props.mobile, st = this.props.st || 'ok';
+    const kind = this.props.job || 'waiting_input';
+    const role = s.role || this.props.role || 'owner';
+    const viewer = role === 'viewer';
+    const W = { id:'b81e5c07', name:'legacy-cleanup', status:'等你回答', cls:'t-wait', statusNote:'14:53 起等你回答', noteColor:t.wait,
+      tkLabel:'#60 時間軸改用事件表儲存', tkHref:'FTicket.dc.html', runner:'runner-tpe-02', deliv:'—', pr:'—',
+      branch:'lead/60-legacy-cleanup-drop-tickets-events-json-column-after-dual-write-window', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'6c0e8b3', headFull:'6c0e8b3a91d47f20e5b8c3d6a1f09e7b2c4d5a68',
+      total:'9 分', active:'4 分', start:'12/10 14:44', end:'—',
+      history:[ { t:'14:46', q:'migration 檔名要接著 0031 編號，還是改用時間戳？', a:'接著編號，用 0032', how:'改答', cls:'t-pri' },
+                { t:'14:50', q:'要不要順便刪掉 tickets.events_count 快取欄位？', a:'一起刪（lead 建議）', how:'照建議', cls:'t-ok' } ],
+      rounds:[ { n:1, t:'14:44', s:'讀 ticket #60、決策 D7–D9，列出 4 項計畫' }, { n:2, t:'14:46', s:'問 migration 編號，1 分鐘後拿到回答' },
+               { n:3, t:'14:49', s:'刪除 events_count 快取欄位，改寫 3 個測試' }, { n:4, t:'14:52', s:'新增 0032_drop_events_json.sql 與 rollback 腳本' },
+               { n:5, t:'14:53', s:'提問：舊的 tickets.events 欄位要保留多久' } ],
+      report:false,
+      files:[ { p:'migrations/0032_drop_events_json.sql', a:18, d:0 }, { p:'scripts/rollback_0032.py', a:64, d:0 }, { p:'app/models/ticket.py', a:3, d:27 },
+              { p:'app/services/timeline.py', a:12, d:41 }, { p:'tests/test_timeline_dual_write.py', a:88, d:0 }, { p:'docs/adr/0012-append-only-event-log-for-ticket-timeline.md', a:6, d:1 } ],
+      commits:[ { sha:'6c0e8b3', full:'6c0e8b3a91d47f20e5b8c3d6a1f09e7b2c4d5a68', msg:'drop tickets.events json column behind DUAL_WRITE flag', t:'14:52' },
+                { sha:'a19f2d4', full:'a19f2d4e0b7c63158d29fa4b6e1c0d3f7a8b9e21', msg:'add rollback script for migration 0032', t:'14:51' },
+                { sha:'e7b0c33', full:'e7b0c33f1d2a49865c7e0b3a2d1f4e5c6b7a8d90', msg:'remove events_count cache column', t:'14:49' } ],
+      states:[ { t:'14:43', s:'排隊中', note:'runner 空位已滿（runner_busy）', dot:t.neu }, { t:'14:44', s:'執行中', note:'runner-tpe-02', dot:t.run },
+               { t:'14:46', s:'等你回答', note:'問 migration 編號', dot:t.wait }, { t:'14:47', s:'執行中', note:'', dot:t.run },
+               { t:'14:53', s:'等你回答', note:'問舊欄位保留期', dot:t.wait } ] };
+    const F = { id:'9a6c3f2e', name:'events-api', status:'失敗', cls:'t-bad', statusNote:'13:58 結束', noteColor:t.mut,
+      tkLabel:'#60 時間軸改用事件表儲存', tkHref:'FTicket.dc.html', runner:'runner-tpe-01', deliv:'PR', pr:'沒有開（測試失敗）',
+      endTitle:'失敗：pytest 3 個失敗', endMeta:'13:58 結束', endBody:'cursor 在最後一頁的邊界差一，另有一個 kind 篩選的 KeyError。詳細輸出見下方完整報告。',
+      branch:'lead/60-events-api', base:'1e4b7c2', baseFull:'1e4b7c2d9a0f3e6b5c8d7a4f1e2b3c6d9a0e5f47', head:'9c1e4ab', headFull:'9c1e4ab2f7d03e5a8b6c1d9f0e2a4b7c3d5e8f10',
+      total:'21 分', active:'19 分', start:'12/10 13:37', end:'12/10 13:58', history:[],
+      rounds:[ { n:1, t:'13:39', s:'讀需求 v2，決定用 cursor 分頁（D6）' }, { n:2, t:'13:44', s:'實作 GET /tickets/:id/events' }, { n:3, t:'13:55', s:'cursor 編碼完成，開始跑測試' }, { n:4, t:'13:58', s:'3 個測試失敗，停止並寫報告' } ],
+      report:true,
+      files:[ { p:'app/api/events.py', a:142, d:0 }, { p:'app/services/timeline.py', a:38, d:61 }, { p:'tests/events/test_pagination.py', a:96, d:0 }, { p:'tests/timeline/test_api.py', a:24, d:18 } ],
+      commits:[ { sha:'9c1e4ab', full:'9c1e4ab2f7d03e5a8b6c1d9f0e2a4b7c3d5e8f10', msg:'events api with cursor pagination (tests failing)', t:'13:56' }, { sha:'3d82f0e', full:'3d82f0e6a1b4c7d9e2f5a8b0c3d6e9f1a4b7c0d2', msg:'read timeline from events table', t:'13:47' } ],
+      states:[ { t:'13:36', s:'排隊中', note:'', dot:t.neu }, { t:'13:37', s:'執行中', note:'runner-tpe-01', dot:t.run }, { t:'13:58', s:'失敗', note:'pytest 3 個失敗', dot:t.bad } ] };
+    const Q = { id:'2b7e9c14', name:'deps-audit', status:'排隊中', cls:'t-neu', statusNote:'runner 空位已滿（runner_busy）· 已用／上限需 #103 新增', noteColor:t.mut,
+      tkLabel:'— 沒有 ticket', tkHref:'#none', runner:'runner-tpe-01', deliv:'—', pr:'—',
+      branch:'lead/deps-audit-2026-12-10', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'—', headFull:'',
+      total:'4 分', active:'0 分', start:'—', end:'—', history:[], rounds:[], report:false, files:[], commits:[],
+      states:[ { t:'14:58', s:'排隊中', note:'runner_busy：runner-tpe-01 空位已滿（detail 的已用／上限需 #103 新增）', dot:t.neu } ] };
+    const R = { id:'7c2e41ab', name:'events-table-migration', status:'執行中', cls:'t-run', statusNote:'第 3 輪 · 14:58 起跑整合測試', noteColor:t.mut,
+      tkLabel:'#60 時間軸改用事件表儲存', tkHref:'FTicket.dc.html', runner:'runner-tpe-01', deliv:'—', pr:'—',
+      branch:'lead/60-events-table-migration-with-ulid-backfill', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'d41c7a0', headFull:'d41c7a0e93b25f6c18a4d7e0b2c9f3a6e5d1b874',
+      total:'38 分', active:'31 分', start:'12/10 14:24', end:'—', history:[],
+      rounds:[ { n:1, t:'14:26', s:'讀需求 v3 與 D7–D9，列出 6 項計畫' }, { n:2, t:'14:39', s:'建立 events 表 migration，22 個單元測試通過' }, { n:3, t:'14:58', s:'搬遷腳本完成，跑整合測試中' } ],
+      report:false,
+      files:[ { p:'migrations/0031_events.sql', a:46, d:0 }, { p:'app/models/event.py', a:52, d:0 }, { p:'scripts/backfill_events.py', a:118, d:0 }, { p:'tests/events/test_migration.py', a:134, d:0 } ],
+      commits:[ { sha:'d41c7a0', full:'d41c7a0e93b25f6c18a4d7e0b2c9f3a6e5d1b874', msg:'backfill script for events table (dry-run ok)', t:'14:57' },
+                { sha:'5b9e2c1', full:'5b9e2c1d7a03f84e6b2c9d1a0f5e7b3c8d4a6e92', msg:'add events table migration 0031', t:'14:38' } ],
+      states:[ { t:'14:23', s:'排隊中', note:'runner 空位已滿（runner_busy）', dot:t.neu }, { t:'14:24', s:'執行中', note:'runner-tpe-01', dot:t.run } ] };
+    const P = { id:'3f9d0b62', name:'timeline-api', status:'等額度', cls:'t-warn', statusNote:'額度用完（quota）· 重設時間需 #103 新增', noteColor:t.warn,
+      tkLabel:'#60 時間軸改用事件表儲存', tkHref:'FTicket.dc.html', runner:'runner-tpe-02', deliv:'—', pr:'—',
+      branch:'lead/60-timeline-api', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'8b3f1c6', headFull:'8b3f1c6a2d9e07f45b1c8a3d6e0f2b9c7a4d5e13',
+      total:'52 分', active:'24 分', start:'12/10 14:10', end:'—', history:[],
+      rounds:[ { n:1, t:'14:21', s:'定義 API 介面與回應格式' }, { n:2, t:'14:44', s:'分頁 cursor 實作到一半' }, { n:3, t:'14:44', s:'收到額度用完的回報，開始等額度' } ],
+      report:false,
+      files:[ { p:'app/api/timeline.py', a:88, d:12 }, { p:'app/schemas/timeline.py', a:41, d:0 }, { p:'tests/timeline/test_api_contract.py', a:57, d:0 } ],
+      commits:[ { sha:'8b3f1c6', full:'8b3f1c6a2d9e07f45b1c8a3d6e0f2b9c7a4d5e13', msg:'wip: timeline cursor pagination', t:'14:43' },
+                { sha:'2e7a9d0', full:'2e7a9d0c4b6f18e3a5d2c9b7e0f1a4d6c8b3e5f2', msg:'timeline api schema and contract tests', t:'14:22' } ],
+      states:[ { t:'14:09', s:'排隊中', note:'', dot:t.neu }, { t:'14:10', s:'執行中', note:'runner-tpe-02', dot:t.run },
+               { t:'14:44', s:'等額度', note:'quota · 重設時間需 #103 新增', dot:t.warn } ] };
+    const D = { id:'6e3b2d98', name:'restic-backup', status:'完成', cls:'t-ok', statusNote:'12/09 02:55 結束', noteColor:t.mut,
+      tkLabel:'#55 每日備份改用 restic', tkHref:'FTicket.dc.html', runner:'runner-gcp-01', deliv:'PR', pr:'PR #224（已合併）',
+      branch:'lead/55-restic-backup', base:'7d3a0e9', baseFull:'7d3a0e9b5c2f41a8e6d3b0c9f7a2e4d1b8c5a063', head:'e81b0d4', headFull:'e81b0d4f6a3c92e7b5d1a0c8f4e2b9d7a3c6e5f1',
+      total:'24 分', active:'20 分', start:'12/09 02:31', end:'12/09 02:55', history:[],
+      rounds:[ { n:1, t:'02:32', s:'讀 ticket #55，列出 4 項計畫' }, { n:2, t:'02:40', s:'改用 restic 並設定保留策略' }, { n:3, t:'02:55', s:'測試還原成功，開 PR' } ],
+      report:true, repMeta:'Markdown · 12/09 02:55 產生 · 2.6 KB',
+      files:[ { p:'scripts/backup/restic-backup.sh', a:74, d:0 }, { p:'scripts/backup/rsync-backup.sh', a:0, d:58 }, { p:'systemd/restic-backup.service', a:14, d:0 },
+              { p:'systemd/restic-backup.timer', a:9, d:0 }, { p:'docs/runbook/backup-restore.md', a:46, d:12 }, { p:'tests/backup/test_restore_drill.sh', a:38, d:0 } ],
+      commits:[ { sha:'e81b0d4', full:'e81b0d4f6a3c92e7b5d1a0c8f4e2b9d7a3c6e5f1', msg:'restore drill script and runbook', t:'02:54' },
+                { sha:'1a6c9f3', full:'1a6c9f3e8d2b07c5a4f1e9d3b6c0a8e2f5d7b4c1', msg:'switch daily backup from rsync to restic', t:'02:41' } ],
+      states:[ { t:'02:30', s:'排隊中', note:'', dot:t.neu }, { t:'02:31', s:'執行中', note:'runner-gcp-01', dot:t.run }, { t:'02:55', s:'完成', note:'PR #224 已開，之後已合併', dot:t.ok } ] };
+    const C = { id:'c27f1a90', name:'deps-bump', status:'取消', cls:'t-neu', statusNote:'取消原因：user', noteColor:t.mut,
+      tkLabel:'— 沒有 ticket', tkHref:'#none', runner:'runner-tpe-02', deliv:'—', pr:'—',
+      branch:'lead/deps-bump-2026-12', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'—', headFull:'',
+      total:'1 分', active:'0 分', start:'12/09 11:19', end:'12/09 11:20', history:[],
+      rounds:[ { n:1, t:'11:20', s:'取消（user）' } ],
+      report:false, noRepSub:'取消原因：user。取消的工作沒有結果，所以沒有完整報告。', chgEmpty:'取消前沒有任何變更。',
+      files:[], commits:[],
+      states:[ { t:'11:19', s:'排隊中', note:'', dot:t.neu }, { t:'11:19', s:'執行中', note:'runner-tpe-02', dot:t.run },
+               { t:'11:20', s:'取消', note:'user', dot:t.neu } ] };
+    const I = { id:'4e1d7a25', name:'disk-usage-report', status:'中斷', cls:'t-bad', statusNote:'14:31 結束 · runner_offline', noteColor:t.mut,
+      tkLabel:'— 沒有 ticket', tkHref:'#none', runner:'runner-gcp-01', deliv:'—', pr:'—',
+      endTitle:'中斷：runner 離線超過 10 分鐘', endMeta:'14:31 · runner_offline',
+      endBody:'runner-gcp-01 在 14:21 離線，離線滿 10 分鐘後，這台已接手的工作改成中斷。另一種中斷是 runner 重新連線時沒有回報這個工作（missing_on_runner）。之後若收到 runner 遲到的結果，會補上交付。',
+      branch:'lead/disk-usage-report', base:'4f2a9d1', baseFull:'4f2a9d1c8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39', head:'c5e2a17', headFull:'c5e2a17b3d90f4e6a1c8b2d7e0f5a9c3b6d4e182',
+      total:'19 分', active:'9 分', start:'12/10 14:12', end:'12/10 14:31', history:[],
+      rounds:[ { n:1, t:'14:13', s:'列出要統計的目錄與輸出格式' }, { n:2, t:'14:19', s:'統計腳本寫到一半' } ],
+      report:false, noRepSub:'中斷時沒有結果，所以沒有完整報告。',
+      files:[ { p:'scripts/disk_usage_report.py', a:31, d:0 } ],
+      commits:[ { sha:'c5e2a17', full:'c5e2a17b3d90f4e6a1c8b2d7e0f5a9c3b6d4e182', msg:'wip: disk usage report script', t:'14:18' } ],
+      states:[ { t:'14:11', s:'排隊中', note:'', dot:t.neu }, { t:'14:12', s:'執行中', note:'runner-gcp-01', dot:t.run },
+               { t:'14:31', s:'中斷', note:'runner_offline：runner 離線超過 10 分鐘', dot:t.bad } ] };
+    const T = { id:'b9f30c48', name:'nightly-e2e-flaky-hunt', status:'逾時', cls:'t-bad', statusNote:'12/09 21:41 結束 · timeout', noteColor:t.mut,
+      tkLabel:'— 沒有 ticket', tkHref:'#none', runner:'runner-tpe-01', deliv:'—', pr:'—',
+      endTitle:'逾時：實際執行時間到達上限 6 小時', endMeta:'21:41 · timeout',
+      endBody:'累計實際執行時間達到上限（預設 6 小時，最多可設 24 小時）。等你回答、等額度、等 runner 重連的時間不算在內。',
+      branch:'lead/nightly-e2e-flaky-hunt', base:'7d3a0e9', baseFull:'7d3a0e9b5c2f41a8e6d3b0c9f7a2e4d1b8c5a063', head:'f2a8c61', headFull:'f2a8c61d4e07b39a5c1f8e2d6b0a4c7e3f9d5b28',
+      total:'6 時 1 分', active:'6 時', start:'12/09 15:40', end:'12/09 21:41', history:[],
+      rounds:[ { n:1, t:'15:42', s:'e2e 全套跑 20 次，記下不穩定的測試' }, { n:2, t:'17:30', s:'找到 2 個不穩定的測試，開始逐一重現' }, { n:3, t:'20:10', s:'重現 test_upload_resume，還在找原因' } ],
+      report:false, noRepSub:'逾時時沒有結果，所以沒有完整報告。',
+      files:[ { p:'tests/e2e/test_upload_resume.py', a:12, d:4 } ],
+      commits:[ { sha:'f2a8c61', full:'f2a8c61d4e07b39a5c1f8e2d6b0a4c7e3f9d5b28', msg:'e2e: log retries for upload resume', t:'19:48' } ],
+      states:[ { t:'15:39', s:'排隊中', note:'', dot:t.neu }, { t:'15:40', s:'執行中', note:'runner-tpe-01', dot:t.run },
+               { t:'21:41', s:'逾時', note:'timeout：實際執行時間到達 6 小時上限', dot:t.bad } ] };
+    const base = ({ failed:F, queued:Q, running:R, waiting_quota:P, done:D, cancelled:C, interrupted:I, timed_out:T })[kind] || W;
+    const j = Object.assign({ endTitle:'', endMeta:'', endBody:'' }, base);
+    const lastDot = { failed:t.bad, running:t.run, waiting_quota:t.warn, done:t.ok, cancelled:t.neu, interrupted:t.bad, timed_out:t.bad }[kind] || t.wait;
+    j.rounds = j.rounds.map((r, i, a) => Object.assign({}, r, { dot: i === a.length - 1 ? lastDot : t.line2 }));
+    const noTicket = kind === 'queued' || kind === 'cancelled' || kind === 'interrupted' || kind === 'timed_out';
+    const t60 = [ { id:'7c2e41ab', name:'events-table-migration', st:'執行中', cls:'t-run' }, { id:'3f9d0b62', name:'timeline-api', st:'等額度', cls:'t-warn' }, { id:'b81e5c07', name:'legacy-cleanup', st:'等你回答', cls:'t-wait' }, { id:'9a6c3f2e', name:'events-api', st:'失敗', cls:'t-bad' } ];
+    const sibs = kind === 'done' ? [] : t60.filter(b => b.id !== j.id);
+    const optList = [ ['保留 14 天，期間雙寫', '14 天後由 #64 的維運排程刪除欄位', true], ['保留 7 天', '雙寫期間縮短一半', false], ['搬完立刻刪', '回滾到 v2026.12.08 會讀不到時間軸', false], ['不刪，只停止寫入', '欄位留著當備份，之後再決定', false] ];
+    const opts = optList.map(([label, desc, rec], i) => { const on = s.pick === i; return { label, desc, rec, on: on ? 'true' : 'false', pick: () => { if (!viewer) this.setState({ pick: i }); },
+      bd: on && !viewer ? t.pri : t.line, bg: on && !viewer ? t.hl : t.card, ring: on && !viewer ? '5px solid ' + t.pri : '1.5px solid ' + t.line2, op: viewer ? '0.7' : '1' }; });
+    const seg = (cur, v, label, set) => { const on = cur === v; return { label, on: on ? 'true' : 'false', pick: set, bg: on ? t.hl : 'transparent', fg: on ? t.priTx : t.mut }; };
+    const roleOpts = [['owner','owner'],['viewer','viewer（唯讀）']].map(([v, l]) => seg(role, v, l, () => this.setState({ role: v })));
+    const add = j.files.reduce((x, f) => x + f.a, 0), del = j.files.reduce((x, f) => x + f.d, 0);
+    const fs = s.fs && j.report;
+    const fx = (c) => c ? 'flex' : 'none', bl = (c) => c ? 'block' : 'none';
+    return { vars, themeOpts, roleOpts, strip: this.strip(t, 'three'), j, opts,
+      crumb: st === 'error' ? 'f00dbabe' : st === 'loading' ? '…' : j.id,
+      okD: fx(st === 'ok'), loadD: fx(st === 'loading'), nfD: fx(st === 'error'),
+      qD: base === W ? 'block' : 'none', failD: j.endTitle ? 'block' : 'none', pauseD: kind === 'waiting_quota' ? 'block' : 'none',
+      ownerD: fx(!viewer), viewerD: fx(viewer), ownerInline: viewer ? 'none' : 'inline-flex', viewerStr: viewer ? 'true' : 'false',
+      picked: optList[s.pick][0],
+      histCount: j.history.length ? j.history.length + ' 則' : '', histEmptyD: bl(!j.history.length),
+      roundCount: j.rounds.length ? j.rounds.length + ' 輪' : '還沒開始', 
+      repD: bl(j.report), repNoneD: fx(!j.report), repBtnD: j.report ? 'inline-flex' : 'none', repMeta: j.report ? (j.repMeta || 'Markdown · 13:58 產生 · 4.2 KB') : '',
+      repFailD: bl(kind !== 'done'), repOkD: bl(kind === 'done'),
+      repNoneTitle: j.noRepTitle || '完成後才會有完整報告', repNoneSub: j.noRepSub || '工作還在進行，目前的進度請看上方「每一輪進度」。',
+      fsLabel: fs ? '關閉全螢幕' : '全螢幕', toggleFs: () => this.setState({ fs: !s.fs }),
+      fsPos: fs ? 'fixed' : 'relative', fsInset: fs ? '24px' : 'auto', fsZ: fs ? '50' : 'auto', fsRad: fs ? '8px' : '8px', fsMaxH: fs ? 'none' : '420px', scrimD: bl(fs),
+      chgSum: j.files.length ? j.files.length + ' 個檔案 · +' + add + ' −' + del + ' · ' + j.commits.length + ' 個 commit' : '', chgD: bl(j.files.length), chgEmptyD: bl(!j.files.length), chgEmptyText: j.chgEmpty || '還沒有任何變更。',
+      sibD: noTicket ? 'none' : 'block',
+      sibs, sibEmptyD: bl(!sibs.length),
+      sk8: ['60%','80%','50%','70%','65%','85%','55%','75%'].map(w => ({ w })),
+      branchSpan: m ? '1' : '2', asideMax: m ? 'none' : '340px', pad: m ? '12px 12px 32px' : '16px 24px 40px', dFlex: m ? 'none' : 'flex' };
+  }
+}
+</script>
+</body>
+</html>

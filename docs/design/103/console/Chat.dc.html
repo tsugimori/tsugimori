@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>聊天室</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.ch a{color:var(--priTx);text-decoration:none}.ch a:hover{text-decoration:underline}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 12px/20px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}.t-out{color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}.brk{overflow-wrap:anywhere;word-break:break-all}
+.cd{font:400 11px/16px var(--mono);color:var(--mut)}
+.bt{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.bt:hover{background:var(--hover);text-decoration:none}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}.bt-pri:hover{background:var(--priHover)}.bt:disabled{color:var(--mut);cursor:default;background:var(--card)}
+.lk{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:var(--priTx);font:500 13px/20px var(--sans);cursor:pointer;white-space:nowrap}.lk:hover{text-decoration:underline}
+.ib{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex:0 0 24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--mut);cursor:pointer}.ib:hover{background:var(--hover);color:var(--fg)}
+.pn{border:1px solid var(--line);border-radius:8px;background:var(--card);overflow:hidden;min-width:0}.ph{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}.ph h2{margin:0;font:600 14px/20px var(--sans)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+.hd{font:500 11px/16px var(--sans);color:var(--mut)}
+.in{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;box-sizing:border-box;border:1px solid var(--line2);border-radius:6px;background:var(--field);color:var(--fg);font:400 12px/16px var(--sans);min-width:0}
+.in input{border:0;outline:0;background:transparent;color:var(--fg);font:inherit;width:100%;min-width:0;padding:0}
+.rm{display:flex;flex-direction:column;gap:2px;padding:9px 14px;border-top:1px solid var(--line);color:var(--fg);text-decoration:none}.ch a.rm{color:var(--fg)}.ch a.rm:hover{text-decoration:none;background:var(--hover)}
+.av{flex:0 0 32px;width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font:600 13px/16px var(--sans)}
+.sd{display:grid;grid-template-columns:76px minmax(0,1fr);gap:4px 12px;padding:10px 14px;margin:0;font:400 13px/20px var(--sans)}.sd dt{color:var(--mut)}.sd dd{margin:0;min-width:0}
+.ch button:focus-visible,.ch a:focus-visible,.ch input:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+.spin{animation:ch-spin 0.8s linear infinite;flex:0 0 auto}@keyframes ch-spin{to{transform:rotate(360deg)}}
+.bt-pri:disabled{border-color:var(--line2)}.bt-pri:disabled:hover{background:var(--card)}
+.bt-pri[aria-busy="true"]:disabled,.bt-pri[aria-busy="true"]:disabled:hover{background:var(--pri);border-color:var(--pri);color:var(--priOn);opacity:0.8}
+.ferr{align-items:flex-start;flex-wrap:wrap;gap:6px 10px;padding:8px 10px;border:1px solid var(--bad);border-radius:6px;background:var(--badBg);font:400 12px/18px var(--sans);color:var(--fg)}
+.cta{flex:1;min-width:0;box-sizing:border-box;resize:none;margin:0;padding:8px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--field);color:var(--fg);font-family:var(--sans)}
+.cta::placeholder{color:var(--mut);opacity:1}.cta:disabled{background:var(--hover);color:var(--mut);cursor:default}
+.ch textarea:focus-visible{outline:1px solid var(--pri);outline-offset:1px;border-color:var(--pri)}
+.ch kbd{display:inline-block;padding:0 4px;border:1px solid var(--line2);border-radius:4px;background:var(--hover);color:var(--fg);font:500 11px/16px var(--sans)}
+.src{font:400 11px/16px var(--sans);color:var(--mut)}
+.nd{display:inline-flex;align-items:center;height:16px;padding:0 5px;border-radius:4px;font:500 10px/16px var(--sans);color:var(--wait);background:var(--waitBg);white-space:nowrap;vertical-align:middle}
+.bt-bad{color:var(--bad)}
+.bt-danger{background:var(--bad);border-color:var(--bad);color:var(--card)}.bt-danger:hover{background:var(--bad);opacity:0.9}
+.lk:disabled{color:var(--mut);cursor:default;text-decoration:none}
+.sw{position:relative;display:inline-flex;align-items:center;width:36px;height:20px;flex:0 0 36px;padding:0;border:0;border-radius:10px;cursor:pointer}.sw:disabled{cursor:default;opacity:0.6}
+.sw span{position:absolute;top:2px;width:16px;height:16px;border-radius:50%;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,0.25)}
+.xp{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:0 14px;border:0;background:transparent;color:var(--fg);font:500 12px/18px var(--sans);cursor:pointer;text-align:left}.xp:hover{background:var(--hover)}
+.sm{display:grid;grid-template-columns:64px minmax(0,1fr);gap:2px 10px;margin:0;font:400 12px/18px var(--sans)}.sm dt{color:var(--mut)}.sm dd{margin:0;min-width:0}
+</style>
+</helmet>
+<dc-import name="Shell" current="chats" mobile="{{m}}" theme="{{theme}}" pending="{{pendingNum}}" min-h="100vh" hint-size="100%,3000px">
+<main class="ch" style="box-sizing:border-box;width:100%;padding:{{pad}};display:flex;flex-direction:column;gap:{{gap}};font:400 13px/20px var(--sans)">
+
+  <div style="display:{{titleD}};flex-wrap:wrap;align-items:baseline;gap:2px 12px">
+    <h1 style="margin:0;font:600 20px/28px var(--sans)">聊天室</h1>
+    <span style="font:400 12px/16px var(--sans);color:var(--mut)">{{updated}}</span>
+  </div>
+
+  <sc-if value="{{noRooms}}" hint-placeholder-val="{{ false }}">
+    <section class="pn emp" style="padding:72px 24px;gap:12px">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      <h2 style="margin:0;font:600 16px/24px var(--sans);color:var(--fg)">還沒有聊天室</h2>
+      <p style="margin:0;max-width:480px">把機器人加進 Telegram 或 LINE 群組，或直接私訊它。收到第一則訊息後，聊天室就會出現在這裡。</p>
+      <p style="margin:0;font-size:12px">訊息有進來卻沒出現？到 <a href="Main.dc.html">總覽</a> 看平台連線狀態。</p>
+    </section>
+  </sc-if>
+
+  <sc-if value="{{hasRooms}}" hint-placeholder-val="{{ true }}">
+  <div style="display:grid;grid-template-columns:{{cols}};grid-template-rows:{{gridRows}};height:{{gridH}};gap:16px;align-items:{{gridAlign}}">
+
+    <aside class="pn" aria-label="聊天室清單" style="display:{{listD}};flex-direction:column">
+      <div style="display:flex;flex-direction:column;gap:8px;padding:10px 14px">
+        <label class="in" style="height:{{inH}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg><input aria-label="搜尋聊天室" placeholder="搜尋名稱、主題或 ID…"></label>
+        <div style="display:flex;align-items:center;gap:6px;font:400 12px/16px var(--sans);color:var(--mut)"><span>依最近活動排序</span><span style="flex:1"></span><span>{{roomCount}}</span></div>
+      </div>
+      <sc-if value="{{listLoading}}" hint-placeholder-val="{{ false }}">
+        <div aria-busy="true" aria-label="載入中"><sc-for list="{{skRooms}}" as="k" hint-placeholder-count="8"><div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-top:1px solid var(--line)"><span class="sk" style="width:{{k.w}}"></span><span class="sk" style="width:80%;height:10px"></span></div></sc-for></div>
+      </sc-if>
+      <sc-for list="{{rooms}}" as="r" hint-placeholder-count="8"><a class="rm" href="{{r.href}}" onClick="{{r.pick}}" aria-current="{{r.cur}}" style="background:{{r.bg}};padding-top:{{r.py}};padding-bottom:{{r.py}}">
+        <span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="dot" title="{{r.actTitle}}" style="background:{{r.dot}};box-shadow:{{r.ring}}"></span><span class="tr1" style="font-weight:600;min-width:0;color:{{r.nameFg}}">{{r.name}}</span><span class="tg t-warn" title="待核准 {{r.pend}} 項" aria-label="待核准 {{r.pend}} 項" style="display:{{r.pendD}};height:18px;padding:0 5px;font-size:11px;line-height:18px">{{r.pend}}</span><span class="tg t-out" title="主題：{{r.topic}}" style="display:{{r.topicD}};height:18px;font-size:11px;line-height:18px">{{r.topic}}</span><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut);white-space:nowrap">{{r.act}}</span></span>
+        <span style="display:flex;align-items:center;gap:6px;min-width:0;padding-left:14px"><span class="tr1" style="flex:1;min-width:0;font:400 12px/18px var(--sans);color:var(--mut)">{{r.preview}}</span><span class="tg t-neu" style="height:18px;font-size:11px;line-height:18px">{{r.pf}}</span></span>
+      </a></sc-for>
+      <div style="display:{{moreD}};align-items:center;justify-content:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);font:400 12px/16px var(--sans);color:var(--mut)">{{moreText}}</div>
+    </aside>
+
+    <section class="pn" aria-label="{{centerAria}}" style="display:{{centerD}};flex-direction:column;overflow:clip;border-radius:{{secR}}">
+
+      <sc-if value="{{noSel}}" hint-placeholder-val="{{ false }}">
+        <div class="emp" style="padding:160px 24px;gap:12px">
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 9h8M8 13h5"></path></svg>
+          <span style="font:500 15px/22px var(--sans);color:var(--fg)">選擇聊天室以查看訊息與任務</span>
+          <span>從左邊清單挑一個聊天室，就能看到完整對話、每則訊息的觸發原因和它觸發的任務。</span>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{centerLoading}}" hint-placeholder-val="{{ false }}">
+        <div aria-busy="true" aria-label="載入中">
+          <div style="display:flex;flex-direction:column;gap:8px;padding:14px;border-bottom:1px solid var(--line)"><span class="sk" style="width:180px;height:16px"></span><span class="sk" style="width:260px;height:10px"></span></div>
+          <div style="display:flex;gap:16px;padding:12px 14px;border-bottom:1px solid var(--line)"><span class="sk" style="width:64px"></span><span class="sk" style="width:56px"></span></div>
+          <sc-for list="{{skMsgs}}" as="k" hint-placeholder-count="8"><div style="display:flex;gap:10px;padding:12px 14px"><span class="sk" style="flex:0 0 32px;width:32px;height:32px;border-radius:50%"></span><span style="flex:1;display:flex;flex-direction:column;gap:8px;padding-top:2px"><span class="sk" style="width:120px"></span><span class="sk" style="width:{{k.w}}"></span><span class="sk" style="width:110px;height:16px"></span></span></div></sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{hasRoom}}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;align-items:center;gap:6px;padding:{{hdrPad}};border-bottom:1px solid var(--line)">
+          <button type="button" onClick="{{back}}" aria-label="返回聊天室清單" style="display:{{backD}};width:44px;height:44px;flex:0 0 44px;border:0;border-radius:6px;background:transparent;color:var(--fg);align-items:center;justify-content:center;cursor:pointer"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0"><h2 class="tr1" style="margin:0;font:600 16px/24px var(--sans);min-width:0">{{room.name}}</h2><span class="tg t-out" title="主題：{{room.topic}}" style="display:{{room.topicD}}">{{room.topic}}</span><span class="tg t-neu">{{room.pf}}</span></div>
+            <span class="tr1" style="font:400 12px/16px var(--sans);color:var(--mut)">{{room.sub}}</span>
+          </div>
+          <button type="button" class="bt" onClick="{{openDetails}}" aria-expanded="{{detailsOpenAttr}}" style="display:{{detBtnD}};height:36px;padding:0 12px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>詳情<span class="tg t-warn" style="display:{{detBadgeD}};height:16px;padding:0 5px;font-size:11px;line-height:16px" aria-label="待核准 {{detBadge}} 項">{{detBadge}}</span></button>
+        </div>
+
+        <div role="tablist" aria-label="內容" style="display:{{tabsD}};gap:4px;padding:0 {{tabPadX}};border-bottom:1px solid var(--line)">
+          <sc-for list="{{tabs}}" as="t" hint-placeholder-count="2"><button type="button" role="tab" aria-selected="{{t.sel}}" onClick="{{t.pick}}" style="display:inline-flex;align-items:center;gap:6px;height:44px;padding:0 10px;border:0;border-bottom:2px solid {{t.bd}};margin-bottom:-1px;background:transparent;color:{{t.fg}};font:500 13px/20px var(--sans);font-weight:{{t.fw}};cursor:pointer">{{t.label}}<span style="font:500 12px/16px var(--sans);color:var(--mut)">{{t.n}}</span></button></sc-for>
+        </div>
+
+        <sc-if value="{{showErr}}" hint-placeholder-val="{{ false }}">
+          <div style="padding:16px 14px 8px">
+            <div role="alert" style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg);font:400 13px/20px var(--sans)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>
+              <div style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:4px">
+                <div style="font-weight:600;color:var(--bad)">這個聊天室的訊息載入失敗</div>
+                <div>後台服務暫時沒有回應，可能正在重新啟動。聊天室清單還是可以用；通常一分鐘內會恢復，請稍後按「重試」。</div>
+                <div><button type="button" class="lk" onClick="{{toggleErrDetail}}" aria-expanded="{{errDetailOpen}}" style="font-size:12px;color:var(--fg)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{errDetailRot}}"><path d="m9 6 6 6-6 6"></path></svg>技術細節</button></div>
+                <dl style="display:{{errDetailD}};grid-template-columns:72px minmax(0,1fr);gap:2px 12px;margin:0;font:400 12px/18px var(--sans)">
+                  <dt style="color:var(--mut)">請求</dt><dd class="brk" style="margin:0"><span class="mono">GET https://ops.example.tw/api/chats/telegram/-1001882736451/messages?topic=412&amp;limit=20&amp;include=tasks,triggers</span></dd>
+                  <dt style="color:var(--mut)">錯誤代碼</dt><dd style="margin:0"><span class="mono">503 Service Unavailable</span> · 已自動重試 3 次</dd>
+                  <dt style="color:var(--mut)">request id</dt><dd class="brk" style="margin:0"><span class="mono">01JEX7C9F2M4P8R1T6V3W5Y0QA</span></dd>
+                  <dt style="color:var(--mut)">時間</dt><dd style="margin:0">12/10 15:02:11 · 台北</dd>
+                </dl>
+              </div>
+              <div style="display:flex;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+            </div>
+          </div>
+          <div class="emp" style="padding:24px 16px 48px">訊息、任務和右側的聊天室詳情都需要這份資料，恢復後會一起顯示。</div>
+        </sc-if>
+
+        <div style="display:{{msgTabD}};flex-direction:column;height:{{wrapH}}">
+          <div style="flex:{{listFlex}};min-height:0;overflow:{{listOv}};display:flex;flex-direction:column;justify-content:flex-end">
+            <sc-if value="{{emptyMsgs}}" hint-placeholder-val="{{ false }}">
+              <div class="emp" style="padding:120px 24px;gap:12px">
+                <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                <span style="font:500 15px/22px var(--sans);color:var(--fg)">這個聊天室還沒有訊息</span>
+                <span style="max-width:440px">機器人 12/10 14:51 加入這個群組，之後收到的訊息、觸發原因和任務都會出現在這裡。加入之前的訊息平台不會送過來。</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{showMsgs}}" hint-placeholder-val="{{ true }}">
+              <div style="display:{{loadD}};flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 10px;padding:12px 14px 4px">
+                <button type="button" class="bt"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m18 15-6-6-6 6"></path></svg>載入更早的訊息</button>
+                <span style="font:400 12px/16px var(--sans);color:var(--mut)">顯示最近 20 則 · 共 {{msgTotal}} 則</span>
+              </div>
+              <div style="display:flex;flex-direction:column;padding-bottom:8px">
+              <sc-for list="{{items}}" as="x" hint-placeholder-count="22">
+            <div style="display:{{x.sepD}};align-items:center;gap:12px;padding:12px 14px 4px;font:500 12px/16px var(--sans);color:var(--mut)"><span style="flex:1;height:1px;background:var(--line)"></span>{{x.sep}}<span style="flex:1;height:1px;background:var(--line)"></span></div>
+            <article aria-label="{{x.aria}}" style="display:{{x.msgD}};gap:10px;padding:{{msgPad}}">
+              <span class="av" aria-hidden="true" style="background:{{x.avBg}};color:{{x.avFg}}">{{x.av}}</span>
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+                <div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px">
+                  <b style="display:{{x.plainD}};font-weight:600">{{x.who}}</b>
+                  <button type="button" class="lk" onClick="{{x.togglePop}}" aria-expanded="{{x.popOpen}}" aria-label="{{x.popAria}}" style="display:{{x.personD}};font-weight:600;color:var(--fg)">{{x.who}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{x.popRot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <span class="tg t-pri" style="display:{{x.botD}};height:18px;font-size:11px;line-height:18px">機器人</span>
+                  <time style="font:400 12px/16px var(--sans);color:var(--mut)">{{x.time}}</time>
+                  <span class="tg t-out" style="display:{{x.sentD}};height:18px;font-size:11px;line-height:18px"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"></path><path d="M22 2 11 13"></path></svg>{{x.sentLab}}</span>
+                  <span style="display:{{x.fwdD}};align-items:center;gap:4px;font:400 12px/16px var(--sans);color:var(--mut)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 17 5-5-5-5"></path><path d="M4 18v-2a4 4 0 0 1 4-4h12"></path></svg>轉傳自 {{x.fwd}}</span>
+                </div>
+                <div style="display:{{x.popD}};flex-direction:column;gap:6px;max-width:460px;padding:10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--card);box-shadow:0 6px 16px -6px rgba(17,13,15,0.18)">
+                  <span style="display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px"><b style="font:600 13px/20px var(--sans)">{{x.pm.title}}</b><span style="font:400 12px/18px var(--sans);color:var(--mut)">{{x.pm.meta}}</span></span>
+                  <ul style="display:{{x.pm.listD}};flex-direction:column;gap:4px;margin:0;padding:0 0 0 18px;font:400 13px/20px var(--sans)"><sc-for list="{{x.pm.items}}" as="n" hint-placeholder-count="2"><li>{{n.text}}</li></sc-for></ul>
+                  <span style="display:{{x.pm.noneD}};font:400 12px/18px var(--sans);color:var(--mut)">還沒有個人記憶</span>
+                </div>
+                <div class="tr1" style="display:{{x.quoteD}};padding:3px 8px;border-radius:6px;background:var(--hover);font:400 12px/18px var(--sans);color:var(--mut);max-width:560px">回覆 {{x.quoteWho}}：{{x.quote}}</div>
+                <div style="display:{{x.textDisp}};-webkit-line-clamp:{{x.clamp}};-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;color:{{x.textFg}};font-style:{{x.fs}}">{{x.text}}</div>
+                <div style="display:{{x.longD}}"><button type="button" class="lk" onClick="{{x.toggleLong}}" aria-expanded="{{x.longOpen}}" style="font-size:12px">{{x.longLabel}}</button></div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px">
+                  <span class="tg {{x.tagCls}}" style="display:{{x.tagD}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:{{x.hitD}}"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"></path></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="display:{{x.skipD}}"><circle cx="12" cy="12" r="9"></circle><path d="M5.6 5.6l12.8 12.8"></path></svg>{{x.tagText}}</span>
+                  <code class="cd" style="display:{{x.tagD}}">{{x.code}}</code>
+                  <span style="display:{{x.botNoteD}};font:400 12px/16px var(--sans);color:var(--mut)">{{x.botNote}} <a href="TaskMain.dc.html" class="mono">{{x.fromTask}}</a></span>
+                  <button type="button" class="lk" onClick="{{x.toggleRaw}}" aria-expanded="{{x.rawOpen}}" style="font-size:12px;color:var(--mut);min-height:{{lkH}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"></path></svg>{{x.rawLabel}}</button>
+                  <button type="button" class="lk" onClick="{{x.rt.click}}" disabled="{{x.rt.dis}}" aria-busy="{{x.rt.busy}}" title="{{x.rt.title}}" style="display:{{x.rt.btnD}};font-size:12px;min-height:{{lkH}}"><svg class="spin" style="display:{{x.rt.spinD}}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"></path></svg><svg style="display:{{x.rt.iconD}}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path></svg>{{x.rt.label}}</button>
+                  <span class="tg t-ok" style="display:{{x.rt.doneD}};height:18px;font-size:11px;line-height:18px">{{x.rt.done}}</span>
+                </div>
+                <div style="display:{{x.rt.manD}};flex-wrap:wrap;align-items:center;gap:4px 8px">
+                  <span class="tg t-pri"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"></path></svg>已觸發 · owner 重新觸發</span>
+                  <code class="cd">manual</code><span class="nd">暫定・需 #103 新增</span>
+                  <span class="tg t-warn" style="display:{{x.rt.ownerD}};height:18px;font-size:11px;line-height:18px">owner 授權</span>
+                </div>
+                <div style="display:{{x.rt.noteD}};flex-direction:column;gap:2px;max-width:560px;padding:6px 10px;border-radius:6px;background:var(--hover);font:400 12px/18px var(--sans);color:var(--mut)">
+                  <span>{{x.rt.who}}</span>
+                  <span>觸發原因會記為 <code class="cd">manual</code>（暫定・需 #103 新增）<span style="display:{{x.rt.ownerTxtD}}">；聊天室不在白名單，這一次由 owner 授權</span></span>
+                  <span style="display:{{x.rt.lineD}};color:var(--warn)">LINE 回覆權杖已過期，回覆會改用推播（可能計費或需要核准）</span>
+                </div>
+                <div role="alert" class="ferr" style="display:{{x.rt.errD}};max-width:560px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:2px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;color:var(--bad)">重新觸發的任務失敗</b><span>任務 <a href="TaskMain.dc.html" class="mono">{{x.rt.failTask}}</a> 的 error：<code class="cd" style="color:var(--fg)">authentication_failed</code></span><span class="src">可以再重新觸發一次；網頁錯誤代碼（暫定）</span></span></div>
+                <div style="display:{{x.rawD}};flex-direction:column;border:1px solid var(--line);border-radius:6px;background:var(--code);overflow:hidden">
+                  <div style="display:flex;align-items:center;gap:8px;padding:4px 4px 4px 10px;border-bottom:1px solid var(--line)"><span class="hd">{{x.rawHd}}</span><span style="flex:1"></span><button type="button" class="ib" aria-label="複製原文 JSON"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></div>
+                  <pre style="margin:0;padding:8px 10px;overflow-x:auto;font:400 12px/18px var(--mono);color:var(--fg)">{{x.raw}}</pre>
+                </div>
+                <div style="display:{{x.taskD}};flex-direction:column;margin-top:2px;border:1px solid var(--line);border-radius:8px;background:var(--bg);min-width:0">
+                  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:7px 10px">
+                    <span class="tg {{x.task.cls}}">{{x.task.st}}</span>
+                    <span class="tg t-warn" style="display:{{x.task.waitD}}">等核准 1</span>
+                    <a href="TaskMain.dc.html" class="mono" title="{{x.task.id}}">{{x.task.id}}</a>
+                    <span style="font:400 12px/18px var(--sans);color:var(--mut)">{{x.task.meta}}</span>
+                    <span style="display:{{x.task.tokD}};font:400 12px/18px var(--sans);color:var(--mut)">{{x.task.tok}}</span>
+                    <span style="flex:1"></span>
+                    <button type="button" class="lk" onClick="{{x.task.toggle}}" aria-expanded="{{x.task.expOpen}}" style="display:{{x.task.expBtnD}};font-size:12px;min-height:{{lkH}}">{{x.task.expLabel}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{x.task.rot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  </div>
+                  <div style="display:{{x.task.noteD}};flex-wrap:wrap;align-items:baseline;gap:2px 8px;padding:0 10px 8px;font:400 12px/18px var(--sans);color:{{x.task.noteFg}}"><span>{{x.task.note}}</span><a href="{{x.task.noteHref}}" onClick="{{x.task.noteClick}}" style="display:{{x.task.noteLinkD}}">{{x.task.noteLink}}</a></div>
+                  <div style="display:{{x.task.bodyD}};flex-direction:column">
+                    <sc-for list="{{x.task.tools}}" as="tl" hint-placeholder-count="3"><div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;padding:6px 10px;border-top:1px solid var(--line);background:{{tl.bg}}"><span class="mono" style="color:var(--fg)">{{tl.name}}</span><span class="tr1" style="flex:1 1 180px;min-width:0;font:400 12px/18px var(--sans);color:var(--mut)">{{tl.desc}}</span><span style="font:400 12px/18px var(--sans);color:var(--mut)">{{tl.dur}}</span><span class="tg {{tl.cls}}">{{tl.st}}</span></div></sc-for>
+              </div>
+            </sc-if>
+          </div>
+
+          <div style="display:{{footD}};flex-direction:column;flex:none;position:{{footPos}};bottom:0;z-index:5">
+            <div style="display:{{newD}};justify-content:flex-end;padding:0 14px 8px;pointer-events:none">
+              <button type="button" class="bt bt-pri" style="pointer-events:auto;height:32px;border-radius:16px;padding:0 14px;box-shadow:0 2px 6px rgba(0,0,0,0.15)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"></path></svg>3 則新訊息 · 跳到最新</button>
+            </div>
+
+            <sc-if value="{{owner}}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex;flex-direction:column;gap:8px;padding:{{cmpPad}};border-top:1px solid var(--line);background:var(--card)">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font:400 12px/18px var(--sans);color:var(--mut)">
+                <label for="ch-as" style="white-space:nowrap">以</label>
+                <select id="ch-as" onChange="{{onAs}}" style="height:28px;padding:0 6px;border:1px solid var(--line2);border-radius:6px;background:var(--field);color:var(--fg);font:500 12px/16px var(--sans)"><sc-for list="{{asOpts}}" as="o" hint-placeholder-count="5"><option value="{{o.v}}" selected="{{o.sel}}">{{o.label}}</option></sc-for></select>
+                <span id="ch-cmp-to" style="min-width:0">的身分私下傳給 <b style="font-weight:600;color:var(--fg)">mikobot</b>，機器人會當成這個人在「{{toName}}」裡說的話處理。你的指令<b style="font-weight:600;color:var(--fg)">不會出現在群組</b>；機器人預設只回在後台，指令要求在群組發言時（例如「現在提醒大家」）才會發到群組。核准卡會以這個人為申請人；只有 owner 能用。</span>
+                <span style="flex:1"></span>
+                <span style="display:{{kbdHintD}};white-space:nowrap">Enter 換行 · <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd> 傳送</span>
+              </div>
+              <div style="display:flex;align-items:flex-end;gap:8px">
+                <textarea class="cta" aria-label="給機器人的指令" aria-describedby="ch-cmp-to" placeholder="例如：之後晚餐提醒改在 17:30 發" rows="3" value="{{draft}}" onChange="{{onDraft}}" onKeyDown="{{onKey}}" disabled="{{taDis}}" style="height:{{taH}};font-size:{{taFs}};line-height:{{taLh}}"></textarea>
+                <button type="button" class="bt bt-pri" onClick="{{send}}" disabled="{{sendDis}}" aria-busy="{{busy}}" style="height:{{sendH}};min-width:{{sendW}};padding:0 14px;font-size:{{sendFs}}"><svg class="spin" style="display:{{spinD}}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"></path></svg><svg style="display:{{sendIconD}}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"></path><path d="M22 2 11 13"></path></svg>{{sendLab}}</button>
+              </div>
+              <div role="status" style="display:{{okD}};align-items:center;gap:6px;font:400 12px/18px var(--sans);color:var(--ok)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>機器人已回覆。這次沒有發到群組，回覆只在上面的後台紀錄裡</div>
+            </div>
+            </sc-if>
+            <sc-if value="{{viewer}}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;align-items:center;gap:6px;padding:{{viewPad}};border-top:1px solid var(--line);background:var(--card);font:400 12px/18px var(--sans);color:var(--mut)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>只有 owner 能從後台傳指令給機器人</div>
+            </sc-if>
+          </div>
+        </div>
+
+        <sc-if value="{{showTasks}}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 14px;border-bottom:1px solid var(--line)">
+            <span style="font:400 12px/16px var(--sans);color:var(--mut)">這個聊天室的 57 個任務，最新的在最上面</span>
+            <span style="flex:1"></span>
+            <a href="TasksMain.dc.html" style="font:500 13px/20px var(--sans)">在任務頁篩選 →</a>
+          </div>
+          <div style="display:{{taskTblD}};overflow-x:auto">
+            <table style="width:100%;border-collapse:collapse;font:400 13px/20px var(--sans)">
+              <thead><tr style="text-align:left"><th class="hd" style="padding:8px 14px;font-weight:500">狀態</th><th class="hd" style="padding:8px 8px;font-weight:500">任務</th><th class="hd" style="padding:8px 8px;font-weight:500">觸發</th><th class="hd" style="padding:8px 8px;font-weight:500">觸發訊息</th><th class="hd" style="padding:8px 8px;font-weight:500">開始</th><th class="hd" style="padding:8px 8px;font-weight:500;text-align:right">耗時</th><th class="hd" style="padding:8px 14px 8px 8px;font-weight:500;text-align:right">工具數</th></tr></thead>
+              <tbody>
+                <sc-for list="{{taskRows}}" as="r" hint-placeholder-count="8"><tr style="border-top:1px solid var(--line)"><td style="padding:8px 14px;white-space:nowrap"><span class="tg {{r.cls}}">{{r.st}}</span></td><td style="padding:8px"><a href="TaskMain.dc.html" class="mono">{{r.id}}</a></td><td style="padding:8px;white-space:nowrap">{{r.trig}} <code class="cd">{{r.code}}</code></td><td style="padding:8px;max-width:260px"><span class="tr1" style="display:block;color:var(--mut)">{{r.msg}}</span></td><td style="padding:8px;white-space:nowrap">{{r.start}}</td><td style="padding:8px;text-align:right;white-space:nowrap">{{r.dur}}</td><td style="padding:8px 14px 8px 8px;text-align:right">{{r.tools}}</td></tr></sc-for>
+              </tbody>
+            </table>
+          </div>
+          <div style="display:{{taskCardD}};flex-direction:column">
+            <sc-for list="{{taskRows}}" as="r" hint-placeholder-count="8"><a href="TaskMain.dc.html" class="rm" style="gap:4px;padding:10px 14px"><span style="display:flex;align-items:center;gap:8px"><span class="tg {{r.cls}}">{{r.st}}</span><span class="mono" style="color:var(--priTx)">{{r.id}}</span><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{r.start}}</span></span><span class="tr1" style="font:400 12px/18px var(--sans);color:var(--mut)">{{r.trig}} · {{r.msg}}</span><span style="font:400 12px/16px var(--sans);color:var(--mut)">耗時 {{r.dur}} · 工具 {{r.tools}}</span></a></sc-for>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:center;padding:10px 14px;border-top:1px solid var(--line)"><button type="button" class="bt">顯示更多（還有 49 個）</button></div>
+        </sc-if>
+      </sc-if>
+    </section>
+
+    <div style="display:{{sideWrapD}};position:{{sidePos}};inset:0;z-index:50;overflow:{{sideOv}}">
+      <button type="button" onClick="{{closeDetails}}" aria-label="關閉詳情" style="display:{{scrimD}};position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:rgba(17,13,15,0.45);cursor:pointer"></button>
+      <aside aria-label="聊天室詳情" role="{{sideRole}}" ref="{{panelRef}}" style="position:{{panelPos}};top:0;right:0;bottom:0;width:{{panelW}};max-width:92%;box-sizing:border-box;overflow-y:{{panelOv}};background:{{panelBg}};display:flex;flex-direction:column;gap:12px;padding:{{panelPad}};box-shadow:{{panelShadow}}">
+        <div style="display:{{drawerHdD}};align-items:center;gap:8px;margin:-4px 0 0">
+          <h2 style="margin:0;font:600 16px/24px var(--sans);flex:1">詳情</h2>
+          <button type="button" onClick="{{closeDetails}}" aria-label="關閉詳情" style="width:44px;height:44px;border:0;border-radius:6px;background:transparent;color:var(--fg);display:inline-flex;align-items:center;justify-content:center;cursor:pointer"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+        </div>
+
+        <sc-if value="{{sideLoading}}" hint-placeholder-val="{{ false }}">
+          <sc-for list="{{skSide}}" as="k" hint-placeholder-count="4"><div class="pn" aria-busy="true"><div class="ph"><span class="sk" style="width:72px"></span></div><div style="display:flex;flex-direction:column;gap:10px;padding:12px 14px"><span class="sk" style="width:{{k.w}}"></span><span class="sk" style="width:50%"></span><span class="sk" style="width:64%"></span></div></div></sc-for>
+        </sc-if>
+
+        <sc-if value="{{sideData}}" hint-placeholder-val="{{ true }}">
+          <section class="pn" id="ch-pend" aria-labelledby="ch-pend-h">
+            <div class="ph"><h2 id="ch-pend-h">待核准</h2><span class="tg t-warn" style="display:{{side.pendBadgeD}}">{{side.pendN}}</span></div>
+            <div style="padding:8px 14px 0;font:400 12px/18px var(--sans);color:var(--mut)">{{side.pendHint}}</div>
+            <sc-for list="{{side.pend}}" as="a" hint-placeholder-count="1">
+              <div style="display:flex;flex-direction:column;gap:6px;padding:10px 14px 12px">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><code class="mono" style="font-size:13px;color:{{a.codeFg}}">{{a.action}}</code><span style="font:500 12px/18px var(--sans);color:{{a.codeFg}}">{{a.actionZh}}</span><span class="tg t-neu" style="display:{{a.stD}}">{{a.stLabel}}</span><code class="cd" style="display:{{a.stD}}">cancelled</code></div>
+                <span style="font:400 13px/20px var(--sans);color:{{a.codeFg}}">{{a.summary}}</span>
+                <span style="display:{{a.rtNoteD}};padding:6px 10px;border-radius:6px;background:var(--hover);font:400 12px/18px var(--sans);color:var(--mut)">{{a.rtNote}}</span>
+                <dl class="sm">
+                  <dt>申請人</dt><dd>{{a.requester}}</dd>
+                  <dt>申請時間</dt><dd>{{a.requested}} · <a href="TaskMain.dc.html" class="mono">{{a.task}}</a></dd>
+                  <dt>到期</dt><dd>{{a.expires}} <span style="color:var(--mut)">{{a.expRule}}</span></dd>
+                  <dt>參數</dt><dd><button type="button" class="lk" onClick="{{a.toggleArgs}}" aria-expanded="{{a.argsOpen}}" style="font-size:12px;line-height:18px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{a.argsRot}}"><path d="m9 6 6 6-6 6"></path></svg>{{a.argsLabel}}</button></dd>
+                </dl>
+                <pre style="display:{{a.argsD}};margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code);overflow-x:auto;font:400 11px/16px var(--mono);color:var(--fg)">{{a.args}}</pre>
+                <span class="src">到期時間與參數：來源 /api/approvals（/api/chat 目前沒有，需 #103 新增）</span>
+                <span style="display:{{a.cancelNoteD}};font:400 12px/18px var(--sans);color:var(--mut)">聊天室移出白名單時一併撤回，申請人的卡片也變成「🚫 已撤回」。</span>
+                <div role="alert" class="ferr" style="display:{{a.errD}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:2px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;color:var(--bad)">{{a.err}}</b><span>{{a.errDesc}}</span><span class="src">{{a.errSrc}}</span></span></div>
+                <div style="display:{{a.btnD}};gap:8px;margin-top:2px"><button type="button" class="bt bt-pri" onClick="{{a.approve}}" style="height:{{btH}}">同意</button><button type="button" class="bt bt-bad" onClick="{{a.reject}}" style="height:{{btH}}">拒絕</button></div>
+              </div>
+            </sc-for>
+            <div style="display:{{side.noPendD}};padding:10px 14px 12px;color:var(--mut)">沒有待核准</div>
+          </section>
+
+          <section class="pn" id="ch-sched" aria-labelledby="ch-sched-h">
+            <div class="ph"><h2 id="ch-sched-h">排程</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{side.schedN}}</span></div>
+            <sc-for list="{{side.sched}}" as="s" hint-placeholder-count="3">
+              <div style="display:flex;flex-direction:column;gap:4px;padding:10px 14px 12px;border-top:1px solid var(--line)">
+                <span style="display:flex;align-items:flex-start;gap:8px"><span style="flex:1;min-width:0;font-weight:500">{{s.title}}</span><span class="tg {{s.stCls}}">{{s.stLabel}}</span></span>
+                <span style="font:400 12px/18px var(--sans);color:var(--mut)">下次 <b style="font-weight:500;color:var(--fg)">{{s.next}}</b> · 上次 {{s.last}}</span>
+                <dl class="sm" style="margin-top:2px">
+                  <dt>規則</dt><dd><code class="cd" style="color:var(--fg)">{{s.kind}}</code> {{s.rule}}</dd>
+                  <dt>送達對象</dt><dd>{{s.target}}</dd>
+                  <dt>核准送達</dt><dd>{{s.approver}}</dd>
+                </dl>
+                <span class="src">規則種類、送達對象、核准送達的人：需 #103 新增</span>
+                <span style="display:{{s.noteD}};font:400 12px/18px var(--sans);color:var(--warn)">{{s.note}} <span class="nd">需 #103 新增</span></span>
+                <div role="alert" class="ferr" style="display:{{s.errD}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:2px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;color:var(--bad)">{{s.err}}</b><span>{{s.errDesc}}</span><span class="src">原文：<span class="mono" style="font-size:11px">{{s.errRaw}}</span></span><span class="src">網頁錯誤代碼 <code class="cd">{{s.errCode}}</code>（暫定）</span></span></div>
+                <div style="display:{{s.btnD}};flex-wrap:wrap;gap:8px;margin-top:2px"><button type="button" class="bt" onClick="{{s.toggle}}" style="height:{{btH}}">{{s.toggleLabel}}</button><button type="button" class="bt bt-bad" onClick="{{s.cancel}}" style="height:{{btH}}">取消排程</button></div>
+              </div>
+            </sc-for>
+            <div style="display:{{side.noSchedD}};padding:10px 14px 12px;border-top:1px solid var(--line);color:var(--mut)">這個聊天室沒有排程</div>
+            <div style="border-top:1px solid var(--line)">
+              <button type="button" class="xp" onClick="{{side.toggleEnded}}" aria-expanded="{{side.endedOpen}}"><span>已結束的排程</span><span style="font-weight:400;color:var(--mut)">{{side.endedN}}</span><span style="flex:1"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{side.endedRot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+              <div style="display:{{side.endedD}};flex-direction:column;padding:0 14px 10px">
+                <sc-for list="{{side.ended}}" as="e" hint-placeholder-count="3"><div style="display:flex;flex-direction:column;gap:2px;padding:6px 0;border-top:1px dashed var(--line)"><span style="display:flex;align-items:flex-start;gap:8px"><span style="flex:1;min-width:0">{{e.title}}</span><span class="tg {{e.cls}}">{{e.label}}</span></span><span style="font:400 12px/18px var(--sans);color:var(--mut)"><code class="cd">{{e.status}}</code> · <code class="cd">{{e.kind}}</code> · {{e.when}}</span><span style="display:{{e.reasonD}};font:400 12px/18px var(--sans);color:var(--bad)">failureReason：{{e.reason}}</span></div></sc-for>
+                <span style="display:{{side.noEndedD}};padding:4px 0;font:400 12px/18px var(--sans);color:var(--mut)">沒有已結束的排程</span>
+                <span class="src" style="padding-top:4px">/api/chat 目前只回已啟用與已暫停，需 #103 新增</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="pn" id="ch-grant" aria-labelledby="ch-grant-h">
+            <div class="ph"><h2 id="ch-grant-h">長期授權</h2><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{side.grantHint}}</span></div>
+            <sc-for list="{{side.grantGroups}}" as="g" hint-placeholder-count="2">
+              <div style="display:flex;flex-direction:column;gap:2px;padding:10px 14px 12px;border-top:{{g.bt}}">
+                <span style="display:flex;align-items:baseline;gap:6px"><b style="font:600 12px/18px var(--sans)">{{g.title}}</b><span style="font:400 12px/18px var(--sans);color:var(--mut)">{{g.n}}</span><span style="flex:1"></span><span style="font:400 11px/16px var(--sans);color:var(--mut)">{{g.scope}}</span></span>
+                <sc-for list="{{g.items}}" as="it" hint-placeholder-count="3">
+                  <div style="display:flex;flex-direction:column;gap:3px;padding:8px 0 4px;border-top:{{it.bt}}">
+                    <span style="display:flex;align-items:flex-start;gap:8px"><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span style="font:400 11px/16px var(--sans);color:var(--mut)">{{it.kind}}</span><span style="display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px"><span style="display:{{it.whoD}};font:500 13px/20px var(--sans)">{{it.who}}</span><span class="mono brk" style="font-size:13px;font-weight:500">{{it.code}}</span></span></span><span class="tg t-out" style="height:18px;font-size:11px;line-height:18px">{{it.scope}}</span></span>
+                    <span style="display:{{it.itemsD}};font:400 12px/18px var(--sans)">授權項目 <sc-for list="{{it.items}}" as="c" hint-placeholder-count="2"><code class="cd" style="margin-right:4px;color:var(--fg)">{{c.t}}</code></sc-for></span>
+                    <span style="display:{{it.extraD}};font:400 12px/18px var(--sans)">{{it.extra}}</span>
+                    <span style="font:400 12px/18px var(--sans);color:var(--mut)">{{it.byLabel}}：{{it.by}}<span class="nd" style="display:{{it.ndD}}">需 #103 新增</span></span>
+                    <span class="src">{{it.src}}</span>
+                    <div role="alert" class="ferr" style="display:{{it.errD}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:2px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;color:var(--bad)">{{it.err}}</b><span class="src">網頁錯誤代碼 <code class="cd">grant_not_found</code>（暫定）</span></span></div>
+                    <div style="display:{{it.btnD}};gap:8px;margin-top:2px"><button type="button" class="bt bt-bad" onClick="{{it.revoke}}" style="height:{{btH}}">撤銷</button></div>
+                    <div style="display:{{it.schedLinkD}};flex-wrap:wrap;align-items:center;gap:2px 10px;margin-top:2px;font:400 12px/18px var(--sans);color:var(--mut)"><span>撤銷：到這個排程</span><a href="#ch-sched">暫停</a><a href="#ch-sched">取消排程</a></div>
+                  </div>
+                </sc-for>
+                <span style="display:{{g.noneD}};padding-top:4px;font:400 12px/18px var(--sans);color:var(--mut)">{{g.none}}</span>
+              </div>
+            </sc-for>
+          </section>
+
+          <section class="pn" aria-labelledby="ch-mem">
+            <div class="ph"><h2 id="ch-mem">記憶</h2><span style="flex:1"></span><span style="font:400 12px/16px var(--sans);color:var(--mut)">唯讀</span></div>
+            <div style="display:flex;flex-direction:column;gap:4px;padding:10px 14px 12px">
+              <span style="display:flex;align-items:baseline;gap:6px"><b style="font:600 12px/18px var(--sans)">全域</b><span style="font:400 12px/18px var(--sans);color:var(--mut)">3</span><span style="flex:1"></span><span style="font:400 11px/16px var(--sans);color:var(--mut)">所有聊天室共用</span></span>
+              <ul style="display:flex;flex-direction:column;gap:4px;margin:0;padding:0 0 0 18px;font:400 13px/20px var(--sans)">
+                <li>回覆一律用繁體中文（台灣用語），時間用台北時區。</li>
+                <li>家裡 NAS 的位址與帳號不要貼到任何群組。</li>
+                <li>週末不要主動提醒工作相關的事，除非有人先問。</li>
+              </ul>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;padding:10px 14px 12px;border-top:1px solid var(--line)">
+              <span style="display:flex;align-items:baseline;gap:6px"><b style="font:600 12px/18px var(--sans)">這個聊天室</b><span style="font:400 12px/18px var(--sans);color:var(--mut)">{{side.memN}}</span><span style="flex:1"></span><span style="font:400 11px/16px var(--sans);color:var(--mut)">只在這裡使用</span></span>
+              <ul style="display:{{side.memD}};flex-direction:column;gap:4px;margin:0;padding:0 0 0 18px;font:400 13px/20px var(--sans)">
+                <sc-for list="{{side.mem}}" as="n" hint-placeholder-count="3"><li>{{n.text}}</li></sc-for>
+              </ul>
+              <span style="display:{{side.noMemD}};font:400 12px/18px var(--sans);color:var(--mut)">還沒有這個聊天室的筆記</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2px;padding:10px 14px 12px;border-top:1px solid var(--line)">
+              <span style="display:flex;align-items:baseline;gap:6px"><b style="font:600 12px/18px var(--sans)">成員的個人記憶</b></span>
+              <sc-for list="{{side.people}}" as="pp" hint-placeholder-count="5">
+                <div style="display:flex;flex-direction:column">
+                  <button type="button" onClick="{{pp.toggle}}" aria-expanded="{{pp.open}}" style="display:flex;align-items:center;gap:8px;min-height:32px;padding:0;border:0;background:transparent;color:var(--fg);font:400 13px/20px var(--sans);text-align:left;cursor:pointer"><span class="av" aria-hidden="true" style="width:20px;height:20px;flex:0 0 20px;font-size:10px;background:{{pp.bg}};color:{{pp.fg}}">{{pp.av}}</span><span style="flex:1;min-width:0">{{pp.name}}</span><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{pp.n}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{pp.rot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+                  <ul style="display:{{pp.listD}};flex-direction:column;gap:4px;margin:0 0 6px;padding:0 0 0 46px;font:400 13px/20px var(--sans)"><sc-for list="{{pp.items}}" as="n" hint-placeholder-count="2"><li>{{n.text}}</li></sc-for></ul>
+                  <span style="display:{{pp.noneD}};margin:0 0 6px;padding-left:28px;font:400 12px/18px var(--sans);color:var(--mut)">還沒有個人記憶</span>
+                </div>
+              </sc-for>
+              <span style="display:{{side.noPeopleD}};font:400 12px/18px var(--sans);color:var(--mut)">還沒有成員觸發過機器人，也就沒有個人記憶</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;padding:10px 14px 12px;border-top:1px solid var(--line)">
+              <span style="display:flex;align-items:baseline;gap:6px"><b style="font:600 12px/18px var(--sans)">對話摘要</b><span style="flex:1"></span><span style="font:600 12px/18px var(--sans);color:{{side.sumFg}}">{{side.sumPct}}</span></span>
+              <span class="mono" style="font-size:13px">{{side.sum}}</span>
+              <span role="progressbar" aria-label="摘要涵蓋率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{side.sumNow}}" style="display:block;height:6px;border-radius:3px;background:var(--line);overflow:hidden"><span style="display:block;height:100%;width:{{side.sumW}};background:var(--pri)"></span></span>
+              <span style="font:400 12px/18px var(--sans);color:var(--mut)">{{side.sumNote}}</span>
+            </div>
+            <div style="padding:8px 14px 10px;border-top:1px solid var(--line);font:400 12px/18px var(--sans);color:var(--mut)">其他聊天室的筆記與摘要不會出現在這裡；owner 要求時，機器人可以讀取其他聊天室的記憶與對話紀錄，其他人不行。個人記憶存在這個聊天室裡，回覆時會帶入發話者與最近發言者（最多 8 人）的個人記憶。</div>
+          </section>
+
+          <section class="pn">
+            <div class="ph"><h2>代理設定</h2></div>
+            <dl class="sd">
+              <dt>代理</dt><dd><b style="font-weight:600">miko</b> <span style="color:var(--mut)">· claude-code</span></dd>
+              <dt>模型</dt><dd><span class="mono">{{side.model}}</span></dd>
+              <dt>推理</dt><dd>{{side.effort}}</dd>
+              <dt>快速</dt><dd>{{side.fast}}</dd>
+              <dt>觸發</dt><dd>{{side.trigger}}</dd>
+            </dl>
+          </section>
+
+          <section class="pn" id="ch-room">
+            <div class="ph"><h2>聊天室</h2></div>
+            <dl class="sd">
+              <dt>平台</dt><dd>{{side.pf}}</dd>
+              <dt>ID</dt><dd style="display:flex;align-items:center;gap:2px"><span class="mono tr1" title="{{side.id}}" style="min-width:0">{{side.id}}</span><button type="button" class="ib" aria-label="複製聊天室 ID"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></dd>
+              <dt>主題</dt><dd>{{side.topic}}</dd>
+              <dt>白名單</dt><dd style="display:flex;align-items:flex-start;gap:8px"><span style="flex:1;min-width:0">{{side.allow}}</span><button type="button" class="sw" role="switch" aria-checked="{{side.allowOn}}" aria-label="白名單" onClick="{{side.toggleAllow}}" style="display:{{side.swD}};background:{{side.swBg}};margin-top:0"><span style="left:{{side.swX}}"></span></button></dd>
+              <dt>訊息數</dt><dd>{{side.msgs}}</dd>
+            </dl>
+            <div role="alert" class="ferr" style="display:{{side.allowErrD}};margin:0 14px 10px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:2px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;color:var(--bad)">白名單沒有變更</b><span>閘道器現在無法處理，請再試一次。</span><span class="src">網頁錯誤代碼 <code class="cd">unavailable</code>（暫定）</span></span></div>
+            <div style="border-top:1px solid var(--line)">
+              <button type="button" class="xp" onClick="{{side.toggleLog}}" aria-expanded="{{side.logOpen}}"><span>白名單紀錄</span><span style="font-weight:400;color:var(--mut)">{{side.logN}}</span><span style="flex:1"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{side.logRot}}"><path d="m6 9 6 6 6-6"></path></svg></button>
+              <div style="display:{{side.logD}};flex-direction:column;padding:0 14px 10px">
+                <sc-for list="{{side.log}}" as="l" hint-placeholder-count="3"><div style="display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 12px;padding:6px 0;border-top:1px dashed var(--line);font:400 12px/18px var(--sans)"><span style="color:var(--mut)">{{l.at}}</span><span style="display:flex;flex-direction:column"><span><b style="font-weight:600">{{l.act}}</b> · {{l.who}}</span><span style="color:var(--mut)">{{l.cancel}}</span></span></div></sc-for>
+                <span style="display:{{side.noLogD}};padding:4px 0;font:400 12px/18px var(--sans);color:var(--mut)">還沒有切換過</span>
+                <span class="src" style="padding-top:4px">目前沒有稽核紀錄，需 #103 新增</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="pn">
+            <div class="ph"><h2>最近 5 個任務</h2><span style="flex:1"></span><a href="TasksMain.dc.html" style="font:500 12px/16px var(--sans)">全部 →</a></div>
+            <sc-for list="{{side.recent}}" as="r" hint-placeholder-count="5"><a href="TaskMain.dc.html" class="rm" style="flex-direction:row;align-items:center;gap:8px;padding:8px 14px"><span class="tg {{r.cls}}">{{r.st}}</span><span class="tr1" style="flex:1;min-width:0;font:400 12px/18px var(--sans);color:var(--mut)">{{r.msg}}</span><span style="font:400 12px/16px var(--sans);color:var(--mut);white-space:nowrap">{{r.start}}</span></a></sc-for>
+            <div style="display:{{side.noRecentD}};padding:10px 14px 12px;color:var(--mut)">還沒有任務</div>
+          </section>
+        </sc-if>
+      </aside>
+    </div>
+
+  </div>
+  </sc-if>
+
+  <div aria-live="polite" style="display:{{toastsD}};position:fixed;top:{{toastTop}};right:{{toastR}};bottom:{{toastBot}};left:{{toastL}};z-index:70;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none">
+    <sc-for list="{{toasts}}" as="t" hint-placeholder-count="1"><div role="status" style="pointer-events:auto;display:flex;align-items:flex-start;gap:10px;width:{{toastW}};max-width:100%;box-sizing:border-box;padding:10px 8px 10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--card);box-shadow:0 8px 24px -8px rgba(17,13,15,0.28);font:400 13px/20px var(--sans)">
+      <span aria-hidden="true" style="display:inline-flex;width:20px;height:20px;flex:0 0 20px;margin-top:0;border-radius:50%;align-items:center;justify-content:center;background:{{t.iconBg}};color:{{t.iconFg}}"><svg style="display:{{t.okD}}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg><svg style="display:{{t.badD}}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 7v6M12 17h.01"></path></svg></span>
+      <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">{{t.title}}</b><span style="display:{{t.subD}};font:400 12px/18px var(--sans);color:var(--mut)">{{t.sub}}</span></span>
+      <button type="button" class="ib" onClick="{{closeToast}}" aria-label="關閉通知"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+    </div></sc-for>
+  </div>
+
+  <div style="display:{{modalD}};position:fixed;inset:0;z-index:80;align-items:{{modalAlign}};justify-content:center;padding:{{modalOuter}};box-sizing:border-box">
+    <button type="button" onClick="{{closeModal}}" aria-label="關閉" style="position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:rgba(17,13,15,0.45);cursor:pointer"></button>
+    <div role="alertdialog" aria-modal="true" aria-labelledby="ch-mdl-h" aria-describedby="ch-mdl-b" style="position:relative;width:{{modalW}};max-width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:12px;padding:{{modalPad}};border-radius:{{modalR}};background:var(--card);box-shadow:0 16px 40px -12px rgba(17,13,15,0.4)">
+      <h2 id="ch-mdl-h" style="margin:0;font:600 16px/24px var(--sans)">{{modal.title}}</h2>
+      <div id="ch-mdl-b" style="display:flex;flex-direction:column;gap:8px;font:400 13px/20px var(--sans)"><sc-for list="{{modal.body}}" as="q" hint-placeholder-count="2"><p style="margin:0;color:{{q.fg}}">{{q.t}}</p></sc-for></div>
+      <div style="display:flex;flex-direction:{{modalDir}};justify-content:flex-end;gap:8px;margin-top:4px"><button type="button" class="bt" onClick="{{closeModal}}" style="height:{{modalBtH}}">{{modal.cancel}}</button><button type="button" class="bt bt-danger" onClick="{{modal.confirm}}" style="height:{{modalBtH}}">{{modal.ok}}</button></div>
+    </div>
+  </div>
+</main>
+</dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","noRooms","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"room":{"editor":"boolean","default":true},"details":{"editor":"boolean","default":false},"tab":{"editor":"enum","options":["msgs","tasks"],"default":"msgs"},"crop":{"editor":"boolean","default":false},"newPill":{"editor":"boolean","default":false},"role":{"editor":"enum","options":["owner","viewer"],"default":"owner"},"fb":{"editor":"enum","options":["none","approveOk","approveFail","rejectConfirm","rejectOk","rejectFail","schedPauseOk","schedPauseFail","schedResumeOk","schedResumeFail","schedCancelConfirm","schedCancelOk","schedCancelFail","revokeConfirmGlobal","revokeConfirmOperator","revokeOk","revokeFail","allowRemoveOk","allowAddOk","allowFail","retriggerRunning","retriggerOk","retriggerFail","retriggerNeedsApproval","retriggerApproveOk","retriggerApproveFail"],"default":"none"},"focus":{"editor":"enum","options":["all","details","msgs"],"default":"all"},"drawerAt":{"editor":"enum","options":["none","pending","sched","grants","allow"],"default":"none"},"allow":{"editor":"boolean","default":true},"$preview":{"width":1440,"height":3000}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { room: null, tab: null, details: null, raw: null, exp: null, long: {}, errDetail: true, phase: null, draft: null, sent: null, toast: undefined, as: undefined, pop: undefined, memOpen: undefined, fb: undefined, tgt: undefined, args: undefined, ended: undefined, log: undefined, toastOff: false }; this.setPanel = (el) => { this.panelEl = el; }; }
+  componentWillUnmount() { clearTimeout(this.tm); clearTimeout(this.tm2); clearTimeout(this.tm3); clearTimeout(this.tm4); }
+  // ---------- 手機詳情抽屜：drawerAt 把抽屜捲到指定段落，行內回饋出現在第一屏 ----------
+  componentDidMount() { this.syncDrawer(); }
+  componentDidUpdate() { this.syncDrawer(); }
+  syncDrawer() {
+    const at = this.props.drawerAt || 'none';
+    const ids = { pending: 'ch-pend', sched: 'ch-sched', grants: 'ch-grant', allow: 'ch-room' };
+    if (!this.props.mobile || !ids[at] || typeof document === 'undefined') return;
+    const key = at + '|' + String(this.state.details) + '|' + String(this.state.fb) + '|' + (this.props.fb || '');
+    if (this._drawerKey === key) return;
+    this._drawerKey = key; this._lastTop = null;
+    const run = () => {
+      const el = this.panelEl || document.querySelector('aside[aria-label="聊天室詳情"]');
+      if (!el || !el.clientHeight) return;
+      if (this._lastTop != null && Math.abs(el.scrollTop - this._lastTop) > 2) return;
+      const sec = el.querySelector('#' + ids[at]); if (!sec) return;
+      const base = el.getBoundingClientRect().top - el.scrollTop;
+      let top = sec.getBoundingClientRect().top - base - 8;
+      const alert = Array.prototype.find.call(sec.querySelectorAll('[role="alert"]'), a => a.getClientRects().length > 0);
+      if (alert) { const need = alert.getBoundingClientRect().bottom - base - el.clientHeight + 120; if (need > top) top = need; }
+      el.scrollTop = Math.max(0, top); this._lastTop = el.scrollTop;
+    };
+    run(); clearTimeout(this.tm3); clearTimeout(this.tm4);
+    this.tm3 = setTimeout(run, 400); this.tm4 = setTimeout(run, 1500);
+  }
+  renderVals() {
+    const m = !!this.props.mobile;
+    const st = this.props.st || 'ok';
+    const s = this.state;
+    const sh = (b, d) => b ? (d || 'block') : 'none';
+    const C = { ok:'var(--ok)', run:'var(--run)', warn:'var(--warn)', bad:'var(--bad)', mut:'var(--mut)', fg:'var(--fg)', neu:'var(--neu)' };
+    const noRooms = st === 'noRooms', loading = st === 'loading', empty = st === 'empty', error = st === 'error';
+    // ---------- #113 v9：fb（操作回饋）、focus（只畫詳情欄或訊息）、allow（白名單聊天室或不在白名單的聊天室） ----------
+    const allowRoom = !(this.props.allow === false || this.props.allow === 'false');
+    const lineRoom = !allowRoom && !empty;
+    const fb = s.fb ?? (this.props.fb || 'none');
+    const focus = this.props.focus || 'all';
+    const tgt = s.tgt || {};
+    const go = (v, t) => () => { clearTimeout(this.tm2); this.setState({ fb: v, tgt: t || {}, toastOff: false }); };
+    const roomSel = !noRooms && (loading ? (this.props.room ?? true) : (s.room ?? (this.props.room ?? true)));
+    const tab = s.tab || this.props.tab || 'msgs';
+    const detailsOpen = m && roomSel && !loading && !error && (s.details ?? (!!this.props.details || focus === 'details'));
+    const rawSet = s.raw || (m || focus !== 'all' ? {} : (lineRoom ? { '504': true } : { '330': true }));
+    const expSet = s.exp || (m ? {} : { 't_5c1e7a3f': true, 't_b73e1d04': true });
+    // ---------- Q11：不在白名單的聊天室重新觸發後需要核准（exec.request），owner 在後台當場核准 ----------
+    const q11 = lineRoom && /^retrigger(NeedsApproval|ApproveOk|ApproveFail)$/.test(fb);
+    const q11Pend = q11 && fb !== 'retriggerApproveOk' ? 1 : 0;
+
+    // ---------- 後台不提供以機器人身分發訊息（已移除） ----------
+    const owner = (this.props.role || 'owner') !== 'viewer';
+    const crop = !!this.props.crop;
+    const kb = m && !!this.props.kb;
+    // ---------- 以某個成員的身分，從後台私下傳指令給機器人（不會出現在群組） ----------
+    const SAMPLE = '之後晚餐提醒改在 17:30 發，提醒時不要再標記小晴。';
+    const REPLY = '好的。晚餐提醒改成每天 17:30，提醒時不會標記小晴。這則回覆只在後台看得到。';
+    const phase = s.phase ?? 'idle';
+    const asKey = s.as ?? 'me';
+    const draft = s.draft ?? SAMPLE;
+    const sentList = s.sent ?? [];
+    const sending = phase === 'sending';
+    const canSend = owner && String(draft).trim().length > 0 && !sending;
+    const toName = (empty || lineRoom) ? '公司-新人群組' : '家庭群組 · 晚餐', toPf = (empty || lineRoom) ? 'LINE' : 'Telegram';
+    const doSend = () => {
+      const text = this.state.draft ?? draft;
+      if (!owner || !String(text).trim() || phase === 'sending') return;
+      clearTimeout(this.tm);
+      const base = (this.state.sent || []).concat([{ p: asKey, text, admin: true }]);
+      this.setState({ phase: 'sending', draft: '', sent: base });
+      this.tm = setTimeout(() => this.setState({ phase: 'ok', sent: base.concat([{ p: 'bot', text: REPLY, admin: true, reply: true }]) }), 900);
+    };
+    const onDraft = (e) => { this.setState({ draft: e.target.value }); };
+    const onKey = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doSend(); } };
+
+    const roomsRaw = [
+      { key:'dev', pf:'Telegram', name:'開發-mikobot', topic:'部署', min:0, act:'剛剛', preview:'執行中 2 · 目前工具 web_fetch' },
+      { key:'dm', pf:'Telegram', name:'個人私訊', topic:'', min:2, act:'2 分鐘前', preview:'你 · 幫我查一下明天早上台北到台中的高鐵班次' },
+      { key:'fam', pf:'Telegram', name:'家庭群組', topic:'晚餐', min:4, act:'4 分鐘前', preview:'媽媽 · 今晚誰要去接妹妹？我七點才下班' },
+      { key:'fe', pf:'LINE', name:'公司-前端組', topic:'', min:16, act:'16 分鐘前', preview:'Ken · [貼圖]' },
+      { key:'book', pf:'LINE', name:'讀書會', topic:'', min:31, act:'31 分鐘前', preview:'阿哲 · 下週讀第 7 章，記得帶筆記' },
+      { key:'trip', pf:'Telegram', name:'旅遊規劃', topic:'京都', min:42, act:'42 分鐘前', preview:'小安 · 清水寺那天要不要改搭公車？' },
+      { key:'pa', pf:'LINE', name:'爸媽', topic:'', min:300, act:'5 小時前', preview:'爸爸 · 明天中午回來吃飯嗎？' },
+      { key:'hoa', pf:'LINE', name:'社區管委會', topic:'', min:2900, act:'2 天前', preview:'主委 · 下週六上午 10 點開會，地點在交誼廳' } ];
+    if (empty) roomsRaw.unshift({ key:'new', pf:'LINE', name:'公司-新人群組', topic:'', min:11, act:'11 分鐘前', preview:'還沒有訊息', none:true });
+    else if (lineRoom) roomsRaw.splice(3, 0, { key:'new', pf:'LINE', name:'公司-新人群組', topic:'', min:3, act:'3 分鐘前', preview:'小林 · @mikobot 請問報帳系統要去哪裡申請帳號？' });
+    const selKey = (empty || lineRoom) ? 'new' : 'fam';
+    // 待核准（AdminChat.pendingApprovals）：家庭群組 1、個人私訊 2
+    const famResolved = !empty && (fb === 'approveOk' || fb === 'rejectOk') && allowRoom;
+    const famCancelled = !empty && fb === 'allowRemoveOk' && allowRoom;
+    const famPendN = (famResolved || famCancelled) ? 0 : 1;
+    const PENDN = { fam: famPendN, dm: 2, new: q11Pend };
+    const rooms = (loading || noRooms) ? [] : roomsRaw.map(r => {
+      const on = roomSel && r.key === selKey;
+      const fresh = r.min <= 5, today = r.min < 900;
+      return { name:r.name, topic:r.topic, topicD: r.topic ? 'inline-flex' : 'none', act:r.act, preview:r.preview, pf:r.pf,
+        dot: r.none ? 'transparent' : fresh ? C.ok : today ? C.neu : 'transparent', ring: (r.none || !today) ? 'inset 0 0 0 2px ' + C.mut : 'none',
+        actTitle: r.none ? '還沒有訊息' : fresh ? '5 分鐘內有活動' : today ? '今天有活動' : '超過一天沒有活動',
+        cur: on ? 'page' : 'false', bg: on ? 'var(--hl)' : 'transparent', nameFg: on ? 'var(--priTx)' : 'var(--fg)',
+        href: r.key === 'fam' ? 'ChatMain.dc.html' : '#', py: m ? '12px' : '9px', pend: String(PENDN[r.key] || 0), pendD: PENDN[r.key] ? 'inline-flex' : 'none',
+        pick: r.key === selKey ? () => this.setState({ room: true }) : () => {} };
+    });
+
+    // ---------- messages ----------
+    const PM = {
+      me: { rooms: 6, items: [ '平日 8:30 前不要傳訊息給我。', '常用高鐵：台北 ↔ 台中，偏好靠窗。' ] },
+      mom: { rooms: 3, items: [ '下班時間大約 18:30，週五會晚一點。', '不吃牛肉。' ] },
+      dad: { rooms: 2, items: [ '對花生過敏。' ] },
+      sis: { rooms: 1, items: [] },
+      aunt: { rooms: 2, items: [ '住在桃園，週末才會參加家庭聚餐。' ] } };
+    const pmOf = (k, name) => { const d = PM[k] || { rooms: 0, items: [] }; return { title: name + '的個人記憶', meta: d.items.length + ' 筆',
+      items: d.items.map(text => ({ text })), listD: d.items.length ? 'flex' : 'none', noneD: d.items.length ? 'none' : 'block' }; };
+    const P = {
+      me: { name:'你', av:'你', bg:'var(--warnBg)', fg:'var(--warn)', id:51234098 },
+      mom: { name:'媽媽', av:'媽', bg:'var(--okBg)', fg:'var(--ok)', id:60211873 },
+      dad: { name:'爸爸', av:'爸', bg:'var(--runBg)', fg:'var(--run)', id:60211902 },
+      sis: { name:'小晴', av:'晴', bg:'var(--waitBg)', fg:'var(--wait)', id:71893340 },
+      aunt: { name:'阿姨', av:'姨', bg:'var(--neuBg)', fg:'var(--neu)', id:58830127 },
+      bot: { name:'mikobot', av:'M', bg:'var(--pri)', fg:'var(--priOn)', id:7319004521, bot:true },
+      kob: { name:'小林', av:'林', bg:'var(--runBg)', fg:'var(--run)', id:'U4b1e9c07d2a35f8e6b0c1d2e3f4a5b6c' },
+      amy: { name:'Amy', av:'A', bg:'var(--okBg)', fg:'var(--ok)', id:'U9d0c3b2a1f8e7d6c5b4a39281706f5e4' },
+      joyce: { name:'Joyce', av:'J', bg:'var(--waitBg)', fg:'var(--wait)', id:'U2a7f6e5d4c3b2a1908f7e6d5c4b3a291' } };
+    const TR = {
+      'mention': ['hit','有人提及機器人'], 'reply-to-bot': ['hit','回覆機器人的訊息'],
+      'not-addressed': ['skip','沒有對機器人說話'], 'not-allowlisted': ['skip','聊天室不在白名單，只有 owner 能觸發'], 'forwarded': ['skip','群組裡的轉傳訊息'],
+      'deleted': ['skip','訊息已被刪除'], 'addressed-to-other': ['skip','是對別人或別的機器人說的'] };
+    const tools = (arr) => arr.map(([name, desc, dur, st, cls]) => ({ name, desc, dur, st, cls, bg: cls === 't-warn' ? 'var(--warnBg)' : 'transparent' }));
+    const T = {
+      t_3f8b61e7: { st:'已送達', cls:'t-ok', meta:'14.2 秒 · miko · claude-sonnet-5-5 · 工具 2', tok:'token 18.4k 輸入 · 512 輸出 · 快取命中 81%',
+        tools: tools([['web_fetch','thsrc.com.tw 時刻表 12/12 南下','3.1 秒','完成','t-ok'],['web_fetch','thsrc.com.tw 剩餘座位','2.4 秒','完成','t-ok']]),
+        replyHd:'回覆 · 21:16:38 送出', reply:'週六 12/12 台北 → 台中，下午兩點前後有三班（見下一則）。' },
+      t_5c1e7a3f: { st:'執行中', cls:'t-run', wait:true, meta:'42 分鐘… · miko · claude-sonnet-5-5 · 工具 3', tok:'token 24.1k 輸入 · 730 輸出 · 快取命中 77%',
+        note:'等核准：schedule.create（排程提醒：今晚 18:30 提醒大家出門）· 已等 42 分鐘。', noteFg:C.warn, noteLink: !owner ? (m ? '在詳情查看待核准 →' : '在右側查看待核准 →') : m ? '可在詳情的待核准同意或拒絕 →' : '可在右側待核准同意或拒絕 →', noteHref:'#ch-pend', noteClick: m ? () => this.setState({ details: true }) : undefined,
+        tools: tools([['google_calendar.list_events','讀取今晚家庭行事曆','0.9 秒','完成','t-ok'],['web_fetch','dintaifung.com.tw 信義店訂位確認','2.7 秒','完成','t-ok'],['schedule.create','排程提醒「今晚 18:30 出門」（once）','42 分鐘…','等核准','t-warn']]),
+        replyHd:'已送出的進度訊息 · 14:21:07', reply:'訂位資料確認了：鼎泰豐信義店，今晚 19:30，4 位。新增到家庭行事曆需要核准…' },
+      t_e27c0b55: { st:'併入其他任務', cls:'t-neu', meta:'0.2 秒 · miko', note:'這則補充訊息已送進進行中的任務', noteFg:C.mut, noteLink:'t_5c1e7a3f →', noteHref:'TaskMain.dc.html', noExp:true },
+      t_a0d94c12: { st:'沒有回覆', cls:'t-wait', meta:'3.1 秒 · miko · claude-sonnet-5-5 · 工具 0', tok:'token 9.6k 輸入 · 48 輸出 · 快取命中 92%',
+        note:'代理判斷不用回：「只是道謝，沒有問題」', noteFg:'var(--wait)', noExp:true },
+      t_6b2e90d4: { st:'已送達', cls:'t-ok', meta:'8.2 秒 · miko · claude-sonnet-5-5 · 工具 1', tok:'token 11.2k 輸入 · 210 輸出 · 快取命中 88%',
+        tools: tools([['weather.forecast','台北市信義區 今晚 18–22 時','1.8 秒','完成','t-ok']]),
+        replyHd:'回覆 · 14:58:41 送出', reply:'今晚台北市 18–22 時降雨機率 60%，信義區約 17°C，出門記得帶傘。' } };
+    const LONG = '我今天社團會比較晚結束，大概六點四十才能離開學校。\n如果要去信義店的話，我可以自己搭捷運過去，在市政府站等你們。\n另外我想先講好：\n1. 我不要吃辣的，上次喉嚨痛了一個禮拜\n2. 小籠包至少點兩籠，上次一籠根本不夠分\n3. 吃完想去誠品逛一下，要買下學期的參考書\n4. 週六要去外婆家，所以九點半前要回到家\n有人要一起去誠品的話跟我說～\n（爸你不要又在書店睡著）';
+    const rawFam = [
+      { n:325, d:9, t:'21:12', p:'mom', text:'週末要不要一起去看外婆？她說好久沒看到小晴了', code:'not-addressed' },
+      { n:326, d:9, t:'21:15', p:'sis', text:'好啊 我週六下午才有空，早上要練琴', code:'not-addressed' },
+      { n:327, d:9, t:'21:16', p:'me', text:'@mikobot 幫我查週六（12/12）台北到台中的高鐵，下午兩點左右出發，四個人', code:'mention', task:'t_3f8b61e7' },
+      { n:328, d:9, t:'21:16', p:'bot', text:'週六 12/12 台北 → 台中，下午兩點前後有三班：\n· 13:46 → 14:35（0837 車次，直達）\n· 14:11 → 15:12（0661 車次）\n· 14:31 → 15:20（0841 車次，直達）\n四人同車廂目前都還有位子，要訂哪一班再跟我說。', from:'t_3f8b61e7' },
+      { n:329, d:9, t:'21:17', p:'dad', text:'兩點十一分那班好，四點前就到外婆家', code:'not-addressed' },
+      { n:330, d:9, t:'21:20', p:'aunt', text:'@mikobot 順便幫我訂一間台中車站附近的飯店，週六一晚', code:'not-allowlisted' },
+      { n:331, d:9, t:'21:22', p:'mom', text:'週六晚上煮火鍋，大家早點到，路上小心', code:'forwarded', fwd:'外婆' },
+      { n:332, d:9, t:'21:25', p:'sis', text:'[貼圖]', code:'not-addressed' },
+      { n:333, d:9, t:'21:40', p:'sis', del:true, code:'deleted' },
+      { n:334, d:10, t:'14:05', p:'dad', text:'今晚要不要去吃鼎泰豐？我下班順路', code:'not-addressed' },
+      { n:335, d:10, t:'14:12', p:'sis', text:LONG, code:'not-addressed', long:true },
+      { n:336, d:10, t:'14:20', p:'dad', text:'@mikobot 幫我把今晚 7:30 鼎泰豐信義店的訂位加到家庭行事曆，四個人，順便六點半提醒大家出門', code:'mention', task:'t_5c1e7a3f' },
+      { n:337, d:10, t:'14:21', p:'bot', text:'訂位資料確認了：鼎泰豐信義店，今晚 19:30，4 位。這個排程提醒需要核准，已送出核准卡，核准後我會加上，並在 18:30 提醒大家出門。', from:'t_5c1e7a3f', progress:true },
+      { n:338, d:10, t:'14:24', p:'dad', text:'@xiaoqing 社團結束傳訊息給我，我去學校接你', code:'addressed-to-other' },
+      { n:339, d:10, t:'14:35', p:'me', text:'好，我晚點再核准', code:'reply-to-bot', quote:337, task:'t_e27c0b55' },
+      { n:340, d:10, t:'14:46', p:'sis', text:'謝謝 @mikobot～', code:'mention', task:'t_a0d94c12' },
+      { n:341, d:10, t:'14:52', p:'mom', text:'[照片] 公司發了鳳梨酥，晚上帶過去給外婆', code:'not-addressed' },
+      { n:342, d:10, t:'14:58', p:'me', text:'@mikobot 今晚台北會下雨嗎？', code:'mention', task:'t_6b2e90d4' },
+      { n:343, d:10, t:'14:58', p:'bot', text:'今晚台北市 18–22 時降雨機率 60%，信義區約 17°C，出門記得帶傘。', from:'t_6b2e90d4' },
+      { n:344, d:10, t:'14:58', p:'mom', text:'今晚誰要去接妹妹？我七點才下班', code:'not-addressed' } ];
+    // 不在白名單的聊天室（LINE「公司-新人群組」）：成員的訊息都不會觸發，只有 owner 能觸發
+    const rawLine = [
+      { n:501, d:10, t:'14:52', p:'joyce', text:'歡迎新同事加入！報到、設備、請假有問題都可以在這裡問', code:'not-allowlisted', line:true },
+      { n:502, d:10, t:'14:55', p:'kob', text:'大家好，我是今天報到的小林，請多指教', code:'not-allowlisted', line:true },
+      { n:503, d:10, t:'14:57', p:'amy', text:'歡迎～我是前端組的 Amy，有問題可以找我', code:'not-allowlisted', line:true },
+      { n:504, d:10, t:'14:59', p:'kob', text:'@mikobot 請問報帳系統要去哪裡申請帳號？', code:'not-allowlisted', line:true, mention:true } ];
+    const raw = lineRoom ? rawLine : rawFam;
+    // 重新觸發（後台沒有這個操作與觸發原因 manual，暫定・需 #103 新增）
+    const rtFocusKey = lineRoom ? '504' : '330';
+    const rtKey = tgt.rt || rtFocusKey;
+    const rtFb = /^retrigger(Running|Ok|Fail)$/.test(fb) ? fb : null;
+    const doRt = (key) => () => { if (!owner) return; clearTimeout(this.tm2); this.setState({ fb: 'retriggerRunning', tgt: { rt: key }, toastOff: false }); this.tm2 = setTimeout(() => this.setState({ fb: 'retriggerOk' }), 1200); };
+    const byN = {}; raw.forEach(r => { byN[r.n] = r; });
+    const emptyTask = { st:'', cls:'t-neu', id:'', meta:'', tok:'', tokD:'none', waitD:'none', note:'', noteD:'none', noteFg:C.mut, noteLink:'', noteLinkD:'none', noteHref:'#', noteClick: undefined, tools:[], replyHd:'', reply:'', replyD:'none', bodyD:'none', expBtnD:'none', expLabel:'', expOpen:'false', rot:'none', toggle: undefined };
+    const items = [];
+    let lastD = null;
+    const allRaw = raw.concat(sentList.map((x, i) => ({ n: (lineRoom ? 505 : 345) + i, d: 10, t: '15:03', p: x.p, text: x.text, sent: true, reply: !!x.reply })));
+    let shownRaw = crop ? allRaw.filter(r => r.n >= 340) : allRaw;
+    if (focus === 'msgs' && !lineRoom) { const keep = /^(approve|reject)/.test(fb) ? [336, 337, 339] : [329, 330, 331]; shownRaw = allRaw.filter(r => keep.includes(r.n)); }
+    const firstMom = shownRaw.find(r => r.p === 'mom');
+    const popKey = s.pop !== undefined ? s.pop : (!m && firstMom ? String(firstMom.n) : null);
+    shownRaw.forEach(r => {
+      if (r.d !== lastD) { lastD = r.d; items.push(Object.assign(this.blank(), { sepD:'flex', sep: r.d === 9 ? '12 月 9 日（週三）' : '今天 · 12 月 10 日（週四）' })); }
+      const p = P[r.p];
+      const tr = r.code ? TR[r.code] : null;
+      const hit = tr && tr[0] === 'hit';
+      const key = String(r.n);
+      const rawOn = !!rawSet[key];
+      const longOn = !!s.long[key];
+      const unix = Math.round(Date.UTC(2026, 11, r.d, Number(r.t.slice(0, 2)) - 8, Number(r.t.slice(3))) / 1000);
+      const msg = { message_id: 9480 + r.n, message_thread_id: 412, date: unix,
+        chat: { id: -1001882736451, type: 'supergroup', title: '家庭群組', is_forum: true },
+        from: { id: p.id, is_bot: !!p.bot, first_name: p.bot ? 'mikobot' : p.name } };
+      if (r.fwd) msg.forward_origin = { type: 'hidden_user', sender_user_name: r.fwd, date: unix - 640 };
+      if (r.quote) msg.reply_to_message = { message_id: 9480 + r.quote, from: { id: P.bot.id, is_bot: true, first_name: 'mikobot' } };
+      if (!r.del) msg.text = r.text;
+      const lineObj = r.line ? { destination: 'U7f3c2b1a0e9d8c7b6a5f4e3d2c1b0a99', events: [ Object.assign({ type: 'message', mode: 'active', timestamp: unix * 1000, webhookEventId: '01JEXB' + r.n + 'K7Q2M9V4T1R8P3W6Y0',
+        source: { type: 'group', groupId: 'C3d7f1a9e5b2c8d4f0a6e1b7c3d9f5a2', userId: p.id }, replyToken: 'b2d61f0c9e8a4d7b' + r.n,
+        message: Object.assign({ type: 'text', id: String(531045200000 + r.n), quoteToken: 'q' + r.n + 'Xc8vN2bR', text: r.text }, r.mention ? { mention: { mentionees: [{ index: 0, length: 8, type: 'user', userId: 'U7319004521bot0000000000000000000', isSelf: true }] } } : {}) }) ] } : null;
+      const rawObj = lineObj ? lineObj : r.sent ? (r.reply ? { source: 'admin', reply_to: 'admin-instruction', agent: 'miko', text: r.text, delivered_to_chat: false } : { source: 'admin', as_user: { id: p.id, name: p.name }, chat_id: -1001882736451, message_thread_id: 412, text: r.text, delivered_to_chat: false }) : r.del ? { update_id: 884120000 + r.n, edited_message: Object.assign(msg, { text: '（平台通知：已刪除）' }) } : { update_id: 884120000 + r.n, message: msg };
+      let task = emptyTask;
+      const failedTask = !!(r.task && T[r.task] && T[r.task].cls === 't-bad');
+      const canRt = owner && !p.bot && !r.sent && ((tr && !hit && r.code !== 'deleted') || failedTask);
+      const rst = canRt && key === rtKey ? rtFb : null;
+      const q = q11 && key === '504' ? fb : null;
+      const rtWho = '以原發話者身分執行：用' + p.name + '的權限和記憶，owner 只放行；需要核准時卡片以' + (r.p === 'aunt' ? '她' : p.name) + '為申請人';
+      const rtTaskId = lineRoom ? 't_b73e1d04' : 't_2e9f5a17';
+      const rt = { btnD: canRt ? 'inline-flex' : 'none', dis: rst === 'retriggerRunning' || rst === 'retriggerOk' || q === 'retriggerNeedsApproval' || q === 'retriggerApproveOk', busy: rst === 'retriggerRunning' ? 'true' : 'false',
+        spinD: rst === 'retriggerRunning' ? 'inline' : 'none', iconD: rst === 'retriggerRunning' ? 'none' : 'inline',
+        label: rst === 'retriggerRunning' ? '重新觸發中…' : (rst === 'retriggerFail' || q === 'retriggerApproveFail') ? '再重新觸發一次' : '重新觸發', title: rtWho, click: doRt(key),
+        doneD: (rst === 'retriggerOk' || q === 'retriggerNeedsApproval' || q === 'retriggerApproveOk') ? 'inline-flex' : 'none', done: '已重新觸發・15:04',
+        manD: (rst === 'retriggerOk' || rst === 'retriggerFail' || q) ? 'flex' : 'none', ownerD: lineRoom ? 'inline-flex' : 'none',
+        noteD: (canRt && key === rtKey && rst !== 'retriggerOk' && !q) || (q && q !== 'retriggerApproveOk') ? 'flex' : 'none', who: rtWho + '。', ownerTxtD: lineRoom ? 'inline' : 'none', lineD: r.line ? 'inline' : 'none',
+        errD: rst === 'retriggerFail' ? 'flex' : 'none', failTask: rtTaskId };
+      if (!r.task && q) {
+        const Q = {
+          retriggerNeedsApproval: { st:'等待核准', cls:'t-warn', meta:'15:04 開始 · 等待中… · miko · claude-sonnet-5-5 · 工具 1 · 以' + p.name + '的身分',
+            note:'等核准：exec.request（沙箱執行指令／對外網路）· 2 分鐘內沒有決定就會逾時', noteFg:C.warn,
+            noteLink: !owner ? (m ? '在詳情查看待核准 →' : '在右側查看待核准 →') : m ? '可在詳情的待核准同意或拒絕 →' : '可在右側待核准同意或拒絕 →', noteHref:'#ch-pend', noteClick: m ? () => this.setState({ details: true }) : undefined,
+            tools: tools([['exec.request','沙箱執行指令：查報帳系統帳號申請說明（需要對外網路）','等待中…','等核准','t-warn']]) },
+          retriggerApproveOk: { st:'已送達', cls:'t-ok', meta:'15:04 開始 · 41.3 秒 · miko · claude-sonnet-5-5 · 工具 1 · 以' + p.name + '的身分', tok:'token 10.9k 輸入 · 286 輸出 · 快取命中 79%',
+            note:'LINE 回覆權杖已過期，這次改用推播送出', noteFg:C.warn,
+            tools: tools([['exec.request','沙箱執行指令：查報帳系統帳號申請說明（owner 已同意）','2.6 秒','完成','t-ok']]) },
+          retriggerApproveFail: { st:'失敗', cls:'t-bad', meta:'15:04 開始 · 2 分 0 秒 · miko · 以' + p.name + '的身分',
+            note:'exec.request 已逾時（decision: expired），沒有執行；可以再重新觸發一次', noteFg:'var(--bad)', noExp:true } };
+        const d = Q[q];
+        const exp = !!expSet[rtTaskId] && !d.noExp;
+        task = Object.assign({}, emptyTask, d, { id: rtTaskId, tokD: d.tok ? 'inline' : 'none', noteD: d.note ? 'flex' : 'none', noteLinkD: d.noteLink ? 'inline' : 'none', noteHref: d.noteHref || '#',
+          tools: d.tools || [], bodyD: exp ? 'flex' : 'none',
+          expBtnD: d.noExp ? 'none' : 'inline-flex', expOpen: exp ? 'true' : 'false', rot: exp ? 'rotate(180deg)' : 'none', expLabel: exp ? '收合工具與回覆' : '展開工具與回覆',
+          toggle: () => { const n = Object.assign({}, expSet); n[rtTaskId] = !exp; this.setState({ exp: n }); } });
+      }
+      if (!r.task && (rst === 'retriggerOk' || rst === 'retriggerFail')) {
+        const ok = rst === 'retriggerOk';
+        const d = ok ? (r.line ? { st:'已送達', cls:'t-ok', meta:'15:04 開始 · 9.8 秒 · miko · claude-sonnet-5-5 · 工具 0 · 以' + p.name + '的身分', note:'LINE 回覆權杖已過期，這次改用推播送出', noteFg:C.warn, noExp:true }
+                             : { st:'已送達', cls:'t-ok', meta:'15:04 開始 · 16.4 秒 · miko · claude-sonnet-5-5 · 工具 1 · 以' + p.name + '的身分', tok:'token 12.8k 輸入 · 402 輸出 · 快取命中 84%', tools: tools([['web_fetch','台中車站周邊飯店 12/12 一晚空房','4.2 秒','完成','t-ok']]) })
+                     : { st:'失敗', cls:'t-bad', meta:'15:04 開始 · 1.2 秒 · miko · 以' + p.name + '的身分', note:'error：authentication_failed', noteFg:'var(--bad)', noExp:true };
+        const exp = !!expSet[rtTaskId] && !d.noExp;
+        task = Object.assign({}, emptyTask, d, { id: rtTaskId, tokD: d.tok ? 'inline' : 'none', noteD: d.note ? 'flex' : 'none', tools: d.tools || [], bodyD: exp ? 'flex' : 'none',
+          expBtnD: d.noExp ? 'none' : 'inline-flex', expOpen: exp ? 'true' : 'false', rot: exp ? 'rotate(180deg)' : 'none', expLabel: exp ? '收合工具與回覆' : '展開工具與回覆',
+          toggle: () => { const n = Object.assign({}, expSet); n[rtTaskId] = !exp; this.setState({ exp: n }); } });
+      }
+      if (r.task) {
+        const d = T[r.task];
+        const exp = !!expSet[r.task] && !d.noExp;
+        task = Object.assign({}, emptyTask, d, { id: r.task, tokD: d.tok ? 'inline' : 'none', waitD: d.wait ? 'inline-flex' : 'none',
+          noteD: d.note ? 'flex' : 'none', noteLinkD: d.noteLink ? 'inline' : 'none', noteHref: d.noteHref || '#',
+          tools: d.tools || [], replyD: d.reply ? 'flex' : 'none', bodyD: exp ? 'flex' : 'none',
+          expBtnD: d.noExp ? 'none' : 'inline-flex', expOpen: exp ? 'true' : 'false', rot: exp ? 'rotate(180deg)' : 'none',
+          expLabel: exp ? '收合工具與回覆' : '展開工具與回覆',
+          toggle: () => { const n = Object.assign({}, expSet); n[r.task] = !exp; this.setState({ exp: n }); } });
+      }
+      items.push(Object.assign(this.blank(), {
+        msgD:'flex', aria: p.name + ' ' + r.t + (r.sent ? ' · 後台私下對話，群組看不到' : ''), sentD: r.sent ? 'inline-flex' : 'none', sentLab: r.reply ? '只在後台 · 回覆後台指令' : '後台指令 · 以' + p.name + '的身分 · 群組看不到',
+        rawHd: r.sent ? '後台紀錄（沒有送到 ' + toPf + '）' : r.line ? '平台原文 · LINE Webhook 事件' : '平台原文 · Telegram Update', who: p.name, av: p.av, avBg: p.bg, avFg: p.fg, botD: p.bot ? 'inline-flex' : 'none', time: r.t,
+        plainD: p.bot ? 'inline' : 'none', personD: p.bot ? 'none' : 'inline-flex', popOpen: popKey === key ? 'true' : 'false', popRot: popKey === key ? 'rotate(180deg)' : 'none',
+        popAria: '查看' + p.name + '的個人記憶', popD: !p.bot && popKey === key ? 'flex' : 'none', pm: pmOf(r.p, p.name),
+        togglePop: () => this.setState({ pop: popKey === key ? null : key }),
+        fwdD: r.fwd ? 'inline-flex' : 'none', fwd: r.fwd || '',
+        quoteD: r.quote ? 'block' : 'none', quoteWho: r.quote ? 'mikobot' : '', quote: r.quote ? byN[r.quote].text : '',
+        text: r.del ? '訊息已刪除' : r.text, textFg: r.del ? C.mut : C.fg, fs: r.del ? 'italic' : 'normal',
+        textDisp: r.long && !longOn ? '-webkit-box' : 'block', clamp: r.long && !longOn ? '3' : 'none',
+        longD: r.long ? 'block' : 'none', longOpen: longOn ? 'true' : 'false', longLabel: longOn ? '收合' : '展開全文（共 10 行）',
+        toggleLong: () => { const n = Object.assign({}, s.long); n[key] = !longOn; this.setState({ long: n }); },
+        tagD: tr ? 'inline-flex' : 'none', tagCls: hit ? 't-pri' : 't-neu', hitD: hit ? 'inline' : 'none', skipD: tr && !hit ? 'inline' : 'none',
+        tagText: tr ? (hit ? '已觸發 · ' : '已略過 · ') + tr[1] : '', code: r.code || '',
+        botNoteD: r.from ? 'inline' : 'none', botNote: r.progress ? '進度訊息，來自任務' : '回覆自任務', fromTask: r.from || '',
+        rawOpen: rawOn ? 'true' : 'false', rawLabel: rawOn ? '收合原文' : '原文', rawD: rawOn ? 'flex' : 'none', raw: JSON.stringify(rawObj, null, 2),
+        toggleRaw: () => { const n = Object.assign({}, rawSet); n[key] = !rawOn; this.setState({ raw: n }); },
+        taskD: (r.task || task !== emptyTask) ? 'flex' : 'none', task, rt }));
+    });
+
+    const taskRows = [
+      { st:'已送達', cls:'t-ok', id:'t_6b2e90d4', trig:'有人提及機器人', code:'mention', msg:'@mikobot 今晚台北會下雨嗎？', start:'今天 14:58', dur:'8.2 秒', tools:'1' },
+      { st:'沒有回覆', cls:'t-wait', id:'t_a0d94c12', trig:'有人提及機器人', code:'mention', msg:'謝謝 @mikobot～', start:'今天 14:46', dur:'3.1 秒', tools:'0' },
+      { st:'併入其他任務', cls:'t-neu', id:'t_e27c0b55', trig:'回覆機器人的訊息', code:'reply-to-bot', msg:'好，我晚點再核准', start:'今天 14:35', dur:'0.2 秒', tools:'0' },
+      { st:'等核准', cls:'t-warn', id:'t_5c1e7a3f', trig:'有人提及機器人', code:'mention', msg:'@mikobot 幫我把今晚 7:30 鼎泰豐信義店的訂位加到家庭行事曆…', start:'今天 14:20', dur:'42 分鐘…', tools:'3' },
+      { st:'已送達', cls:'t-ok', id:'t_3f8b61e7', trig:'有人提及機器人', code:'mention', msg:'@mikobot 幫我查週六（12/12）台北到台中的高鐵…', start:'12/09 21:16', dur:'14.2 秒', tools:'2' },
+      { st:'已送達', cls:'t-ok', id:'t_91d0a6b8', trig:'排程執行', code:'scheduled', msg:'每日早安天氣', start:'12/09 08:00', dur:'6.0 秒', tools:'1' },
+      { st:'失敗', cls:'t-bad', id:'t_4a7e2c19', trig:'有人提及機器人', code:'mention', msg:'@mikobot 幫我看一下這張繳費單什麼時候截止', start:'12/08 19:03', dur:'1.4 秒', tools:'1' },
+      { st:'已送達', cls:'t-ok', id:'t_c0b85f31', trig:'回覆機器人的訊息', code:'reply-to-bot', msg:'那改成週日早上可以嗎', start:'12/08 18:47', dur:'11.9 秒', tools:'2' } ];
+
+    const side = (empty || lineRoom) ? {
+      model:'claude-sonnet-5-5', effort:'中', fast:'開', trigger:'被提及或回覆機器人時',
+      sum:'#0 / #0', sumPct:'—', sumFg:C.mut, sumNow:'0', sumW:'0%', sumNote:'還沒有可以摘要的訊息', mem:[], memN:'0', memD:'none', noMemD:'block',
+      pendD:'none', noPendD:'block', schedN:'', sched:[], noSchedD:'block',
+      pf:'LINE', id:'C3d7f1a9e5b2c8d4f0a6e1b7c3d9f5a2', topic:'—', allow:'', msgs:'0', recent:[], noRecentD:'block' } : {
+      model:'claude-sonnet-5-5', effort:'中', fast:'開', trigger:'被提及或回覆機器人時',
+      sum:'#320 / #344', sumPct:'涵蓋 93%', sumFg:C.fg, sumNow:'93', sumW:'93%', sumNote:'還有 24 則尚未摘要 · 上次摘要 14:30', memN:'3', memD:'flex', noMemD:'none',
+      mem:[ { text:'爸爸對花生過敏，訂餐廳或推薦菜色時要避開。' }, { text:'小晴週三有才藝課，17:30 下課。' }, { text:'家庭行程一律加到 Google 日曆「家庭」。' } ],
+      pendD:'flex', noPendD:'none', schedN:'2', noSchedD:'none',
+      sched:[ { title:'每日早安天氣', rule:'每天 08:00', next:'12/11 08:00' }, { title:'週日倒垃圾提醒', rule:'每週日 20:00', next:'12/13 20:00' } ],
+      pf:'Telegram', id:'-1001882736451', topic:'晚餐 · 主題 ID 412', allow:'', msgs:String(344 + sentList.length), noRecentD:'none',
+      recent: taskRows.slice(0, 5).map(r => ({ st:r.st, cls:r.cls, msg:r.msg, start:r.start })) };
+
+    const memOpen = s.memOpen !== undefined ? s.memOpen : (m ? null : 'mom');
+    side.people = (empty || lineRoom) ? [] : ['me','mom','dad','sis','aunt'].map(k => { const p = P[k], d = PM[k], open = memOpen === k;
+      return { name: p.name, av: p.av, bg: p.bg, fg: p.fg, n: d.items.length + ' 筆', open: open ? 'true' : 'false', rot: open ? 'rotate(180deg)' : 'none',
+        items: d.items.map(text => ({ text })), listD: open && d.items.length ? 'flex' : 'none', noneD: open && !d.items.length ? 'block' : 'none',
+        toggle: () => this.setState({ memOpen: open ? null : k }) }; });
+    side.noPeopleD = (empty || lineRoom) ? 'block' : 'none';
+    if (lineRoom) Object.assign(side, { sum:'#0 / #4', sumPct:'涵蓋 0%', sumNote:'還有 4 則尚未摘要', msgs:String(4 + sentList.length) });
+
+    // ---------- 待核准（/api/chat 的 approvals；到期與參數要 /api/approvals） ----------
+    const famAction = 'schedule.create 排程提醒';
+    const argsOpen = s.args ?? (!m && focus === 'details');
+    const pendErr = allowRoom && fb === 'approveFail' ? { err:'⌛ 已逾時：這個請求已過期，沒有執行', errDesc:'程式結果 decision: expired；過了到期時間就不能再同意或拒絕。', errSrc:'網頁錯誤代碼 approval_expired（暫定）' }
+                  : allowRoom && fb === 'rejectFail' ? { err:'這項審核已無法處理。', errDesc:'找不到、已經決定過或你沒有權限時，程式回同一個結果，不分開。', errSrc:'網頁錯誤代碼 approval_unavailable（暫定）' } : null;
+    const q11Fail = q11 && fb === 'retriggerApproveFail';
+    const q11Card = {
+      action:'exec.request', actionZh:'沙箱執行指令／對外網路', summary:'在沙箱執行 curl，查公司 wiki 的報帳系統帳號申請說明（需要連到 wiki.example.tw）',
+      rtNote:'重新觸發產生 · 以原發話者小林的權限和記憶執行，owner 只放行 · 聊天室不在白名單，這筆不會因此被取消；移出白名單時才會取消', rtNoteD:'block',
+      requester:'小林', requested:'今天 15:04', task:'t_b73e1d04', expires:'今天 15:06', expRule:'（沙箱執行：2 分鐘，packages/core/src/executions.ts:101）',
+      argsOpen: argsOpen ? 'true' : 'false', argsRot: argsOpen ? 'rotate(90deg)' : 'none', argsLabel: argsOpen ? '收合' : '展開', argsD: argsOpen ? 'block' : 'none',
+      args: JSON.stringify({ command: 'curl -sL https://wiki.example.tw/finance/expense-account', network: true }, null, 2),
+      toggleArgs: () => this.setState({ args: !argsOpen }),
+      codeFg:'var(--fg)', stD:'none', stLabel:'', cancelNoteD:'none',
+      errD: q11Fail ? 'flex' : 'none', err: q11Fail ? '⌛ 已逾時：這個請求已過期，沒有執行' : '', errDesc: q11Fail ? '程式結果 decision: expired；沙箱執行的核准只等 2 分鐘，過了就不能再同意或拒絕。' : '', errSrc: q11Fail ? '網頁錯誤代碼 approval_expired（暫定）' : '',
+      btnD: owner && !q11Fail ? 'flex' : 'none',
+      approve: go('retriggerApproveOk'), reject: () => {} };
+    side.pend = q11Pend ? [q11Card] : (empty || lineRoom || famResolved) ? [] : [{
+      rtNote:'', rtNoteD:'none',
+      action:'schedule.create', actionZh:'排程提醒', summary:'今晚 18:30 在這個聊天室提醒大家出門（一次）',
+      requester:'爸爸', requested:'今天 14:20', task:'t_5c1e7a3f', expires:'今天 18:30', expRule:'（排程：24 小時與下次執行取較早）',
+      argsOpen: argsOpen ? 'true' : 'false', argsRot: argsOpen ? 'rotate(90deg)' : 'none', argsLabel: argsOpen ? '收合' : '展開', argsD: argsOpen ? 'block' : 'none',
+      args: JSON.stringify({ trigger: { kind: 'once', at: '2026-12-10T18:30:00+08:00' }, action: { kind: 'message', text: '六點半了，準備出門去鼎泰豐信義店（19:30，4 位）' } }, null, 2),
+      toggleArgs: () => this.setState({ args: !argsOpen }),
+      codeFg: famCancelled ? 'var(--mut)' : 'var(--fg)', stD: famCancelled ? 'inline-flex' : 'none', stLabel:'🚫 已撤回', cancelNoteD: famCancelled ? 'block' : 'none',
+      errD: pendErr ? 'flex' : 'none', err: pendErr ? pendErr.err : '', errDesc: pendErr ? pendErr.errDesc : '', errSrc: pendErr ? pendErr.errSrc : '',
+      btnD: owner && !famCancelled && !pendErr ? 'flex' : 'none',
+      approve: go('approveOk'), reject: go('rejectConfirm') }];
+    const roomPendN = lineRoom ? q11Pend : famPendN;
+    side.pendN = String(roomPendN); side.pendBadgeD = (!empty && roomPendN) ? 'inline-flex' : 'none';
+    side.noPendD = side.pend.length ? 'none' : 'block';
+    side.pendHint = owner ? '可以在這裡同意或拒絕，也可以在聊天室回覆卡片。' : '只有 owner 能同意或拒絕。';
+
+    // ---------- 排程（/api/chat 有內容、狀態、下次、上次；其他需 #103 新增） ----------
+    const FAMT = '本聊天室 · 主題 412（晚餐）';
+    let SCH = (empty || lineRoom) ? [] : [
+      { k:'am', title:'每日早安天氣', st:'active', kind:'cron', rule:'每天 08:00（0 8 * * *）', next:'12/11 08:00', last:'今天 08:00', target:FAMT, approver:'你（owner）' },
+      { k:'trash', title:'週日倒垃圾提醒', st:'active', kind:'cron', rule:'每週日 20:00（0 20 * * 0）', next:'12/13 20:00', last:'12/06 20:00', target:FAMT, approver:'你（owner）' },
+      { k:'bp', title:'提醒爸爸量血壓', st:'paused', kind:'interval', rule:'每 720 分鐘（12/01 08:00 起）', next:'—（已暫停）', last:'12/09 20:00', target:FAMT, approver:'—（送達核准已撤銷）',
+        note:'爸爸的 /operator schedules 授權被移除後自動暫停；要先更新排程並重新核准才能恢復。' } ];
+    let ENDED = (empty || lineRoom) ? [] : [
+      { title:'提醒買聖誕樹', status:'done', label:'已完成', cls:'t-ok', kind:'once', when:'12/06 10:00 送出' },
+      { title:'繳費單截止提醒', status:'failed', label:'失敗', cls:'t-bad', kind:'once', when:'12/08 19:00', reason:'推播失敗' },
+      { title:'週六練琴接送提醒', status:'cancelled', label:'已取消', cls:'t-neu', kind:'cron', when:'12/05 取消' } ];
+    const sk = tgt.s;
+    const SCHERR = {
+      schedPauseFail: { k: sk || 'am', err:'沒有暫停：排程在處理時被改動了', desc:'機器人或其他人剛好也在改這個排程。重新整理後再試一次。', raw:'Schedule changed while the request was running', code:'schedule_conflict' },
+      schedResumeFail: { k: sk || 'bp', err:'沒有恢復：要先更新排程', desc:'這個排程的送達核准已經失效（/operator 授權被移除時自動暫停），要先在聊天室請機器人更新排程、重新核准，才能恢復。', raw:'Update the schedule before resuming delivery.', code:'schedule_needs_update' },
+      schedCancelFail: { k: sk || 'trash', err:'沒有取消：這個排程已經結束了', desc:'它可能剛好執行完或已被取消。重新整理就會移到「已結束的排程」。', raw:'Schedule is already closed', code:'schedule_closed' } };
+    if (allowRoom && fb === 'schedPauseOk') SCH = SCH.map(x => x.k === (sk || 'am') ? Object.assign({}, x, { st:'paused', next:'—（已暫停）' }) : x);
+    if (allowRoom && fb === 'schedResumeOk') SCH = SCH.map(x => x.k === (sk || 'bp') ? Object.assign({}, x, { st:'active', next:'今天 20:00', note:'' }) : x);
+    if (allowRoom && fb === 'schedCancelOk') { const c = SCH.find(x => x.k === (sk || 'trash')); SCH = SCH.filter(x => x !== c); if (c) ENDED = [{ title:c.title, status:'cancelled', label:'已取消', cls:'t-neu', kind:c.kind, when:'今天 15:04 由 owner 在後台取消' }].concat(ENDED); }
+    const schErr = allowRoom ? SCHERR[fb] : null;
+    side.sched = SCH.map(x => { const e = schErr && schErr.k === x.k ? schErr : null; const on = x.st === 'active';
+      return { title:x.title, stLabel: on ? '已啟用' : '已暫停', stCls: on ? 't-ok' : 't-neu', next:x.next, last:x.last, kind:x.kind, rule:x.rule, target:x.target, approver:x.approver,
+        noteD: x.note ? 'inline' : 'none', note: x.note || '',
+        errD: e ? 'flex' : 'none', err: e ? e.err : '', errDesc: e ? e.desc : '', errRaw: e ? e.raw : '', errCode: e ? e.code : '',
+        btnD: owner ? 'flex' : 'none', toggleLabel: on ? '暫停' : '恢復', toggle: go(on ? 'schedPauseOk' : 'schedResumeOk', { s: x.k }), cancel: go('schedCancelConfirm', { s: x.k }) }; });
+    side.schedN = SCH.length ? String(SCH.length) : ''; side.noSchedD = SCH.length ? 'none' : 'block';
+    const endedOpen = s.ended ?? (fb === 'schedCancelOk' || (!m && focus === 'details'));
+    side.ended = ENDED.map(e => Object.assign({ reason:'' }, e, { reasonD: e.reason ? 'inline' : 'none' }));
+    side.endedN = String(ENDED.length); side.noEndedD = ENDED.length ? 'none' : 'block';
+    side.endedOpen = endedOpen ? 'true' : 'false'; side.endedD = endedOpen ? 'flex' : 'none'; side.endedRot = endedOpen ? 'rotate(180deg)' : 'none';
+    side.toggleEnded = () => this.setState({ ended: !endedOpen });
+
+    // ---------- 長期授權（沙箱網域、沙箱套件、/operator、排程核准） ----------
+    const NO_BY = '核准人、核准時間';
+    const GG = [
+      { k:'g-gh', kind:'沙箱連外網域', code:'api.github.com', scope:'所有聊天室', src:'來源 sandbox-egress.json（global）', global:true },
+      { k:'g-ff', kind:'沙箱套件（全域 base）', who:'apt', code:'ffmpeg', scope:'所有聊天室', src:'來源 sandbox-packages.json', global:true },
+      { k:'g-op', kind:'/operator 授權（全域）', who:'使用者', code:'telegram:12345', items:['schedules'], scope:'所有聊天室', src:'來源 permissions.json（工作區）', global:true, op:true, label:'telegram:12345' } ];
+    const GC = (empty || lineRoom) ? [] : [
+      { k:'c-cwa', kind:'沙箱連外網域', code:'www.cwa.gov.tw', scope:'此聊天室', src:'來源 sandbox-egress.json（chats）' },
+      { k:'c-pd', kind:'沙箱套件', who:'pip', code:'pandas', scope:'此聊天室', src:'來源 sandbox-chat-packages.json' },
+      { k:'c-op', kind:'/operator 授權', who:'爸爸', code:'telegram:60211902', items:['memory','approvals'], scope:'此聊天室', src:'來源 chats/telegram/-1001882736451/.config/permissions.json', op:true, label:'爸爸' },
+      { k:'c-sch', kind:'排程核准（送達）', who:'每日早安天氣', code:'schedule.delivery', scope:'此聊天室', extra:'送達對象：' + FAMT, by:'你（owner）· 12/01 07:58',
+        src:'來源 grants（schedule.delivery）的 grantedBy／createdAt；目前只有 /api/approvals 讀得到，/api/chat 需 #103 新增', sched:true } ];
+    const revokeDefault = allowRoom && !empty ? ['c-cwa', 'c-op'] : ['g-gh'];
+    const revoked = fb === 'revokeOk' ? (tgt.g ? [tgt.g] : revokeDefault) : [];
+    const revokeFailK = fb === 'revokeFail' ? (tgt.g || revokeDefault[0]) : null;
+    const confirmOf = (x) => x.global ? 'revokeConfirmGlobal' : x.op ? 'revokeConfirmOperator' : 'revokeConfirmOther';
+    const gItem = (x, i) => ({ kind:x.kind, who:x.who || '', whoD: x.who ? 'inline' : 'none', code:x.code, scope:x.scope, bt: i ? '1px dashed var(--line)' : '0',
+      items:(x.items || []).map(t => ({ t })), itemsD: x.items ? 'inline' : 'none', extra:x.extra || '', extraD: x.extra ? 'inline' : 'none',
+      byLabel: NO_BY, by: x.by || '', ndD: x.by ? 'none' : 'inline-flex', src:x.src,
+      errD: revokeFailK === x.k ? 'flex' : 'none', err: '這個範圍沒有 ' + (x.op ? x.label : x.code) + ' 的長期核准。',
+      btnD: owner && !x.sched ? 'flex' : 'none', schedLinkD: owner && x.sched ? 'flex' : 'none', revoke: go(confirmOf(x), { g: x.k }) });
+    const gg = GG.filter(x => !revoked.includes(x.k)), gc = GC.filter(x => !revoked.includes(x.k));
+    side.grantGroups = [
+      { title:'全域（所有聊天室）', n:String(gg.length), scope:'所有聊天室共用', bt:'0', items: gg.map(gItem), noneD: gg.length ? 'none' : 'block', none:'沒有全域長期授權' },
+      { title:'這個聊天室', n:String(gc.length), scope:'只在這裡使用', bt:'1px solid var(--line)', items: gc.map(gItem), noneD: gc.length ? 'none' : 'block', none:'這個聊天室沒有長期授權' } ];
+    side.grantHint = owner ? '' : '只有 owner 能撤銷';
+
+    // ---------- 白名單（chats.allowlisted；trigger.ts） ----------
+    let allowOn = allowRoom && !empty;
+    if (fb === 'allowRemoveOk') allowOn = false; if (fb === 'allowAddOk') allowOn = true;
+    side.allow = allowOn ? '是 · 成員提及或回覆機器人時會觸發' : '否 · 只有 owner 能觸發';
+    side.allowOn = allowOn ? 'true' : 'false'; side.swD = owner ? 'inline-flex' : 'none'; side.swBg = allowOn ? 'var(--pri)' : 'var(--line2)'; side.swX = allowOn ? '18px' : '2px';
+    side.toggleAllow = go(allowOn ? 'allowRemoveOk' : 'allowAddOk');
+    side.allowErrD = fb === 'allowFail' ? 'flex' : 'none';
+    let LOG = (empty || lineRoom) ? [] : [
+      { at:'12/09 21:31', act:'加入', who:'你（Telegram /allowlist）', cancel:'沒有取消待核准' },
+      { at:'11/28 10:02', act:'移除', who:'owner（後台）', cancel:'取消了 2 筆待核准' },
+      { at:'11/02 19:40', act:'加入', who:'你（Telegram /allowlist）', cancel:'沒有取消待核准' } ];
+    if (fb === 'allowRemoveOk') LOG = [{ at:'今天 15:04', act:'移除', who:'owner（後台）', cancel: '取消了 ' + (allowRoom && !empty ? 1 : 0) + ' 筆待核准' }].concat(LOG);
+    if (fb === 'allowAddOk') LOG = [{ at:'今天 15:04', act:'加入', who:'owner（後台）', cancel:'沒有取消待核准' }].concat(LOG);
+    const logOpen = s.log ?? (/^allow/.test(fb) || (!m && focus === 'details'));
+    side.log = LOG; side.logN = String(LOG.length); side.noLogD = LOG.length ? 'none' : 'block';
+    side.logOpen = logOpen ? 'true' : 'false'; side.logD = logOpen ? 'flex' : 'none'; side.logRot = logOpen ? 'rotate(180deg)' : 'none';
+    side.toggleLog = () => this.setState({ log: !logOpen });
+    if (lineRoom && fb === 'retriggerOk') { side.recent = [{ st:'已送達', cls:'t-ok', msg:'@mikobot 請問報帳系統要去哪裡申請帳號？', start:'今天 15:04' }]; side.noRecentD = 'none'; }
+    if (q11) { const R = { retriggerNeedsApproval: ['等待核准', 't-warn'], retriggerApproveOk: ['已送達', 't-ok'], retriggerApproveFail: ['失敗', 't-bad'] }[fb];
+      side.recent = [{ st:R[0], cls:R[1], msg:'@mikobot 請問報帳系統要去哪裡申請帳號？', start:'今天 15:04' }]; side.noRecentD = 'none'; }
+
+    // ---------- toast 與確認框 ----------
+    const tOk = (title, sub) => ({ title, sub: sub || '', subD: sub ? 'block' : 'none', iconBg:'var(--okBg)', iconFg:'var(--ok)', okD:'inline', badD:'none' });
+    const tBad = (title, sub) => ({ title, sub: sub || '', subD: sub ? 'block' : 'none', iconBg:'var(--badBg)', iconFg:'var(--bad)', okD:'none', badD:'inline' });
+    const schT = (k, d) => { const x = (empty || lineRoom) ? null : [{ k:'am', t:'每日早安天氣' }, { k:'trash', t:'週日倒垃圾提醒' }, { k:'bp', t:'提醒爸爸量血壓' }].find(y => y.k === (k || d)); return x ? x.t : ''; };
+    const allG = GG.concat(GC);
+    const gName = (k) => { const x = allG.find(y => y.k === k); return x ? (x.op ? x.label : x.code) : ''; };
+    const TO = {
+      approveOk: [tOk('已同意：' + famAction, '爸爸 · 家庭群組 · 晚餐')],
+      approveFail: [tBad('沒有同意：⌛ 已逾時', '這個請求已過期，沒有執行')],
+      rejectOk: [tOk('已拒絕：' + famAction, '爸爸會看到卡片變成 ❌ 已拒絕')],
+      rejectFail: [tBad('沒有拒絕：這項審核已無法處理。')],
+      schedPauseOk: [tOk('已暫停：' + schT(sk, 'am'))],
+      schedPauseFail: [tBad('沒有暫停：' + schT(sk, 'am'), '排程在處理時被改動了')],
+      schedResumeOk: [tOk('已恢復：' + schT(sk, 'bp'), '下次執行 今天 20:00')],
+      schedResumeFail: [tBad('沒有恢復：' + schT(sk, 'bp'), '要先更新排程才能恢復')],
+      schedCancelOk: [tOk('已取消排程：' + schT(sk, 'trash'), '已移到「已結束的排程」')],
+      schedCancelFail: [tBad('沒有取消：' + schT(sk, 'trash'), '這個排程已經結束了')],
+      revokeOk: revoked.map(k => { const x = allG.find(y => y.k === k); return x && x.op ? tOk('已移除' + x.label + '的 /operator 授權，2 個排程已暫停') : tOk('已移除 ' + gName(k) + ' 的長期核准。'); }),
+      revokeFail: revokeFailK ? [tBad('這個範圍沒有 ' + gName(revokeFailK) + ' 的長期核准。')] : [],
+      allowRemoveOk: [tOk('已移出白名單，取消了 ' + (allowRoom && !empty ? 1 : 0) + ' 筆待核准')],
+      allowAddOk: [tOk('已加入白名單', '成員提及或回覆機器人時會觸發')],
+      allowFail: [tBad('白名單沒有變更', '閘道器現在無法處理，請再試一次。')],
+      retriggerOk: [tOk('已重新觸發', '以' + (lineRoom ? '小林' : '阿姨') + '的身分執行')],
+      retriggerFail: [tBad('重新觸發的任務失敗', 'authentication_failed')],
+      retriggerApproveOk: q11 ? [tOk('已同意：exec.request（小林）', '公司-新人群組 · 任務繼續執行，回覆改用 LINE 推播')] : [],
+      retriggerApproveFail: q11 ? [tBad('沒有同意：⌛ 已逾時', '這個請求已過期，沒有執行')] : [] };
+    const toasts = (owner && !s.toastOff && TO[fb]) ? TO[fb] : [];
+    const gT = allG.find(y => y.k === (tgt.g || (fb === 'revokeConfirmGlobal' ? 'g-gh' : fb === 'revokeConfirmOperator' ? (allowRoom && !empty ? 'c-op' : 'g-op') : 'c-cwa'))) || GG[0];
+    const P_ = (t, fg) => ({ t, fg: fg || 'var(--fg)' });
+    const MD = {
+      rejectConfirm: { title:'拒絕這個請求？', ok:'拒絕', cancel:'取消', confirm: go('rejectOk'),
+        body:[ P_('爸爸在「家庭群組 · 晚餐」申請 schedule.create（排程提醒）：今晚 18:30 在這個聊天室提醒大家出門。'), P_('拒絕後機器人不會執行，申請人會看到卡片變成 ❌ 已拒絕；不能改回，要做得重新申請。', 'var(--mut)') ] },
+      schedCancelConfirm: { title:'取消這個排程？', ok:'取消排程', cancel:'保留', confirm: go('schedCancelOk', { s: sk || 'trash' }),
+        body:[ P_('「' + schT(sk, 'trash') + '」'), P_('取消後無法恢復，要重新建立並核准。', 'var(--mut)') ] },
+      revokeConfirmGlobal: { title: gT.op ? '撤銷 ' + gT.label + ' 的全域 /operator 授權？' : '撤銷 ' + gT.code + ' 的長期核准？', ok:'撤銷', cancel:'取消', confirm: go('revokeOk', { g: gT.k }),
+        body:[ P_(gT.kind + '：' + (gT.who ? gT.who + ' ' : '') + gT.code + ' · 所有聊天室'), P_('這是全域項目，會影響所有聊天室。' + (gT.op ? '靠這個權限核准的 2 個排程會被暫停，之後要更新排程才能恢復。' : '撤銷後機器人在任何聊天室下次要再用 ' + gT.code + '，都得重新核准。'), 'var(--mut)') ] },
+      revokeConfirmOperator: { title:'撤銷' + (gT.label || gT.code) + '的 /operator 授權？', ok:'撤銷', cancel:'取消', confirm: go('revokeOk', { g: gT.k }),
+        body:[ P_((gT.label || '') + '（' + gT.code + '）在' + (gT.global ? '所有聊天室' : '「家庭群組」') + '的授權項目：' + (gT.items || []).join('、') + '。'), P_('靠這個權限核准的 2 個排程會被暫停，之後要更新排程才能恢復。', 'var(--mut)') ] },
+      revokeConfirmOther: { title:'撤銷 ' + gT.code + ' 的長期核准？', ok:'撤銷', cancel:'取消', confirm: go('revokeOk', { g: gT.k }),
+        body:[ P_(gT.kind + '：' + (gT.who ? gT.who + ' ' : '') + gT.code + ' · ' + gT.scope), P_('撤銷後，機器人下次在這個聊天室要再用 ' + gT.code + '，就得重新核准。', 'var(--mut)') ] } };
+    const modal = (owner && MD[fb]) ? MD[fb] : null;
+    const room = empty ? { name:'公司-新人群組', topic:'', topicD:'none', pf:'LINE', sub:'群組 · 12 位成員 · 代理 miko · 機器人 11 分鐘前加入' }
+               : lineRoom ? { name:'公司-新人群組', topic:'', topicD:'none', pf:'LINE', sub:'群組 · 12 位成員 · 代理 miko · 不在白名單 · 最後活動 3 分鐘前' }
+                       : { name:'家庭群組', topic:'晚餐', topicD:'inline-flex', pf:'Telegram', sub:'群組 · 5 位成員 · 代理 miko · 最後活動 4 分鐘前' };
+    const msgTotal = (lineRoom ? 4 : 344) + sentList.length;
+    const tabsDef = [ ['msgs','訊息', empty ? '0' : error ? '—' : String(msgTotal)], ['tasks','任務', empty ? '0' : error ? '—' : lineRoom ? ((fb === 'retriggerOk' || q11) ? '1' : '0') : '57'] ];
+    const tabs = tabsDef.map(([id, label, n]) => { const on = tab === id; return { label, n, sel: on ? 'true' : 'false', bd: on ? 'var(--pri)' : 'transparent', fg: on ? 'var(--priTx)' : 'var(--mut)', fw: on ? '600' : '500', pick: () => this.setState({ tab: id }) }; });
+
+    const hasRoom = roomSel && !loading;
+    const showSide = roomSel && !error && !noRooms;
+    const cols = m ? 'minmax(0, 1fr)' : focus === 'details' ? 'minmax(0, 1fr) 360px' : focus === 'msgs' ? 'minmax(0, 1fr)' : showSide ? '300px minmax(0, 1fr) 320px' : '300px minmax(0, 1fr)';
+    const wk = ['62%','48%','71%','55%','40%','66%','52%','58%'];
+    return {
+      m, theme: this.props.theme || 'light', pendingNum: (noRooms || empty) ? 0 : 3 - (1 - famPendN) + q11Pend,
+      pad: crop ? (m ? '12px 12px 0' : '14px 16px 16px') : (m ? '12px 12px 24px' : '14px 16px 32px'),
+      gridH: crop ? (m ? '783px' : '881px') : 'auto', gridRows: crop ? 'minmax(0, 1fr)' : 'auto', gridAlign: crop ? 'stretch' : 'start',
+      sideOv: (crop && !m) ? 'hidden' : 'visible', secR: (crop && m) ? '8px 8px 0 0' : '8px',
+      msgTabD: sh(focus !== 'details' && (empty || (!error && tab === 'msgs')), 'flex'), tabsD: focus === 'all' ? 'flex' : 'none', wrapH: crop ? (m ? '680px' : '768px') : 'auto',
+      listFlex: crop ? '1 1 0' : 'none', listOv: crop ? 'hidden' : 'visible', loadD: sh(!crop && !lineRoom && focus === 'all', 'flex'), msgTotal: String(msgTotal),
+      footD: sh(!error && tab === 'msgs' && focus === 'all', 'flex'), footPos: crop ? 'sticky' : 'static', newD: sh(!empty && !!this.props.newPill, 'flex'),
+      owner, viewer: !owner, toName, toPf,
+      retryH: m ? '44px' : '28px', retryW: m ? '88px' : '0',
+      kbdHintD: m ? 'none' : 'inline',
+      draft, onDraft, onKey, taDis: sending, taH: m ? '66px' : '64px', taFs: m ? '16px' : '14px', taLh: m ? '22px' : '20px',
+      send: doSend, sendDis: !canSend, busy: sending ? 'true' : 'false', sendH: m ? '44px' : '36px', sendW: m ? '112px' : '112px', sendFs: m ? '14px' : '13px',
+      spinD: sh(sending, 'inline'), sendIconD: sh(!sending, 'inline'), sendLab: sending ? '傳送中…' : '傳給機器人',
+      asOpts: (lineRoom ? ['me','kob','amy','joyce'] : ['me','mom','dad','sis','aunt']).map(k => ({ v: k, label: P[k].name + (k === 'me' ? '（owner）' : ''), sel: k === asKey })), onAs: (e) => this.setState({ as: e.target.value }), asName: P[asKey].name,
+      okD: sh(phase === 'ok', 'flex'),
+      cmpPad: m ? (kb ? '10px 12px' : '10px 12px calc(12px + env(safe-area-inset-bottom))') : '10px 14px 12px',
+      viewPad: m ? '12px 12px calc(12px + env(safe-area-inset-bottom))' : '12px 14px',
+      kbD: sh(kb, 'flex'), gap: m ? '12px' : '16px',
+      titleD: (m && roomSel && !loading) ? 'none' : 'flex',
+      updated: loading ? '載入中…' : error ? '上次成功更新 14:58:40 · 台北' : '更新於 15:02:11 · 台北',
+      noRooms, hasRooms: !noRooms, cols,
+      listD: ((m && roomSel) || focus !== 'all') ? 'none' : 'flex', inH: m ? '40px' : '28px',
+      listLoading: loading, skRooms: wk.map(w => ({ w })),
+      rooms, roomCount: loading ? '' : (rooms.length + ' 個'), moreD: sh(!loading, 'flex'),
+      moreText: '已顯示全部 ' + rooms.length + ' 個聊天室（每次多載入 8 個）',
+      centerD: (m && !roomSel) ? 'none' : 'flex', centerAria: roomSel ? '對話' : '未選聊天室',
+      noSel: !roomSel && !loading, centerLoading: loading, skMsgs: wk.map(w => ({ w })),
+      hasRoom, room, hdrPad: m ? '4px 12px 4px 0' : '10px 14px', backD: m ? 'inline-flex' : 'none',
+      detBtnD: m ? 'inline-flex' : 'none', detBadgeD: (m && !empty && !error && roomPendN > 0) ? 'inline-flex' : 'none', detBadge: String(roomPendN), detailsOpenAttr: detailsOpen ? 'true' : 'false',
+      openDetails: () => this.setState({ details: true }), closeDetails: () => this.setState({ details: false }),
+      back: () => this.setState({ room: false, details: false }),
+      tabs, tabPadX: m ? '4px' : '8px',
+      showErr: error, emptyMsgs: empty,
+      showMsgs: !error && !empty && tab === 'msgs', showTasks: !error && !empty && tab === 'tasks',
+      errDetailOpen: s.errDetail ? 'true' : 'false', errDetailD: s.errDetail ? 'grid' : 'none', errDetailRot: s.errDetail ? 'rotate(90deg)' : 'none',
+      toggleErrDetail: () => this.setState({ errDetail: !s.errDetail }),
+      items, msgPad: m ? '8px 12px' : '8px 14px', lkH: m ? '32px' : '20px',
+      taskRows, taskTblD: sh(!m), taskCardD: sh(m, 'flex'),
+      sideWrapD: m ? (detailsOpen ? 'block' : 'none') : (showSide && focus !== 'msgs' ? 'block' : 'none'),
+      sidePos: m ? 'fixed' : 'static', scrimD: m ? 'block' : 'none', sideRole: m ? 'dialog' : 'complementary',
+      panelPos: m ? 'absolute' : 'static', panelW: m ? '360px' : 'auto', panelOv: m ? 'auto' : 'visible',
+      panelBg: m ? 'var(--bg)' : 'transparent', panelPad: m ? '12px' : '0', panelShadow: m ? '-4px 0 12px rgba(0,0,0,0.18)' : 'none',
+      drawerHdD: m ? 'flex' : 'none', panelRef: this.setPanel,
+      sideLoading: loading, sideData: !loading, skSide: [{ w:'70%' },{ w:'60%' },{ w:'76%' },{ w:'52%' }],
+      side, btH: m ? '36px' : '28px',
+      toasts, toastsD: toasts.length ? 'flex' : 'none', closeToast: () => this.setState({ toastOff: true }),
+      toastTop: m ? 'auto' : '64px', toastR: m ? '12px' : '16px', toastBot: m ? 'calc(16px + env(safe-area-inset-bottom))' : 'auto', toastL: m ? '12px' : 'auto', toastW: m ? '100%' : '360px',
+      modal: modal || { title:'', ok:'', cancel:'', confirm: undefined, body:[] }, modalD: modal ? 'flex' : 'none', closeModal: () => this.setState({ fb: 'none', tgt: {} }),
+      modalAlign: m ? 'flex-end' : 'center', modalOuter: m ? '0' : '24px', modalW: m ? '100%' : '440px', modalPad: m ? '20px 16px calc(16px + env(safe-area-inset-bottom))' : '20px 20px 16px',
+      modalR: m ? '12px 12px 0 0' : '12px', modalDir: m ? 'column-reverse' : 'row', modalBtH: m ? '44px' : '32px'
+    };
+  }
+  blank() {
+    return { sepD:'none', sep:'', msgD:'none', aria:'', sentD:'none', rawHd:'', who:'', av:'', avBg:'transparent', avFg:'inherit', botD:'none', sentLab:'', time:'', plainD:'inline', personD:'none', popOpen:'false', popRot:'none', popAria:'', popD:'none', pm:{ title:'', meta:'', items:[], listD:'none', noneD:'none', use:'' }, togglePop: undefined, fwdD:'none', fwd:'',
+      quoteD:'none', quoteWho:'', quote:'', text:'', textFg:'inherit', fs:'normal', textDisp:'block', clamp:'none', longD:'none', longOpen:'false', longLabel:'', toggleLong: undefined,
+      tagD:'none', tagCls:'t-neu', hitD:'none', skipD:'none', tagText:'', code:'', botNoteD:'none', botNote:'', fromTask:'',
+      rawOpen:'false', rawLabel:'', rawD:'none', raw:'', toggleRaw: undefined, taskD:'none',
+      rt:{ btnD:'none', dis:false, busy:'false', spinD:'none', iconD:'none', label:'', title:'', click: undefined, doneD:'none', done:'', manD:'none', ownerD:'none', noteD:'none', who:'', ownerTxtD:'none', lineD:'none', errD:'none', failTask:'' },
+      task:{ st:'', cls:'t-neu', id:'', meta:'', tok:'', tokD:'none', waitD:'none', note:'', noteD:'none', noteFg:'inherit', noteLink:'', noteLinkD:'none', noteHref:'#', noteClick: undefined, tools:[], replyHd:'', reply:'', replyD:'none', bodyD:'none', expBtnD:'none', expLabel:'', expOpen:'false', rot:'none', toggle: undefined } };
+  }
+}
+</script>
+</body>
+</html>
