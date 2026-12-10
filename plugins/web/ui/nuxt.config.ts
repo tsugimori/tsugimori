@@ -18,6 +18,7 @@ export default defineNuxtConfig({
     '@fontsource-variable/noto-sans-tc',
     '~/assets/css/main.css',
     '~/assets/css/ops.css',
+    '~/assets/css/jobs.css',
     '~/assets/css/generated.css',
   ],
   features: { inlineStyles: false },

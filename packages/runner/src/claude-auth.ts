@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { Backend } from './backends.ts';
 import type { RunnerPaths } from './config.ts';
@@ -66,6 +66,28 @@ export function loginExpiresAt(text: string) {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 
+/**
+ * The claude.ai account of a browser login, from the `emailAddress` field of
+ * Claude Code's `.claude.json`. Only that field is matched.
+ */
+export function claudeAccount(text: string) {
+  return /"emailAddress"\s*:\s*"([^"\\]{1,320})"/.exec(text)?.[1];
+}
+
+/** The account of the shared login: `.claude.json` in its home, else beside it. */
+async function sharedAccount(home: string) {
+  for (const file of [
+    join(home, '.claude.json'),
+    join(dirname(home), '.claude.json'),
+  ])
+    try {
+      const account = claudeAccount(await readFile(file, 'utf8'));
+      if (account) return account;
+    } catch {
+      // Not there; the account stays unknown.
+    }
+}
+
 async function sharedExpiry(home: string) {
   try {
     return loginExpiresAt(
@@ -98,34 +120,46 @@ export async function claudeStatus(
     // Reported as missing below.
   }
   if (sharedHome !== undefined) {
-    const expiresAt = await sharedExpiry(sharedHome);
+    const [expiresAt, account] = await Promise.all([
+      sharedExpiry(sharedHome),
+      sharedAccount(sharedHome),
+    ]);
     return {
       login: 'shared',
       ...(version && { version }),
       ...(expiresAt !== undefined && { loginExpiresAt: expiresAt }),
+      ...(account && { account }),
     };
   }
   const secrets = await readClaudeSecrets(paths);
   if (secrets.token || secrets.apiKey)
     return { login: 'ok', ...(version && { version }) };
+  const configDir =
+    backend.kind === 'host' ? process.env.CLAUDE_CONFIG_DIR : undefined;
   const credentials =
     backend.kind === 'host'
-      ? join(
-          process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
-          '.credentials.json',
-        )
+      ? join(configDir ?? join(homedir(), '.claude'), '.credentials.json')
       : '/root/.claude/.credentials.json';
-  // One call checks the file and prints only the expiry field.
+  // Claude Code keeps `.claude.json` in its config directory when one is
+  // set, else in the home directory.
+  const settings =
+    backend.kind === 'host'
+      ? join(configDir ?? homedir(), '.claude.json')
+      : '/root/.claude.json';
+  // One call checks the file and prints only the expiry and account fields.
   const check = await backend
     .exec(
-      `test -s '${credentials}' && { grep -o '"refreshTokenExpiresAt" *: *[0-9]*' '${credentials}' || true; }`,
+      `test -s '${credentials}' && { grep -o '"refreshTokenExpiresAt" *: *[0-9]*' '${credentials}' || true; grep -o '"emailAddress" *: *"[^"]*"' '${settings}' 2>/dev/null | head -n 1 || true; }`,
       { timeoutMs: 60_000 },
     )
     .catch(() => ({ code: 1, stdout: '' }));
-  const expiresAt = check.code === 0 ? loginExpiresAt(check.stdout) : undefined;
+  const ok = check.code === 0;
+  const expiresAt = ok ? loginExpiresAt(check.stdout) : undefined;
+  const account = ok ? claudeAccount(check.stdout) : undefined;
   return {
-    login: check.code === 0 ? 'ok' : 'missing',
+    login: ok ? 'ok' : 'missing',
     ...(version && { version }),
     ...(expiresAt !== undefined && { loginExpiresAt: expiresAt }),
+    ...(account && { account }),
   };
 }

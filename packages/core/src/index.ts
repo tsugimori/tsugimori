@@ -956,6 +956,7 @@ export class Gateway {
         adapter: (id) => this.#runtime.getAdapter(id),
         config: () => this.#runtime.config,
         platformLabel: (kind) => this.#registry.platformLabel(kind),
+        revision: () => this.#deps.updates?.connection.hello.sha ?? '',
         runners: this.#runners,
         store,
       }),

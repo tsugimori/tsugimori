@@ -3,6 +3,12 @@ import { test } from 'node:test';
 
 import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
 import { catalogs } from '../ui/app/lib/i18n.ts';
+import {
+  jobReason,
+  limitText,
+  questionLine,
+  runnerJobTone,
+} from '../ui/app/lib/jobs.ts';
 import { renderMarkdown } from '../ui/app/lib/markdown.ts';
 import { navEntry } from '../ui/app/lib/nav.ts';
 import { requirementsOpening } from '../ui/app/lib/requirements.ts';
@@ -18,6 +24,8 @@ import {
   clock,
   dateTime,
   duration,
+  monthDay,
+  shortTime,
   zoneName,
 } from '../ui/app/lib/time.ts';
 
@@ -25,6 +33,8 @@ test('task detail pages belong to the task list entry of the navigation', () => 
   assert.equal(navEntry('/task/abc')?.to, '/tasks');
   assert.equal(navEntry('/develop/60')?.to, '/develop');
   assert.equal(navEntry('/overview')?.to, '/overview');
+  assert.equal(navEntry('/jobs/7e624fda')?.to, '/jobs');
+  assert.equal(navEntry('/runners')?.to, '/runners');
   assert.equal(navEntry('/nowhere'), undefined);
 });
 
@@ -181,4 +191,98 @@ test('times use the workspace time zone and its name', () => {
   assert.equal(duration(26 * 3_600_000, 'en'), '1d 2h');
   assert.equal(ago(at - 5 * 60_000, at, 'zh-TW'), '5 分前');
   assert.equal(ago(at, at, 'en'), 'just now');
+});
+
+test('the job pages use the #103 tones; the development pages keep theirs', () => {
+  const statuses = [
+    'running',
+    'waiting_input',
+    'queued',
+    'waiting_quota',
+    'failed',
+    'interrupted',
+    'timed_out',
+    'done',
+    'cancelled',
+  ];
+  assert.deepEqual(statuses.map(runnerJobTone), [
+    'run',
+    'wait',
+    'neutral',
+    'warn',
+    'bad',
+    'bad',
+    'bad',
+    'ok',
+    'neutral',
+  ]);
+  assert.deepEqual(statuses.map(jobTone), [
+    'run',
+    'primary',
+    'run',
+    'warn',
+    'bad',
+    'bad',
+    'bad',
+    'ok',
+    'neutral',
+  ]);
+});
+
+test('job reasons say why a job waits or ended, in the design copy', () => {
+  const zh = catalogs['zh-TW'];
+  const now = Date.UTC(2026, 11, 10, 7, 2);
+  const job = (fields) => ({
+    status: 'queued',
+    stateReason: null,
+    slots: null,
+    quotaResetAt: null,
+    question: null,
+    error: null,
+    timeoutMs: 6 * 3_600_000,
+    ...fields,
+  });
+  const reason = (fields) =>
+    jobReason(job(fields), zh, 'Asia/Taipei', now, 'zh-TW');
+  assert.equal(
+    reason({ stateReason: 'runner_busy', slots: { used: 2, max: 2 } }),
+    'runner 空位已滿（runner_busy）· 已用／上限 2/2',
+  );
+  assert.equal(
+    reason({
+      status: 'waiting_quota',
+      stateReason: 'quota',
+      quotaResetAt: Date.UTC(2026, 11, 10, 8, 0),
+    }),
+    '額度用完（quota）· 重設時間 16:00',
+  );
+  assert.equal(
+    reason({ status: 'waiting_quota', stateReason: 'quota' }),
+    '額度用完（quota）· 重設時間不明',
+  );
+  assert.equal(
+    reason({ status: 'cancelled', stateReason: 'user' }),
+    '取消原因：user',
+  );
+  assert.equal(
+    reason({ status: 'interrupted', stateReason: 'runner_offline' }),
+    'runner_offline：runner 離線超過 10 分鐘',
+  );
+  assert.equal(
+    reason({ status: 'timed_out', stateReason: 'timeout' }),
+    'timeout：實際執行時間到達 6 小時上限',
+  );
+  assert.equal(
+    reason({
+      status: 'waiting_input',
+      question: { text: '舊的 `tickets.events` 要保留多久？\n\n細節' },
+    }),
+    'lead 在等：舊的 tickets.events 要保留多久？',
+  );
+  assert.equal(reason({ status: 'running' }), '');
+  assert.equal(limitText(90 * 60_000, 'en'), '1h 30m');
+  assert.equal(questionLine('a'.repeat(80), 10), 'aaaaaaaaa…');
+  assert.equal(monthDay(now, 'Asia/Taipei'), '12/10 15:02');
+  assert.equal(shortTime(now - 60_000, 'Asia/Taipei', now), '15:01');
+  assert.equal(shortTime(now - 86_400_000, 'Asia/Taipei', now), '12/09 15:02');
 });

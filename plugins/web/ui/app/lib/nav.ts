@@ -22,6 +22,8 @@ export const navEntries: readonly NavEntry[] = [
   { group: 'ops', to: '/overview', label: (m) => m.nav.overview },
   { group: 'ops', to: '/tasks', label: (m) => m.nav.tasks },
   { group: 'dev', to: '/develop', label: (m) => m.nav.develop },
+  { group: 'dev', to: '/jobs', label: (m) => m.nav.jobs },
+  { group: 'dev', to: '/runners', label: (m) => m.nav.runnerPage },
 ];
 
 /** The entry of a path; task detail pages belong to the task list. */

@@ -8620,6 +8620,7 @@ test('the development pages read tickets, jobs, deliveries and runners', async (
     options: ['CSV', 'JSON'],
     askedAt: now - 20_000,
     link: null,
+    proposal: null,
     platformName: null,
   });
   assert.deepEqual(waiting?.lastProgress, {
@@ -8640,4 +8641,227 @@ test('the development pages read tickets, jobs, deliveries and runners', async (
   assert.deepEqual(f.gateway.develop.ticket(5, now), {
     missing: { latestId: 2 },
   });
+});
+
+test('the job pages list, filter and show runner jobs with their reasons, answers and changes', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const now = Date.now();
+  const job = (fields: Partial<Parameters<typeof newJobRecord>[0]>) => {
+    const record = newJobRecord({
+      ...work(1),
+      label: 'job',
+      provider: 'runner',
+      runnerId: 'box',
+      startedAt: now - 60_000,
+      status: 'running',
+      userId: 'owner',
+      ...fields,
+    });
+    f.store.createJob(record, { chat: 10, total: 10 });
+    return record;
+  };
+  const event = (
+    jobId: string,
+    seq: number,
+    kind: 'escalated' | 'question' | 'reply' | 'state',
+    text: string,
+    data: Record<string, unknown>,
+    at: number,
+  ) => f.store.addJobEvent({ jobId, seq, kind, text, data, at });
+  const waiting = job({
+    label: 'Waiting export',
+    status: 'waiting_input',
+    ticketId: 1,
+  });
+  event(
+    waiting.id,
+    -1,
+    'state',
+    '',
+    {
+      from: null,
+      to: 'queued',
+      reason: { code: 'runner_busy', detail: '2/2' },
+    },
+    now - 60_000,
+  );
+  event(
+    waiting.id,
+    -2,
+    'state',
+    '',
+    { from: 'queued', to: 'running' },
+    now - 50_000,
+  );
+  event(
+    waiting.id,
+    1,
+    'question',
+    'CSV or JSON?',
+    { questionId: 'q1', options: ['CSV', 'JSON'] },
+    now - 40_000,
+  );
+  event(waiting.id, -3, 'escalated', 'CSV', { questionId: 'q1' }, now - 39_000);
+  event(
+    waiting.id,
+    -4,
+    'reply',
+    'JSON',
+    { questionId: 'q1', by: 'owner' },
+    now - 30_000,
+  );
+  event(
+    waiting.id,
+    2,
+    'question',
+    'Zip it?',
+    { questionId: 'q2' },
+    now - 20_000,
+  );
+  event(
+    waiting.id,
+    -5,
+    'escalated',
+    'Yes, zip',
+    { questionId: 'q2' },
+    now - 19_000,
+  );
+  event(waiting.id, 3, 'question', 'Name?', { questionId: 'q3' }, now - 10_000);
+  const queued = job({
+    label: 'Queued audit',
+    status: 'queued',
+    startedAt: now - 50_000,
+    stateReason: { code: 'runner_busy', detail: '2/2' },
+  });
+  const quota = job({
+    label: 'Quota wait',
+    status: 'waiting_quota',
+    startedAt: now - 40_000,
+    stateReason: { code: 'quota', detail: String(now + 3_600_000) },
+  });
+  const failed = job({
+    label: 'Failed api',
+    status: 'failed',
+    ticketId: 1,
+    startedAt: now - 120_000,
+    endedAt: now - 100_000,
+    output: 'pytest\n3 failed',
+  });
+  const old = job({
+    label: 'Old done',
+    status: 'done',
+    startedAt: now - 10 * 86_400_000,
+    endedAt: now - 10 * 86_400_000 + 60_000,
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: 'lead/old',
+      continue: null,
+      delivery: 'pr',
+      isolated: false,
+      model: null,
+      prompt: 'x',
+      query: false,
+      repo: null,
+    },
+    result: {
+      commits: [{ sha: 'abc1234', subject: 'Old work' }],
+      delivery: {
+        mode: 'pr',
+        ref: 'lead/old',
+        sha: 'abc1234',
+        url: 'https://github.com/o/r/pull/7',
+      },
+      diffstat: {
+        deletions: 1,
+        files: 1,
+        insertions: 2,
+        perFile: [{ path: 'a.ts', insertions: 2, deletions: 1 }],
+      },
+      pushed: true,
+      summary: '## Done',
+      testTail: '',
+    },
+  });
+
+  const list = f.gateway.develop.jobs({ range: '7d' }, now);
+  assert.deepEqual(
+    list.jobs.map(({ id }) => id),
+    [waiting.id, failed.id, quota.id, queued.id],
+  );
+  assert.equal(list.total, 4);
+  assert.deepEqual(list.summary, {
+    running: 0,
+    waitingInput: 1,
+    queued: 1,
+    waitingQuota: 1,
+    failed: 1,
+  });
+  assert.deepEqual(list.options.tickets, [
+    { id: 1, title: 'Export', count: 2 },
+  ]);
+  assert.equal(list.options.unticketed, 2);
+  const [first] = list.jobs;
+  assert.equal(first?.ticketTitle, 'Export');
+  assert.equal(first?.ranAt, now - 50_000);
+  assert.equal(first?.question?.proposal, null);
+  const byId = new Map(list.jobs.map((item) => [item.id, item]));
+  assert.deepEqual(byId.get(queued.id)?.slots, { used: 2, max: 2 });
+  assert.equal(byId.get(quota.id)?.quotaResetAt, now + 3_600_000);
+  assert.equal(byId.get(failed.id)?.error, '3 failed');
+  assert.deepEqual(
+    f.gateway.develop
+      .jobs({ range: 'all', ticket: 'none', q: 'OLD' }, now)
+      .jobs.map(({ id }) => id),
+    [old.id],
+  );
+  assert.deepEqual(
+    f.gateway.develop
+      .jobs({ range: '7d', status: 'failures', ticket: 1 }, now)
+      .jobs.map(({ id }) => id),
+    [failed.id],
+  );
+
+  const page = f.gateway.develop.job(waiting.id, now);
+  assert.deepEqual(
+    page?.exchanges.map(({ text, proposal, answer }) => [
+      text,
+      proposal,
+      answer && [answer.text, answer.by, answer.proposal],
+    ]),
+    [
+      ['CSV or JSON?', 'CSV', ['JSON', 'owner', 'changed']],
+      ['Zip it?', 'Yes, zip', null],
+      ['Name?', null, null],
+    ],
+  );
+  assert.deepEqual(page?.states, [
+    {
+      at: now - 60_000,
+      to: 'queued',
+      reason: { code: 'runner_busy', detail: '2/2' },
+    },
+    { at: now - 50_000, to: 'running', reason: null },
+  ]);
+  assert.deepEqual(
+    page?.siblings.map(({ id }) => id),
+    [failed.id],
+  );
+  const done = f.gateway.develop.job(old.id, now);
+  assert.deepEqual(
+    [done?.deliveryMode, done?.report, done?.files, done?.commits, done?.pr],
+    [
+      'pr',
+      '## Done',
+      [{ path: 'a.ts', insertions: 2, deletions: 1 }],
+      [{ sha: 'abc1234', subject: 'Old work' }],
+      { url: 'https://github.com/o/r/pull/7', number: 7, compareUrl: null },
+    ],
+  );
+  assert.equal(f.gateway.develop.job('missing', now), undefined);
+  const local = job({ label: 'local', provider: 'local' });
+  assert.equal(f.gateway.develop.job(local.id, now), undefined);
+  assert.deepEqual(f.gateway.develop.runnerJobs(now).runners, []);
 });

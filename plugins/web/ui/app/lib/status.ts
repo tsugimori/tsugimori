@@ -50,6 +50,14 @@ export function jobTone(status: JobStatus): Tone {
   }
 }
 
+/** States a job leaves only by ending. */
+export const activeJobStatuses: readonly JobStatus[] = [
+  'queued',
+  'running',
+  'waiting_input',
+  'waiting_quota',
+];
+
 export type DeliveryState = 'none' | 'notDeployed' | 'unverified' | 'verified';
 
 /**

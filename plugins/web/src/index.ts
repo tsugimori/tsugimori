@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { Assets } from './assets.ts';
 import { readJson } from './body.ts';
 import { AdminEvents } from './events.ts';
+import { jobFilter } from './jobs.ts';
 import { webMessages } from './messages.ts';
 import { taskFilter, taskPage } from './tasks.ts';
 
@@ -374,6 +375,21 @@ export class AdminServer {
       case '/api/runners':
         if (develop) return json(develop.runners());
         break;
+      case '/api/runner-jobs':
+        if (develop) return json(develop.runnerJobs(now));
+        break;
+      case '/api/jobs': {
+        if (!develop) break;
+        const filter = jobFilter(query);
+        if (!filter) return apiError(response, 400, 'invalidJobFilter');
+        return json(develop.jobs(filter, now));
+      }
+      case '/api/job': {
+        const id = query.get('id');
+        const job = develop && id ? develop.job(id, now) : undefined;
+        if (job) return json({ job });
+        break;
+      }
       case '/api/develop':
         if (develop) return json(develop.overview(now));
         break;

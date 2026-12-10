@@ -27,14 +27,9 @@ function loginDays({ loginExpiresAt }: DevelopRunner) {
   return left <= 7 * day ? Math.max(0, Math.ceil(left / day)) : undefined;
 }
 
-/**
- * Jobs waiting for quota on a runner. The runner API adds the count later;
- * until then nothing shows.
- */
+/** Jobs waiting for quota on a runner. */
 function waitingQuota(runner: DevelopRunner) {
-  const count = (runner as DevelopRunner & { waitingQuota?: number })
-    .waitingQuota;
-  return typeof count === 'number' && count > 0 ? count : 0;
+  return runner.waitingQuota;
 }
 
 function runnerTitle(runner: DevelopRunner) {

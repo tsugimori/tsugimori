@@ -162,31 +162,65 @@ const ticketList: FixtureTicket[] = [
   },
 ];
 
+type JobBase = Omit<
+  DevelopJob,
+  'deliveryMode' | 'question' | 'quotaResetAt' | 'ranAt' | 'slots' | 'timeoutMs'
+> & {
+  question: Omit<NonNullable<DevelopJob['question']>, 'proposal'> | null;
+};
+
+/** The fields the job pages added, empty for the development pages' jobs. */
+function jobDefaults<T extends JobBase>(job: T) {
+  return {
+    deliveryMode: null,
+    quotaResetAt: null,
+    ranAt: job.status === 'queued' ? null : job.startedAt,
+    slots: null,
+    timeoutMs: 6 * hour,
+    ...job,
+    question: job.question && { proposal: null, ...job.question },
+  };
+}
+
+function runnerDefaults(
+  runner: Omit<DevelopRunner, 'backend' | 'claude' | 'tools' | 'waitingQuota'>,
+): DevelopRunner {
+  return {
+    backend: 'podman',
+    claude: { login: 'ok', account: null },
+    tools: [{ name: 'gh', loggedIn: true }],
+    waitingQuota: 0,
+    ...runner,
+  };
+}
+
 export function createFixtureDevelop(empty = false) {
   const now = Date.now();
   const at = (ago: number) => now - ago;
-  const runners: DevelopRunner[] = empty
-    ? []
-    : [
-        {
-          id: 'runner-a',
-          connected: true,
-          used: 1,
-          max: 3,
-          offlineSince: null,
-          revision: 'b27458a0c1d2e3f4',
-          loginExpiresAt: now + 3 * 24 * 60 * minute,
-        },
-        {
-          id: 'runner-b',
-          connected: false,
-          used: null,
-          max: 2,
-          offlineSince: at(25 * minute),
-          revision: '81ee66e0a1b2c3d4',
-          loginExpiresAt: null,
-        },
-      ];
+  const runners: DevelopRunner[] = (
+    empty
+      ? []
+      : [
+          {
+            id: 'runner-a',
+            connected: true,
+            used: 1,
+            max: 3,
+            offlineSince: null,
+            revision: 'b27458a0c1d2e3f4',
+            loginExpiresAt: now + 3 * 24 * 60 * minute,
+          },
+          {
+            id: 'runner-b',
+            connected: false,
+            used: null,
+            max: 2,
+            offlineSince: at(25 * minute),
+            revision: '81ee66e0a1b2c3d4',
+            loginExpiresAt: null,
+          },
+        ]
+  ).map(runnerDefaults);
   const questions: DevelopQuestion[] = empty
     ? []
     : [
@@ -284,172 +318,179 @@ export function createFixtureDevelop(empty = false) {
           platformName: 'Telegram',
         },
       ];
-  const jobs: DevelopJobDetail[] = empty
-    ? []
-    : [
-        {
-          id: '7e624fda-1c2b-4d3e-9f80-a1b2c3d4e5f6',
-          label: 'Stream rows from the export query',
-          status: 'waiting_input',
-          ticketId: 42,
-          ticketTitle: 'Stream large CSV exports',
-          runnerId: 'runner-a',
-          startedAt: at(2 * hour),
-          endedAt: null,
-          activeMs: 70 * minute,
-          branch: 'tsugimori/42-7e624fda',
-          headSha: '5d4c3b2a19f8e7d6c5b4',
-          stateReason: 'question',
-          error: null,
-          lastProgress: {
-            at: at(18 * minute),
-            text: 'Tests pass for 100k rows; asking about the 1M limit',
-          },
-          question: {
-            text: 'The 1M-row export needs 900 MB of temporary disk on the runner. Should I:\n\n1. stream straight to the chat upload, or\n2. keep the temporary file and retry uploads from it?',
-            options: ['Stream to the upload', 'Keep a temporary file'],
-            askedAt: at(18 * minute),
-            link: 'https://t.me/c/1234567890/901',
-            platformName: 'Telegram',
-          },
-          delivery: null,
-          progress: [
-            {
-              at: at(110 * minute),
-              text: 'Read the export code and the tests',
-            },
-            {
-              at: at(60 * minute),
-              text: 'Rows stream through an async iterator',
-            },
-            {
+  const jobs: DevelopJobDetail[] = (
+    empty
+      ? []
+      : ([
+          {
+            id: '7e624fda-1c2b-4d3e-9f80-a1b2c3d4e5f6',
+            label: 'Stream rows from the export query',
+            status: 'waiting_input',
+            ticketId: 42,
+            ticketTitle: 'Stream large CSV exports',
+            runnerId: 'runner-a',
+            startedAt: at(2 * hour),
+            endedAt: null,
+            activeMs: 70 * minute,
+            branch: 'tsugimori/42-7e624fda',
+            headSha: '5d4c3b2a19f8e7d6c5b4',
+            stateReason: 'question',
+            error: null,
+            lastProgress: {
               at: at(18 * minute),
               text: 'Tests pass for 100k rows; asking about the 1M limit',
             },
-          ],
-          report: null,
-        },
-        {
-          id: '3a9b8c7d-0000-4000-8000-000000000001',
-          label: 'Measure export memory',
-          status: 'failed',
-          ticketId: 42,
-          ticketTitle: 'Stream large CSV exports',
-          runnerId: 'runner-a',
-          startedAt: at(9 * hour),
-          endedAt: at(8 * hour),
-          activeMs: 52 * minute,
-          branch: 'tsugimori/42-3a9b8c7d',
-          headSha: null,
-          stateReason: null,
-          error: 'The test database could not start: port 5432 is in use',
-          lastProgress: {
-            at: at(8 * hour + 5 * minute),
-            text: 'Starting the test database',
+            question: {
+              text: 'The 1M-row export needs 900 MB of temporary disk on the runner. Should I:\n\n1. stream straight to the chat upload, or\n2. keep the temporary file and retry uploads from it?',
+              options: ['Stream to the upload', 'Keep a temporary file'],
+              askedAt: at(18 * minute),
+              link: 'https://t.me/c/1234567890/901',
+              platformName: 'Telegram',
+            },
+            delivery: null,
+            progress: [
+              {
+                at: at(110 * minute),
+                text: 'Read the export code and the tests',
+              },
+              {
+                at: at(60 * minute),
+                text: 'Rows stream through an async iterator',
+              },
+              {
+                at: at(18 * minute),
+                text: 'Tests pass for 100k rows; asking about the 1M limit',
+              },
+            ],
+            report: null,
           },
-          question: null,
-          delivery: null,
-          progress: [
-            {
+          {
+            id: '3a9b8c7d-0000-4000-8000-000000000001',
+            label: 'Measure export memory',
+            status: 'failed',
+            ticketId: 42,
+            ticketTitle: 'Stream large CSV exports',
+            runnerId: 'runner-a',
+            startedAt: at(9 * hour),
+            endedAt: at(8 * hour),
+            activeMs: 52 * minute,
+            branch: 'tsugimori/42-3a9b8c7d',
+            headSha: null,
+            stateReason: null,
+            error: 'The test database could not start: port 5432 is in use',
+            lastProgress: {
               at: at(8 * hour + 5 * minute),
               text: 'Starting the test database',
             },
-          ],
-          report:
-            '## Result\n\nFailed before the measurement: the test database could not start because **port 5432 is in use**.\n\n```\nError: listen EADDRINUSE: address already in use 127.0.0.1:5432\n    at Server.setupListenHandle [as _listen2] (node:net:1908:16)\n```',
-        },
-        {
-          id: 'b1c2d3e4-0000-4000-8000-000000000002',
-          label: 'Backoff for webhook retries',
-          status: 'done',
-          ticketId: 42,
-          ticketTitle: 'Stream large CSV exports',
-          runnerId: 'runner-a',
-          startedAt: at(30 * hour),
-          endedAt: at(27 * hour),
-          activeMs: 2 * hour + 5 * minute,
-          branch: 'tsugimori/42-b1c2d3e4',
-          headSha: '9f3c2a17b4e8d6c5a3f2',
-          stateReason: null,
-          error: null,
-          lastProgress: { at: at(27 * hour), text: 'Opened the pull request' },
-          question: null,
-          delivery: {
-            mode: 'pr',
-            ref: 'tsugimori/42-b1c2d3e4',
-            sha: '9f3c2a17b4e8d6c5a3f2e1d0c9b8a7f6e5d4c3b2',
-            url: 'https://github.com/example/gateway/pull/318',
-            compareUrl: null,
-            error: null,
+            question: null,
+            delivery: null,
+            progress: [
+              {
+                at: at(8 * hour + 5 * minute),
+                text: 'Starting the test database',
+              },
+            ],
+            report:
+              '## Result\n\nFailed before the measurement: the test database could not start because **port 5432 is in use**.\n\n```\nError: listen EADDRINUSE: address already in use 127.0.0.1:5432\n    at Server.setupListenHandle [as _listen2] (node:net:1908:16)\n```',
           },
-          progress: [
-            { at: at(29 * hour), text: 'Wrote the retry schedule' },
-            { at: at(27 * hour), text: 'Opened the pull request' },
-          ],
-          report:
-            '## Summary\n\nRetries now back off exponentially (1 s, 2 s, 4 s … capped at 5 min).\n\n| Check | Result |\n| --- | --- |\n| Unit tests | 214 passed |\n| Lint | clean |\n\nA very long line to check wrapping: https://github.com/example/gateway/blob/9f3c2a17b4e8d6c5a3f2e1d0c9b8a7f6e5d4c3b2/packages/core/src/webhooks/retry-schedule.ts#L120-L180',
-        },
-        {
-          id: 'c9d8e7f6-0000-4000-8000-000000000003',
-          label: 'Check tunnel DNS records',
-          status: 'running',
-          ticketId: 38,
-          ticketTitle: 'Keep tunnel rules across restarts',
-          runnerId: 'runner-b',
-          startedAt: at(70 * minute),
-          endedAt: null,
-          activeMs: 44 * minute,
-          branch: null,
-          headSha: null,
-          stateReason: null,
-          error: null,
-          lastProgress: { at: at(26 * minute), text: 'Listing DNS records' },
-          question: null,
-          delivery: null,
-          progress: [{ at: at(26 * minute), text: 'Listing DNS records' }],
-          report: null,
-        },
-      ];
-  const loose: DevelopJob[] = empty
-    ? []
-    : [
-        {
-          id: 'd4e5f6a7-0000-4000-8000-000000000004',
-          label: 'Which tables hold webhook state?',
-          status: 'done',
-          ticketId: null,
-          ticketTitle: null,
-          runnerId: 'runner-a',
-          startedAt: at(6 * hour),
-          endedAt: at(5 * hour + 40 * minute),
-          activeMs: 18 * minute,
-          branch: null,
-          headSha: null,
-          stateReason: null,
-          error: null,
-          lastProgress: null,
-          question: null,
-          delivery: null,
-        },
-        {
-          id: 'e5f6a7b8-0000-4000-8000-000000000005',
-          label: 'Disk usage report',
-          status: 'running',
-          ticketId: null,
-          ticketTitle: null,
-          runnerId: 'runner-a',
-          startedAt: at(12 * minute),
-          endedAt: null,
-          activeMs: 12 * minute,
-          branch: null,
-          headSha: null,
-          stateReason: null,
-          error: null,
-          lastProgress: { at: at(2 * minute), text: 'Scanning workspaces' },
-          question: null,
-          delivery: null,
-        },
-      ];
+          {
+            id: 'b1c2d3e4-0000-4000-8000-000000000002',
+            label: 'Backoff for webhook retries',
+            status: 'done',
+            ticketId: 42,
+            ticketTitle: 'Stream large CSV exports',
+            runnerId: 'runner-a',
+            startedAt: at(30 * hour),
+            endedAt: at(27 * hour),
+            activeMs: 2 * hour + 5 * minute,
+            branch: 'tsugimori/42-b1c2d3e4',
+            headSha: '9f3c2a17b4e8d6c5a3f2',
+            stateReason: null,
+            error: null,
+            lastProgress: {
+              at: at(27 * hour),
+              text: 'Opened the pull request',
+            },
+            question: null,
+            delivery: {
+              mode: 'pr',
+              ref: 'tsugimori/42-b1c2d3e4',
+              sha: '9f3c2a17b4e8d6c5a3f2e1d0c9b8a7f6e5d4c3b2',
+              url: 'https://github.com/example/gateway/pull/318',
+              compareUrl: null,
+              error: null,
+            },
+            progress: [
+              { at: at(29 * hour), text: 'Wrote the retry schedule' },
+              { at: at(27 * hour), text: 'Opened the pull request' },
+            ],
+            report:
+              '## Summary\n\nRetries now back off exponentially (1 s, 2 s, 4 s … capped at 5 min).\n\n| Check | Result |\n| --- | --- |\n| Unit tests | 214 passed |\n| Lint | clean |\n\nA very long line to check wrapping: https://github.com/example/gateway/blob/9f3c2a17b4e8d6c5a3f2e1d0c9b8a7f6e5d4c3b2/packages/core/src/webhooks/retry-schedule.ts#L120-L180',
+          },
+          {
+            id: 'c9d8e7f6-0000-4000-8000-000000000003',
+            label: 'Check tunnel DNS records',
+            status: 'running',
+            ticketId: 38,
+            ticketTitle: 'Keep tunnel rules across restarts',
+            runnerId: 'runner-b',
+            startedAt: at(70 * minute),
+            endedAt: null,
+            activeMs: 44 * minute,
+            branch: null,
+            headSha: null,
+            stateReason: null,
+            error: null,
+            lastProgress: { at: at(26 * minute), text: 'Listing DNS records' },
+            question: null,
+            delivery: null,
+            progress: [{ at: at(26 * minute), text: 'Listing DNS records' }],
+            report: null,
+          },
+        ] satisfies (JobBase & Pick<DevelopJobDetail, 'progress' | 'report'>)[])
+  ).map(jobDefaults);
+  const loose: DevelopJob[] = (
+    empty
+      ? []
+      : ([
+          {
+            id: 'd4e5f6a7-0000-4000-8000-000000000004',
+            label: 'Which tables hold webhook state?',
+            status: 'done',
+            ticketId: null,
+            ticketTitle: null,
+            runnerId: 'runner-a',
+            startedAt: at(6 * hour),
+            endedAt: at(5 * hour + 40 * minute),
+            activeMs: 18 * minute,
+            branch: null,
+            headSha: null,
+            stateReason: null,
+            error: null,
+            lastProgress: null,
+            question: null,
+            delivery: null,
+          },
+          {
+            id: 'e5f6a7b8-0000-4000-8000-000000000005',
+            label: 'Disk usage report',
+            status: 'running',
+            ticketId: null,
+            ticketTitle: null,
+            runnerId: 'runner-a',
+            startedAt: at(12 * minute),
+            endedAt: null,
+            activeMs: 12 * minute,
+            branch: null,
+            headSha: null,
+            stateReason: null,
+            error: null,
+            lastProgress: { at: at(2 * minute), text: 'Scanning workspaces' },
+            question: null,
+            delivery: null,
+          },
+        ] satisfies JobBase[])
+  ).map(jobDefaults);
   const messages = new Map<number, DevelopTicketDetail['messages']>();
   messages.set(45, [
     {
@@ -564,7 +605,8 @@ export function createFixtureDevelop(empty = false) {
     return view as DevelopJob;
   };
 
-  const develop: DevelopReader & DevelopWriter = {
+  const develop: Omit<DevelopReader, 'job' | 'jobs' | 'runnerJobs'> &
+    DevelopWriter = {
     runners: () => runners,
     overview: () => ({
       tickets: list()

@@ -1,12 +1,25 @@
 import { AdminServer } from '../src/index.ts';
 import { createFixtureDevelop } from './develop-fixtures.ts';
 import { createFixtureReader } from './fixtures.ts';
+import { createFixtureJobs } from './job-fixtures.ts';
 
 const port = process.env.TSUGIMORI_PREVIEW_PORT ?? '8788';
 const empty = process.argv.includes('--empty');
 const { reader } = createFixtureReader(empty);
+const develop = createFixtureDevelop(empty);
+const jobs = createFixtureJobs(empty, process.argv.includes('--one-runner'));
 const server = new AdminServer(
-  { reader, develop: createFixtureDevelop(empty) },
+  {
+    reader,
+    develop: {
+      ...develop,
+      ...jobs,
+      replyJob: (input) =>
+        jobs.job(input.jobId, Date.now())
+          ? jobs.replyJob(input)
+          : develop.replyJob(input),
+    },
+  },
   {
     allowLocalWithoutAccess: true,
     listen: '127.0.0.1:' + port,

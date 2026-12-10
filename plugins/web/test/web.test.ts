@@ -33,6 +33,7 @@ const tool = {
 /** A development data fake that records the writes it receives. */
 function developFake() {
   const writes: unknown[] = [];
+  const filters: unknown[] = [];
   const develop: DevelopReader & DevelopWriter = {
     runners: () => [
       {
@@ -43,8 +44,35 @@ function developFake() {
         offlineSince: null,
         revision: 'abc',
         loginExpiresAt: null,
+        backend: 'podman',
+        claude: { login: 'ok', account: null },
+        tools: [{ name: 'gh', loggedIn: true }],
+        waitingQuota: 0,
       },
     ],
+    jobs: (filter) => {
+      filters.push(filter);
+      return {
+        jobs: [],
+        total: 0,
+        summary: {
+          running: 0,
+          waitingInput: 0,
+          queued: 0,
+          waitingQuota: 0,
+          failed: 0,
+        },
+        options: { runners: [], projects: [], tickets: [], unticketed: 0 },
+      };
+    },
+    job: (id) =>
+      id === 'job-1'
+        ? ({
+            id,
+            label: payload,
+          } as unknown as import('@tsugimori/plugin-sdk').DevelopJobPage)
+        : undefined,
+    runnerJobs: () => ({ revision: 'abc', runners: [] }),
     overview: () => ({
       tickets: [],
       projects: [],
@@ -76,7 +104,7 @@ function developFake() {
       return { ok: true };
     },
   };
-  return { develop, writes };
+  return { develop, filters, writes };
 }
 
 async function fixture(overrides: Partial<AdminReader> = {}) {
@@ -204,7 +232,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     },
     ...overrides,
   };
-  const { develop, writes } = developFake();
+  const { develop, filters, writes } = developFake();
   const server = new AdminServer(
     {
       reader,
@@ -240,6 +268,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     url: `http://127.0.0.1:${port}`,
     port,
     writes,
+    filters,
     directory,
     emit: (event: AdminEvent) => {
       for (const listener of listeners) listener(event);
@@ -985,5 +1014,80 @@ test('every route other than the development writes stays GET only', async (t) =
     const response = await post(f.url + path, {});
     assert.equal(response.status, 405, path);
     assert.equal(response.headers.get('allow'), 'GET');
+  }
+});
+
+test('owners and viewers read the job and runner APIs; the job list validates its filters', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const who of [headers, viewerHeaders]) {
+    const list = await fetch(f.url + '/api/jobs', { headers: who });
+    assert.equal(list.status, 200);
+    assert.deepEqual((await list.json()).options.unticketed, 0);
+    const job = await fetch(f.url + '/api/job?id=job-1', { headers: who });
+    assert.equal(job.status, 200);
+    assert.equal((await job.json()).job.label, payload);
+    const runners = await fetch(f.url + '/api/runner-jobs', { headers: who });
+    assert.deepEqual(await runners.json(), { revision: 'abc', runners: [] });
+    const runner = (
+      await (await fetch(f.url + '/api/runners', { headers: who })).json()
+    )[0];
+    assert.deepEqual(
+      [runner.backend, runner.claude, runner.tools, runner.waitingQuota],
+      [
+        'podman',
+        { login: 'ok', account: null },
+        [{ name: 'gh', loggedIn: true }],
+        0,
+      ],
+    );
+  }
+  const missing = await fetch(f.url + '/api/job?id=gone', { headers });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'notFound' });
+  assert.equal((await fetch(f.url + '/api/job', { headers })).status, 404);
+  const filtered = await fetch(
+    f.url +
+      '/api/jobs?status=failures&runner=runner-a&ticket=60&project=gateway&q=api&range=1d',
+    { headers },
+  );
+  assert.equal(filtered.status, 200);
+  assert.equal(
+    (await fetch(f.url + '/api/jobs?ticket=none&range=all', { headers }))
+      .status,
+    200,
+  );
+  assert.deepEqual(f.filters, [
+    { range: '7d' },
+    { range: '7d' },
+    {
+      range: '1d',
+      status: 'failures',
+      runner: 'runner-a',
+      project: 'gateway',
+      q: 'api',
+      ticket: 60,
+    },
+    { range: 'all', ticket: 'none' },
+  ]);
+  for (const query of [
+    'status=sleeping',
+    'range=2d',
+    'ticket=0',
+    'ticket=abc',
+    'q=' + 'x'.repeat(201),
+    'other=1',
+    'status=done&status=failed',
+  ]) {
+    const bad = await fetch(f.url + '/api/jobs?' + query, { headers });
+    assert.equal(bad.status, 400, query);
+    assert.deepEqual(await bad.json(), { error: 'invalidJobFilter' });
+  }
+  assert.equal(f.filters.length, 4);
+  for (const path of ['/api/jobs', '/api/job?id=job-1', '/api/runner-jobs']) {
+    assert.equal((await fetch(f.url + path)).status, 403, path);
+    const write = await post(f.url + path, {});
+    assert.equal(write.status, 405, path);
+    assert.equal(write.headers.get('allow'), 'GET');
   }
 });
