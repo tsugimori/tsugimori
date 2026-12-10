@@ -52,6 +52,18 @@ const messages = {
     task: (time: string, chat: string, content: string) =>
       `${time} in ${chat}, run: ${content}`,
     pending: 'To be scheduled once confirmed',
+    condition: {
+      startup: 'When the gateway has started',
+      job_ended: (job: string) => `When job ${job} ends`,
+      job_question: (job: string) => `When job ${job} asks a question`,
+      job_stalled: (job: string) =>
+        `Each time job ${job} stalls, until it ends`,
+      job_no_progress: (job: string, minutes: number) =>
+        `Each time job ${job} has no new progress for ${minutes} min, until it ends`,
+      job_quota_resumed: (job: string) =>
+        `Each time job ${job} resumes after its usage limit, until it ends`,
+    },
+    lastFired: (time: string) => ` · last woke ${time}`,
   },
   'zh-TW': {
     privateChat: '私人對話',
@@ -79,6 +91,17 @@ const messages = {
     task: (time: string, chat: string, content: string) =>
       `${time}在 ${chat} 執行：${content}`,
     pending: '確認後會排入',
+    condition: {
+      startup: 'gateway 啟動完成後',
+      job_ended: (job: string) => `job ${job} 結束時`,
+      job_question: (job: string) => `job ${job} 提問時`,
+      job_stalled: (job: string) => `job ${job} 每次卡住時，直到結束`,
+      job_no_progress: (job: string, minutes: number) =>
+        `job ${job} 每次 ${minutes} 分鐘沒有新進度時，直到結束`,
+      job_quota_resumed: (job: string) =>
+        `job ${job} 每次額度恢復繼續時，直到結束`,
+    },
+    lastFired: (time: string) => ` · 上次叫醒 ${time}`,
   },
 };
 
@@ -212,7 +235,7 @@ export function scheduleCadence(
 }
 
 export function scheduleRepeat(
-  trigger: Exclude<ScheduleTrigger, { kind: 'once' }>,
+  trigger: Extract<ScheduleTrigger, { kind: 'cron' | 'interval' }>,
 ): ScheduleRepeat {
   return trigger.kind === 'cron'
     ? { cron: trigger.expr }
@@ -263,6 +286,22 @@ export function scheduleRecordTime(
   relative = false,
 ) {
   const { nextDueAt, trigger, timezone } = schedule;
+  if (trigger.kind === 'condition') {
+    const m = messages[locale].condition;
+    const { condition, fired } = trigger;
+    const when =
+      condition.event === 'startup'
+        ? m.startup
+        : condition.event === 'job_no_progress'
+          ? m.job_no_progress(condition.jobId, condition.minutes)
+          : m[condition.event](condition.jobId);
+    return fired
+      ? when +
+          messages[locale].lastFired(
+            dateInSentence(fired.at, timezone, locale, now),
+          )
+      : when;
+  }
   if (trigger.kind === 'once')
     return scheduleTime(
       nextDueAt ?? trigger.at,

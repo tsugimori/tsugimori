@@ -132,9 +132,25 @@ export interface RunningJobWake {
 }
 
 interface Dependencies {
+  /**
+   * A job event that condition wake-ups may watch and that wakes no chat by
+   * itself, such as an end that is not woken for. `key` is unique per occurrence.
+   */
+  conditionEvent?(
+    job: JobRecord,
+    event: 'job_ended' | 'job_quota_resumed',
+    key: string,
+  ): void;
+  /** The job has ended, so what watches it ends too. */
+  ended?(job: JobRecord): void;
   locale(): Config['locale'];
   log: Logger;
   now?(): number;
+  /**
+   * A running runner job's time without new output from its lead or its
+   * subagents, at each activity report, for condition wake-ups on it.
+   */
+  quiet?(job: JobRecord, quietMs: number, stallId: string): void;
   /** Records job starts and results on the job's ticket. */
   recordTicketEvent?(job: JobRecord): void;
   redact(text: string): string;
@@ -273,6 +289,8 @@ function shortReport(diff: boolean) {
  * chat history does not repeat it.
  */
 export interface JobWakeText {
+  /** The condition this wake-up is the event of, for condition wake-ups set on it. */
+  condition?: 'job_ended' | 'job_question' | 'job_stalled';
   instructions: string;
   text: string;
 }
@@ -1018,6 +1036,12 @@ export class Jobs {
         reason ?? null,
         final && silent === true,
       );
+    if (before.status === 'waiting_quota' && to === 'running')
+      this.#deps.conditionEvent?.(
+        job,
+        'job_quota_resumed',
+        `job:${job.id}:resumed:${this.#now()}`,
+      );
     if (final) {
       this.#ended(job);
       if (silent) this.#skipWake(job, 'cancelled_by_agent');
@@ -1082,6 +1106,14 @@ export class Jobs {
       }),
       ...(wake > 0 && { wakeInMs: wake }),
     };
+  }
+
+  /** Hands a running runner job's latest quiet time to `quiet`. */
+  watchQuiet(id: string) {
+    const job = this.get(id);
+    if (!job || this.#closed) return;
+    const activity = this.activity(job);
+    if (activity) this.#deps.quiet?.(job, activity.quietMs, activity.stallId);
   }
 
   /**
@@ -1201,6 +1233,7 @@ export class Jobs {
       const outcome = await this.#deps.wake(
         job,
         {
+          condition: 'job_stalled',
           instructions: '',
           text: jobStallText(job, activity, {
             now: this.#now(),
@@ -1357,6 +1390,7 @@ export class Jobs {
 
   #ended(job: JobRecord) {
     this.#deps.recordTicketEvent?.(job);
+    this.#deps.ended?.(job);
     this.#deps.trace.record(
       'job.finish',
       {
@@ -1374,6 +1408,9 @@ export class Jobs {
 
   #skipWake(job: JobRecord, reason: string) {
     this.#deps.store.markJobNotified(job.id, this.#now());
+    // The end wakes no chat, so a condition set on it runs on its own.
+    if (isFinalJobStatus(job.status))
+      this.#deps.conditionEvent?.(job, 'job_ended', `job:${job.id}:silent`);
     this.#deps.trace.record('job.wake', {
       adapterId: job.adapterId,
       chatId: job.chatId,
@@ -1505,6 +1542,7 @@ export class Jobs {
       return (
         question && {
           key: `job:${job.id}:${question.seq}`,
+          condition: 'job_question' as const,
           ...jobWakeText(job, { question }),
         }
       );
@@ -1516,6 +1554,7 @@ export class Jobs {
       .slice(-1);
     return {
       key: `job:${job.id}:${event?.seq ?? 0}`,
+      condition: 'job_ended' as const,
       ...jobWakeText(job, {
         undelivered: undeliveredSupplements(this.#deps.store, job.id),
       }),
@@ -1572,7 +1611,11 @@ export class Jobs {
     try {
       const outcome = await this.#deps.wake(
         job,
-        { instructions: wake.instructions, text: wake.text },
+        {
+          condition: wake.condition,
+          instructions: wake.instructions,
+          text: wake.text,
+        },
         wake.key,
       );
       const attrs = {

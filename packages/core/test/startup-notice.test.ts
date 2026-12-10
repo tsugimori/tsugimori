@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { conditionLimits } from '../src/condition-wakes.ts';
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
 import { systemMessages, updateReportText } from '../src/system-messages.ts';
 
@@ -1257,6 +1258,16 @@ async function wakeFixture(t: TestContext) {
               )!;
               results.push(await tool.run({}));
             }
+            // `tool <name> <json>` runs one tool and keeps its result.
+            const call = /^tool (\S+) ([\s\S]+)$/u.exec(prompt);
+            if (call) {
+              const tool = request.tools.find(({ name }) => name === call[1])!;
+              results.push(
+                await tool
+                  .run(JSON.parse(call[2]!))
+                  .catch((error: Error) => ({ error: error.message })),
+              );
+            }
             await gate.held;
             yield {
               type: 'text.final',
@@ -1457,4 +1468,206 @@ test('system.check_update still returns the launcher result with the running rev
   ]);
   const [task] = f.store.listChatTasks({ adapterId: telegram, chatId: owner });
   assert.deepEqual(f.checks, [task?.id]);
+});
+
+/** Runs one tool in a turn of the owner's direct chat and returns its result. */
+async function runTool(
+  f: Awaited<ReturnType<typeof wakeFixture>>,
+  gateway: Gateway,
+  name: string,
+  args: object,
+  messageId: string,
+) {
+  const before = f.results.length;
+  await f.emit({
+    type: 'message',
+    chatId: owner,
+    chatKind: 'dm',
+    messageId,
+    userId: owner,
+    text: `tool ${name} ${JSON.stringify(args)}`,
+  });
+  await until(() => f.results.length > before);
+  await gateway.idle();
+  return f.results.at(-1) as { error?: string; ref?: string; summary: string };
+}
+
+const conditionPrompts = (f: Awaited<ReturnType<typeof wakeFixture>>) =>
+  f.prompts.filter((text) => text.includes('[Condition wake-up #'));
+
+/** Saves a startup condition wake-up in a chat, as schedule.create would. */
+function startupCondition(
+  f: Awaited<ReturnType<typeof wakeFixture>>,
+  chatId: string,
+  prompt: string,
+) {
+  const id = crypto.randomUUID();
+  assert.ok(
+    f.store.createSchedule(
+      {
+        adapterId: telegram,
+        chatId,
+        id,
+        action: { kind: 'agent', prompt },
+        address: { chatId },
+        target: { chatId },
+        createdBy: owner,
+        deliveryApprovedBy: null,
+        mentions: [],
+        missed: 'latest',
+        nextDueAt: null,
+        status: 'active',
+        timezone: 'UTC',
+        trigger: { kind: 'condition', condition: { event: 'startup' } },
+      },
+      20,
+    ),
+  );
+  return id;
+}
+
+test('a startup wake-up wakes its chat once after a manual restart with the to-do, and ends', async (t) => {
+  const f = await wakeFixture(t);
+  let gateway = await f.start();
+  const todo = 'Test that #121 supplements arrive and report';
+  const created = await runTool(
+    f,
+    gateway,
+    'schedule.create',
+    {
+      action: { kind: 'agent', prompt: todo },
+      trigger: { kind: 'condition', event: 'startup' },
+    },
+    'set',
+  );
+  assert.equal(created.error, undefined);
+  const listed = await runTool(f, gateway, 'schedule.list', {}, 'list');
+  assert.match(
+    listed.summary,
+    /When the gateway has started .*Test that #121/u,
+  );
+  // A second one is cancelled before the restart and never wakes.
+  const cancelled = await runTool(
+    f,
+    gateway,
+    'schedule.create',
+    {
+      action: { kind: 'agent', prompt: 'Cancelled to-do' },
+      trigger: { kind: 'condition', event: 'startup' },
+    },
+    'set-2',
+  );
+  await runTool(f, gateway, 'schedule.cancel', { id: cancelled.ref }, 'cancel');
+  // Setting it does not wake the chat in this run.
+  assert.deepEqual(conditionPrompts(f), []);
+  await gateway.stop();
+  gateway = await f.start();
+  await until(() => conditionPrompts(f).length === 1);
+  await gateway.idle();
+  const [prompt] = conditionPrompts(f);
+  assert.match(
+    prompt!,
+    /^\[Condition wake-up #[0-9a-f]{6}\] The gateway has started \(.+\)\.\nYou set this wake-up with this to-do; do it now:\nTest that #121 supplements arrive and report\nThis wake-up has ended and does not come again\.$/u,
+  );
+  assert.ok(!prompt!.includes('Cancelled to-do'));
+  const schedules = f.store.listSchedules({
+    adapterId: telegram,
+    chatId: owner,
+  });
+  assert.deepEqual(schedules.map(({ status }) => status).sort(), [
+    'cancelled',
+    'done',
+  ]);
+  assert.ok(
+    f.store
+      .listChatTasks({ adapterId: telegram, chatId: owner })
+      .some((task) => f.store.triggerForTask(task)?.reason === 'condition'),
+  );
+  const after = await runTool(f, gateway, 'schedule.list', {}, 'list-2');
+  assert.match(after.summary, /When the gateway has started.*\(Completed\)/u);
+  // The next restart wakes nothing.
+  await gateway.stop();
+  gateway = await f.start();
+  await delay(100);
+  await gateway.idle();
+  assert.equal(conditionPrompts(f).length, 1);
+});
+
+test('a restart without condition wake-ups adds no turn or message to any chat', async (t) => {
+  const f = await wakeFixture(t);
+  let gateway = await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  await gateway.stop();
+  const sent = f.outbound.length;
+  gateway = await f.start();
+  await delay(100);
+  await gateway.idle();
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual(
+    f.outbound.slice(sent).filter(({ chatId }) => chatId === group),
+    [],
+  );
+});
+
+test('a startup wake-up goes into the same turn as the result of the update that restarted the gateway', async (t) => {
+  const f = await wakeFixture(t);
+  const gateway = await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const id = await approveUpdate(f);
+  await f.ipc.request('watch', { approvalId: id, requesterTasks: ['task'] });
+  const schedule = startupCondition(f, group, 'Test the update and report');
+  await gateway.stop();
+  const restarted = await f.start({ revision: next, resume: false });
+  await f.ipc.request('resume', undefined);
+  await delay(100);
+  // It waits for the update's result instead of waking on its own.
+  assert.deepEqual(conditionPrompts(f), []);
+  assert.equal(f.store.getSchedule(schedule)?.status, 'active');
+  await f.ipc.request('report', {
+    approvalId: id,
+    report: { kind: 'updated', sha: next },
+  });
+  await until(() => wakeReplies(f).length === 1);
+  await restarted.idle();
+  const prompts = f.prompts.filter(
+    (text) =>
+      text.startsWith('[Framework update result]') ||
+      text.includes('[Condition wake-up'),
+  );
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.startsWith('[Framework update result] updated'));
+  assert.ok(
+    prompts[0]!.includes('The gateway has started') &&
+      prompts[0]!.includes('Test the update and report'),
+    prompts[0],
+  );
+  assert.equal(f.store.getSchedule(schedule)?.status, 'done');
+  const continuation = f.store.getApproval(id)?.continuation;
+  assert.equal(continuation?.kind, 'deployment');
+  assert.equal(typeof continuation.reportedAt, 'number');
+});
+
+test('a startup wake-up whose update result never comes wakes on its own after the wait', async (t) => {
+  const wait = conditionLimits.startupUpdateWaitMs;
+  conditionLimits.startupUpdateWaitMs = 100;
+  t.after(() => {
+    conditionLimits.startupUpdateWaitMs = wait;
+  });
+  const f = await wakeFixture(t);
+  const gateway = await f.start();
+  startTask(f, 'task', '1719', 'mention');
+  const id = await approveUpdate(f);
+  await f.ipc.request('watch', { approvalId: id, requesterTasks: ['task'] });
+  const schedule = startupCondition(f, group, 'Test the update and report');
+  // The update turn is cut off by the restart and its result is never sent.
+  await gateway.stop();
+  const restarted = await f.start({ revision: next });
+  await until(() => conditionPrompts(f).length === 1);
+  await restarted.idle();
+  const [prompt] = conditionPrompts(f);
+  assert.ok(prompt!.startsWith('[Condition wake-up #'), prompt);
+  assert.ok(prompt!.includes('Test the update and report'));
+  assert.ok(!prompt!.includes('[Framework update result]'));
+  assert.equal(f.store.getSchedule(schedule)?.status, 'done');
+  assert.deepEqual(wakeReplies(f), []);
 });

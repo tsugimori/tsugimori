@@ -504,6 +504,8 @@ export type ApprovalContinuation =
         migrations: boolean;
         to: string;
       };
+      /** When the launcher's final result for this attempt arrived. */
+      reportedAt?: number;
       /** Chats whose turns called `system.check_update` for this update; each is woken once with its result. */
       watchers?: UpdateWatcher[];
     }
@@ -650,7 +652,43 @@ export type ScheduleTrigger =
       kind: 'cron';
       until?: number;
     }
-  | { at: number; kind: 'interval'; minutes: number; until?: number };
+  | { at: number; kind: 'interval'; minutes: number; until?: number }
+  | {
+      condition: ScheduleCondition;
+      /** The latest time the condition held, kept while its wake-up runs and after it. */
+      fired?: ScheduleConditionFiring;
+      kind: 'condition';
+    };
+
+/**
+ * An event the gateway knows about that wakes the chat. `startup`,
+ * `job_ended` and `job_question` fire once; `job_no_progress`,
+ * `job_stalled` and `job_quota_resumed` fire on each occurrence until the
+ * job ends.
+ */
+export type ScheduleCondition =
+  | { event: 'startup' }
+  | {
+      event: 'job_ended' | 'job_question' | 'job_quota_resumed' | 'job_stalled';
+      jobId: string;
+    }
+  | {
+      event: 'job_no_progress';
+      jobId: string;
+      /** Minutes without new output from the lead or its subagents. */
+      minutes: number;
+    };
+
+/** One time a schedule's condition held, with the job's facts for a job condition. */
+export interface ScheduleConditionFiring {
+  at: number;
+  /** The job's status when the condition held. */
+  jobStatus?: string;
+  /** Unique per occurrence, such as a stall, so one occurrence wakes once. */
+  key: string;
+  /** When the job last reported progress, or null when it has not. */
+  lastProgressAt?: number | null;
+}
 
 export type ScheduleAction =
   | { kind: 'message'; mentions?: ReminderMention[]; text: string }
@@ -951,11 +989,17 @@ export interface Store {
     name: string,
   ): Pick<ToolCallRecord, 'args' | 'result'>[];
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
+  /**
+   * Claims a due run and advances the schedule to `nextDueAt`. A schedule
+   * without a next run is done unless `keepActive`, as for a condition that
+   * fires on each occurrence.
+   */
   claimScheduleRun(
     schedule: ScheduleRecord,
     run: ScheduleRun,
     nextDueAt: number | null,
     failureReason?: string,
+    keepActive?: boolean,
   ): boolean;
   claimSetupRun(
     run: SetupRun,
@@ -972,6 +1016,11 @@ export interface Store {
     closedReason: PreviewCloseReason,
   ): void;
   closePreviewsOnRestart(now: number): StoredPreview[];
+  /** Active schedules whose condition is the given event, for one job when `jobId` is set. */
+  conditionSchedules(
+    event: ScheduleCondition['event'],
+    jobId?: string,
+  ): ScheduleRecord[];
   consumeGrant(
     query: GrantQuery,
     now: number,
@@ -1263,6 +1312,8 @@ export interface Store {
     messageId: string,
     migratedFromChatId?: string,
   ): void;
+  /** Records that a deployment approval's final result arrived. */
+  markDeploymentReported(id: string, at: number): void;
   markJobNotified(id: string, at: number): boolean;
   markSetupSecret(ref: ChatRef, messageId: string): void;
   memoryMessages(
@@ -1500,6 +1551,8 @@ export interface Store {
   unnotifiedJobs(): JobRecord[];
   /** Distinct `tickets.project` values that name no registered project. */
   unregisteredTicketProjects(): { ids: number[]; project: string }[];
+  /** The latest approved deployment approval, when its final result has not arrived. */
+  unreportedDeployment(action: string): ApprovalRecord | undefined;
   /**
    * Updates a job when its status is one of `from` (any status when omitted)
    * and returns the updated job.

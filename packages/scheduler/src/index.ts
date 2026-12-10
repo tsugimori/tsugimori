@@ -11,6 +11,8 @@ import type {
 import type {
   ScheduleAction,
   ScheduleChange,
+  ScheduleCondition,
+  ScheduleConditionFiring,
   ScheduleRecord,
   ScheduleRun,
   ScheduleTrigger,
@@ -57,6 +59,16 @@ type Settings = {
   minIntervalMinutes?: number;
 };
 
+type ConditionInput = {
+  event: ScheduleCondition['event'];
+  jobId?: string;
+  kind: 'condition';
+  minutes?: number;
+};
+
+/** Minutes without new output after which `job_no_progress` holds, unless the agent sets others. */
+export const defaultNoProgressMinutes = 10;
+
 type ScheduleInput = {
   action: ScheduleAction;
   mentions?: string[];
@@ -66,8 +78,32 @@ type ScheduleInput = {
   targetChatId?: string;
   targets?: string[];
   timezone?: string;
-  trigger: ScheduleTrigger;
+  trigger: Exclude<ScheduleTrigger, { kind: 'condition' }> | ConditionInput;
 };
+
+/** Whether a condition fires on each occurrence until its job ends, rather than once. */
+export function repeatsCondition(condition: ScheduleCondition) {
+  return (
+    condition.event === 'job_stalled' ||
+    condition.event === 'job_no_progress' ||
+    condition.event === 'job_quota_resumed'
+  );
+}
+
+function conditionOf(trigger: ConditionInput): ScheduleCondition {
+  if (trigger.event === 'startup') return { event: 'startup' };
+  if (!trigger.jobId)
+    throw new Error(`A ${trigger.event} condition needs jobId`);
+  if (trigger.event === 'job_no_progress')
+    return {
+      event: trigger.event,
+      jobId: trigger.jobId,
+      minutes: trigger.minutes ?? defaultNoProgressMinutes,
+    };
+  if (trigger.minutes !== undefined)
+    throw new Error('Only a job_no_progress condition takes minutes');
+  return { event: trigger.event, jobId: trigger.jobId };
+}
 
 interface SchedulerDependencies {
   adapterAvailableSince?(id: string): number | undefined;
@@ -79,6 +115,8 @@ interface SchedulerDependencies {
   attachedAdapters(): readonly string[];
   canFire?(schedule: ScheduleRecord): boolean;
   canSchedule(chat: ChatRef, userId: string): boolean;
+  /** Whether a repeating condition still watches, false once its job has ended. */
+  conditionOpen?(condition: ScheduleCondition): boolean;
   deliver(
     schedule: ScheduleRecord,
     run: ScheduleRun,
@@ -103,6 +141,14 @@ interface SchedulerDependencies {
     chat: ChatRef,
     trace: { dueAt: number; scheduleId: string } | { taskId: string },
   ): string | undefined;
+  /**
+   * The condition as it is stored, such as with a job's full ID. Throws why
+   * it cannot be watched from this chat.
+   */
+  resolveCondition?(
+    chat: ChatRef,
+    condition: ScheduleCondition,
+  ): ScheduleCondition;
   settings(): Settings & { locale?: 'en' | 'zh-TW'; timezone: string };
   store: Store;
   supportsApprovalButtons?(chat: ChatRef): boolean;
@@ -123,7 +169,7 @@ const at = timestamp;
 const from = timestamp;
 const until = timestamp;
 const triggerGuide =
-  'At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger.';
+  'When you plan to do something after an event the gateway knows about, such as after the gateway restarts for an update, when a job ends or asks a question, when a job stalls, or when a job resumes after its usage limit, leave it as a condition trigger with an agent action whose prompt is your to-do, instead of relying on remembering it. A condition wake-up runs in this chat, without approval, as a turn of this conversation: startup, job_ended, and job_question fire once; job_stalled (no output from the lead for 15 minutes), job_no_progress (no output from the lead or its subagents for minutes, default 10), and job_quota_resumed fire on each occurrence until the job ends. At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger.';
 const nativeUserIds = {
   type: 'array',
   maxItems: 20,
@@ -160,6 +206,24 @@ const fields = {
           until,
         },
         ['kind', 'at', 'minutes'],
+      ),
+      object(
+        {
+          kind: { const: 'condition' },
+          event: {
+            enum: [
+              'startup',
+              'job_ended',
+              'job_question',
+              'job_stalled',
+              'job_no_progress',
+              'job_quota_resumed',
+            ],
+          },
+          jobId: { ...text, maxLength: 64 },
+          minutes: { type: 'integer', minimum: 1, maximum: 1_440 },
+        },
+        ['kind', 'event'],
       ),
     ],
   },
@@ -213,6 +277,8 @@ function occurrence(
 ) {
   const { trigger, timezone } = schedule;
   if (trigger.kind === 'once') return trigger.at;
+  // A condition is due only while a firing waits to run.
+  if (trigger.kind === 'condition') return trigger.fired?.at;
   const at = backwards ? Math.min(from, trigger.until ?? Infinity) : from;
   const due =
     trigger.kind === 'cron'
@@ -298,7 +364,7 @@ export class Scheduler {
         name: 'schedule.create',
         deferred: {
           summary:
-            'Set a reminder or a timed or recurring task (e.g. "wake me tomorrow morning", "remind everyone every Monday", "in 2 hours check the price").',
+            'Set a reminder, a timed task, or a wake-up on a gateway restart or job event; leave plans for after an event here (e.g. "wake me tomorrow morning", "after the restart, test and report", "when job X ends, do Y").',
         },
         description:
           'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
@@ -370,6 +436,112 @@ export class Scheduler {
           this.#change(task, (args as { id: string }).id, 'cancelled'),
       },
     ];
+  }
+
+  /**
+   * Active condition wake-ups for an event, without the ones that already
+   * fired for this occurrence (`key`).
+   */
+  conditions(
+    event: ScheduleCondition['event'],
+    jobId: string | undefined,
+    key: string,
+    holds: (condition: ScheduleCondition) => boolean = () => true,
+  ) {
+    return this.#deps.store
+      .conditionSchedules(event, jobId)
+      .filter(
+        (schedule) =>
+          schedule.trigger.kind === 'condition' &&
+          schedule.trigger.fired?.key !== key &&
+          holds(schedule.trigger.condition),
+      );
+  }
+
+  /**
+   * Makes a condition wake-up due now for one occurrence, so it runs as its
+   * own turn. False when the schedule changed or this occurrence already fired.
+   */
+  fireCondition(schedule: ScheduleRecord, firing: ScheduleConditionFiring) {
+    const armed = this.#armed(schedule, firing);
+    if (!armed) return false;
+    this.tick();
+    return true;
+  }
+
+  /**
+   * Records a condition wake-up whose to-do went out inside another wake-up
+   * turn, such as a job's result, so it does not run on its own.
+   */
+  settleCondition(
+    schedule: ScheduleRecord,
+    firing: ScheduleConditionFiring,
+    status: ScheduleRun['status'],
+  ) {
+    const armed = this.#armed(schedule, firing);
+    if (!armed || armed.trigger.kind !== 'condition') return false;
+    const { store } = this.#deps;
+    const run: ScheduleRun = {
+      scheduleId: armed.id,
+      dueAt: firing.at,
+      startedAt: this.#now(),
+      finishedAt: null,
+      status: 'claimed',
+    };
+    if (
+      !store.claimScheduleRun(
+        armed,
+        run,
+        null,
+        undefined,
+        this.#repeats(armed.trigger.condition),
+      )
+    )
+      return false;
+    store.finishScheduleRun({ ...run, status, finishedAt: this.#now() });
+    return true;
+  }
+
+  /** Ends the condition wake-ups that watch a job that has ended. */
+  endJobConditions(jobId: string) {
+    const { store } = this.#deps;
+    for (const event of [
+      'job_stalled',
+      'job_no_progress',
+      'job_quota_resumed',
+    ] as const)
+      for (const schedule of store.conditionSchedules(event, jobId))
+        if (schedule.nextDueAt === null)
+          store.updateSchedule(
+            { ...schedule, status: 'done' },
+            schedule,
+            Infinity,
+          );
+  }
+
+  #repeats(condition: ScheduleCondition) {
+    return (
+      repeatsCondition(condition) &&
+      this.#deps.conditionOpen?.(condition) !== false
+    );
+  }
+
+  #armed(schedule: ScheduleRecord, firing: ScheduleConditionFiring) {
+    const { trigger } = schedule;
+    if (
+      trigger.kind !== 'condition' ||
+      schedule.status !== 'active' ||
+      trigger.fired?.key === firing.key
+    )
+      return;
+    const armed: ScheduleRecord = {
+      ...schedule,
+      trigger: { ...trigger, fired: firing },
+      nextDueAt: firing.at,
+    };
+    return this.#deps.store.updateSchedule(armed, schedule, Infinity)
+      ? armed
+      : undefined;
   }
 
   revokeOperatorAuthority(chat?: ChatRef) {
@@ -711,6 +883,27 @@ export class Scheduler {
     };
     if (!ownerReviewDestination) checkPush();
     const { action, trigger } = input;
+    const condition =
+      trigger.kind === 'condition'
+        ? (this.#deps.resolveCondition?.(chat, conditionOf(trigger)) ??
+          conditionOf(trigger))
+        : undefined;
+    if (condition) {
+      // A condition wake-up is a turn of this chat, like a reminder to oneself.
+      if (action.kind !== 'agent')
+        throw new Error(
+          'A condition trigger needs an agent action whose prompt is the to-do',
+        );
+      if (
+        foreignRequest ||
+        input.mentions?.length ||
+        input.targets?.length ||
+        input.needsApproval
+      )
+        throw new Error(
+          'A condition wake-up runs only in this chat, without mentions or approval',
+        );
+    }
     if (trigger.kind === 'once' && trigger.at <= time)
       throw new Error(
         `The one-time schedule's at time is in the past or due now. Current time is ${new Date(time).toISOString()} (${time} Unix milliseconds). Use a future at time.`,
@@ -722,8 +915,11 @@ export class Scheduler {
       trigger.from >= trigger.until
     )
       throw new Error('Cron from must be earlier than until');
-    const due = occurrence({ trigger, timezone }, time);
-    if (due === undefined || due <= time)
+    const due =
+      trigger.kind === 'condition'
+        ? null
+        : occurrence({ trigger, timezone }, time);
+    if (due !== null && (due === undefined || due <= time))
       throw new Error('Schedule must have a future occurrence');
     const ids = [
       ...new Set([...(input.mentions ?? []), ...(input.targets ?? [])]),
@@ -757,13 +953,16 @@ export class Scheduler {
       !explicitMention;
     const untargetedGroup =
       target.kind !== 'dm' &&
-      trigger.kind === 'once' &&
+      (trigger.kind === 'once' || trigger.kind === 'condition') &&
       !mentions.length &&
       !explicitMention;
     const restricted = ownerReviewDestination || (!self && !untargetedGroup);
     const reasons: ScheduleApprovalReason[] = [];
     const minInterval = settings.minIntervalMinutes ?? 15;
-    if (trigger.kind !== 'once') {
+    if (
+      (trigger.kind === 'interval' || trigger.kind === 'cron') &&
+      due !== null
+    ) {
       if (
         trigger.kind === 'interval'
           ? trigger.minutes < minInterval
@@ -801,8 +1000,11 @@ export class Scheduler {
         : action.kind === 'agent' && model
           ? { ...action, model }
           : action,
-      trigger:
-        trigger.kind === 'cron' ? { ...trigger, firstDueAt: due } : trigger,
+      trigger: condition
+        ? { kind: 'condition', condition }
+        : trigger.kind === 'cron'
+          ? { ...trigger, firstDueAt: due ?? undefined }
+          : (trigger as ScheduleTrigger),
       timezone,
       mentions,
       deliveryApprovedBy: null,
@@ -872,7 +1074,11 @@ export class Scheduler {
       if (!saved) throw new Error('Schedule limit reached or schedule changed');
       return this.#result(task, next);
     };
-    if (restricted || reasons.length) {
+    if ((restricted || reasons.length) && trigger.kind === 'condition')
+      throw new Error(
+        'A condition wake-up runs without approval; use a model that does not need approval',
+      );
+    if ((restricted || reasons.length) && due !== null) {
       const ownerOnly = ownerReviewDestination || reasons.length > 0;
       const deliveryApprover = explicitMention
         ? undefined
@@ -989,12 +1195,18 @@ export class Scheduler {
         model,
         operation: previous ? 'update' : 'create',
         reasons,
-        repeat: trigger.kind === 'once' ? undefined : scheduleRepeat(trigger),
+        repeat:
+          trigger.kind === 'once' || trigger.kind === 'condition'
+            ? undefined
+            : scheduleRepeat(trigger),
         reuseGrant: sameDelivery && !ownerReviewDestination,
         target: targetScope,
         targetUserId: target.kind === 'dm' ? target.userId : undefined,
         timezone,
-        until: trigger.kind === 'once' ? undefined : trigger.until,
+        until:
+          trigger.kind === 'once' || trigger.kind === 'condition'
+            ? undefined
+            : trigger.until,
       };
       const change = {
         schedule,
@@ -1047,17 +1259,20 @@ export class Scheduler {
       },
       { scheduleId: schedule.id, dueAt: latest },
     );
+    const { trigger } = schedule;
     const next =
-      failureReason || schedule.trigger.kind === 'once'
+      failureReason || trigger.kind === 'once' || trigger.kind === 'condition'
         ? null
         : (occurrence(schedule, now) ?? null);
     const availableSince =
       this.#deps.adapterAvailableSince?.(schedule.adapterId) ?? this.#startedAt;
+    // A condition's wake-up says when its condition held.
     const delayed =
-      latest < this.#startedAt ||
-      latest < availableSince ||
-      latest > schedule.nextDueAt ||
-      now - latest >= 2_000;
+      trigger.kind !== 'condition' &&
+      (latest < this.#startedAt ||
+        latest < availableSince ||
+        latest > schedule.nextDueAt ||
+        now - latest >= 2_000);
     const record: ScheduleRun = {
       scheduleId: schedule.id,
       dueAt: latest,
@@ -1066,7 +1281,13 @@ export class Scheduler {
       status: failureReason ? 'failed' : 'claimed',
     };
     if (
-      !store.claimScheduleRun(schedule, record, next, failureReason) ||
+      !store.claimScheduleRun(
+        schedule,
+        record,
+        next,
+        failureReason,
+        trigger.kind === 'condition' && this.#repeats(trigger.condition),
+      ) ||
       failureReason
     )
       return;

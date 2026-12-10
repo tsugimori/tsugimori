@@ -128,6 +128,7 @@ import { ChatRemoval } from './chat-removal.ts';
 import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
 import { CommandMenus } from './command-menus.ts';
+import { ConditionWakes, conditionWakeText } from './condition-wakes.ts';
 import {
   contentWriteApproval,
   contentWriteTool,
@@ -392,6 +393,13 @@ type StartupState = Awaited<ReturnType<typeof readStartupState>> & {
   revision: string;
 };
 
+/** How a gateway-written wake-up of a chat went; a started turn carries its task. */
+type ChatWake =
+  | 'deferred'
+  | 'dispatched'
+  | { skipped: string }
+  | { done: Promise<unknown> | undefined; taskId: string };
+
 export class Gateway {
   readonly #deps;
   readonly #registry: PluginRegistry;
@@ -412,6 +420,7 @@ export class Gateway {
   readonly #summaries: BackgroundSummaries;
   readonly #forgetting: ChatForgetting;
   readonly #scheduler: Scheduler;
+  readonly #conditions: ConditionWakes;
   readonly #previews: Previews;
   readonly #execution: Executions;
   readonly #jobs: Jobs;
@@ -753,6 +762,20 @@ export class Gateway {
       taskEnded: (taskId) => this.#tasks.ended(taskId),
       trace: this.#trace,
       wake: (job, wake, messageId) => this.#wakeJob(job, wake, messageId),
+      conditionEvent: (job, event, key) =>
+        this.#conditions.fire(event, key, { job }),
+      ended: (job) => this.#scheduler.endJobConditions(job.id),
+      quiet: (job, quietMs, stallId) =>
+        this.#conditions.fire(
+          'job_no_progress',
+          `job:${job.id}:quiet:${stallId}`,
+          {
+            job,
+            holds: (condition) =>
+              condition.event === 'job_no_progress' &&
+              quietMs >= condition.minutes * 60_000,
+          },
+        ),
     });
     this.#runners = new RunnerHub({
       activity: (job) => {
@@ -1222,6 +1245,28 @@ export class Gateway {
             ],
       canFire: (schedule) =>
         schedule.action.kind !== 'agent' || !this.#removingAgentRoute(schedule),
+      resolveCondition: (chat, condition) => {
+        if (condition.event === 'startup') return condition;
+        const m = systemMessages(this.#runtime.config.locale).jobs;
+        const job = this.#jobs.find(chat, condition.jobId, true);
+        if (!job) throw new Error(m.notFound(condition.jobId));
+        if (isFinalJobStatus(job.status))
+          throw new Error(`Job ${condition.jobId} has already ended`);
+        if (
+          condition.event !== 'job_ended' &&
+          condition.event !== 'job_question' &&
+          job.provider !== runnerJobProvider
+        )
+          throw new Error(
+            `Only runner jobs have a ${condition.event} condition`,
+          );
+        return { ...condition, jobId: job.id };
+      },
+      conditionOpen: (condition) => {
+        if (condition.event === 'startup') return true;
+        const job = store.getJob(condition.jobId);
+        return job !== undefined && !isFinalJobStatus(job.status);
+      },
       adapterAvailableSince: (id) => this.#runtime.availableSince(id),
       logError: (event, scheduleId, error) =>
         log({
@@ -1253,6 +1298,19 @@ export class Gateway {
         locale: this.#runtime.config.locale,
         timezone: this.#runtime.config.timezone,
       }),
+    });
+    this.#conditions = new ConditionWakes({
+      log,
+      now: () => Date.now(),
+      scheduler: this.#scheduler,
+      store,
+      sameChat: (a, b) => {
+        const left = store.resolveChat(a);
+        const right = store.resolveChat(b);
+        return (
+          left.adapterId === right.adapterId && left.chatId === right.chatId
+        );
+      },
     });
     this.#previews = new Previews({
       auth: this.#auth,
@@ -1473,7 +1531,7 @@ export class Gateway {
               {
                 name: 'system.check_update',
                 description:
-                  'Check the configured branch for a framework update and return the running revision. A `latest` that starts with `running` means up to date; `busy` means a check or update is already running, and a deployment it leads to wakes this chat with its final result. Tell the chat the result yourself. The gateway sends any deployment approval to the owner.',
+                  'Check the configured branch for a framework update and return the running revision. A `latest` that starts with `running` means up to date; `busy` means a check or update is already running, and a deployment it leads to wakes this chat with its final result. Tell the chat the result yourself. The gateway sends any deployment approval to the owner. To do something after the update restarts the gateway, such as testing the change, leave it as a schedule.create condition wake-up with event startup before the update, not as something to remember.',
                 schema: {
                   type: 'object',
                   properties: {},
@@ -1704,6 +1762,14 @@ export class Gateway {
     });
     if (this.#isStopping()) return;
     this.#state = 'running';
+    // A chat that waits for the result of the update that may have restarted
+    // the gateway gets its startup wake-up in the same turn as that result.
+    const deployment =
+      store.unreportedDeployment(deploymentAction)?.continuation;
+    this.#conditions.startup(
+      Date.now(),
+      deployment?.kind === 'deployment' ? (deployment.watchers ?? []) : [],
+    );
     this.#scheduleStartupHoldExpiry();
     this.#scheduleRecordPrune(60_000);
     this.#scheduleLoginExpiryCheck(0);
@@ -2286,7 +2352,10 @@ export class Gateway {
         this.#watchUpdate(approvalId, requesterTasks),
       report: ({ requesterTask, report, approvalId }) => {
         // A report with an approval is the attempt's final result.
-        if (approvalId) this.#wakeUpdateWatchers(approvalId, report);
+        if (approvalId) {
+          this.#deps.store.markDeploymentReported(approvalId, Date.now());
+          this.#wakeUpdateWatchers(approvalId, report);
+        }
         return this.#reportUpdate(report, requesterTask, approvalId).catch(
           (error: unknown) => {
             // The launcher only receives the message, so the full error stays here.
@@ -3030,6 +3099,7 @@ export class Gateway {
     this.#runtime.cancelStarts();
     this.#commandMenus.stop();
     this.#scheduler.stop();
+    this.#conditions.stop();
     // Jobs still running stay recorded as running; the next start interrupts them.
     this.#jobs.close();
     this.#runnerRoutes.abort();
@@ -4510,20 +4580,39 @@ export class Gateway {
 
   async #wakeJob(
     job: JobRecord,
-    { instructions, text }: JobWakeText,
+    { condition, instructions, text }: JobWakeText,
     messageId: string,
   ): Promise<JobWake> {
-    const wake = this.#wakeChat({
-      chat: { adapterId: job.adapterId, chatId: job.chatId },
-      threadId: job.threadId ?? undefined,
-      userId: job.userId,
-      text,
-      instructions,
-      messageId,
-      reason: 'job',
-      raw: { jobId: job.id },
-      attrs: { jobId: job.id },
-    });
+    const chat = { adapterId: job.adapterId, chatId: job.chatId };
+    // Condition wake-ups set on this event in the same chat go into this turn.
+    const merged = condition
+      ? this.#conditions.fire(condition, messageId, { job, into: chat })
+      : [];
+    let wake: ChatWake;
+    try {
+      wake = this.#wakeChat({
+        chat,
+        threadId: job.threadId ?? undefined,
+        userId: job.userId,
+        text: text + this.#conditions.text(merged),
+        instructions,
+        messageId,
+        reason: 'job',
+        raw: { jobId: job.id },
+        attrs: { jobId: job.id },
+      });
+    } catch (error) {
+      this.#conditions.settle(merged, 'failed');
+      throw error;
+    }
+    this.#conditions.settle(
+      merged,
+      typeof wake === 'string'
+        ? wake
+        : 'skipped' in wake
+          ? 'skipped'
+          : 'dispatched',
+    );
     if (typeof wake !== 'object' || !('taskId' in wake)) return wake;
     // The chat's next wake waits for this task. The entry is dropped before
     // `ended` resolves, so a wake released by it is never held on it again.
@@ -4561,15 +4650,11 @@ export class Gateway {
     instructions?: string;
     messageId: string;
     raw: Record<string, string>;
-    reason: 'job' | 'update';
+    reason: 'condition' | 'job' | 'update';
     text: string;
     threadId: string | undefined;
     userId: string;
-  }):
-    | 'deferred'
-    | 'dispatched'
-    | { skipped: string }
-    | { done: Promise<unknown> | undefined; taskId: string } {
+  }): ChatWake {
     const { store } = this.#deps;
     const { adapterId } = ref;
     const chat = {
@@ -4794,18 +4879,21 @@ export class Gateway {
         approvalId,
         kind: report.kind,
       };
+      // Startup wake-ups held for this result go into its turn.
+      const merged = this.#conditions.takeHeld(watcher);
       try {
         const outcome = this.#wakeChat({
           chat: watcher,
           threadId: watcher.threadId ?? undefined,
           userId: watcher.userId,
-          text,
+          text: text + this.#conditions.text(merged),
           messageId: `update:${approvalId}`,
           reason: 'update',
           raw: { approvalId },
           attrs: { approvalId },
         });
         if (outcome === 'deferred') {
+          this.#conditions.hold(merged);
           this.#updateWakes.push(wake);
           continue;
         }
@@ -4813,6 +4901,7 @@ export class Gateway {
           typeof outcome === 'object' && 'skipped' in outcome
             ? outcome.skipped
             : undefined;
+        this.#conditions.settle(merged, skipped ? 'skipped' : 'dispatched');
         this.#trace.record('update.wake', {
           ...attrs,
           ...(skipped ? { skipped } : { dispatched: true }),
@@ -4824,6 +4913,7 @@ export class Gateway {
           ...(skipped && { reason: skipped }),
         });
       } catch (error) {
+        this.#conditions.settle(merged, 'failed');
         const failure = { ...attrs, error: this.#describe(error) };
         this.#trace.record('update.wake_failed', failure, 0, 'error');
         this.#deps.log({
@@ -4943,6 +5033,8 @@ export class Gateway {
             : 'delivery-unknown';
         }
       }
+      if (schedule.trigger.kind === 'condition')
+        return this.#fireCondition(schedule, actor);
       const target: Omit<OutboundMessage, 'text'> = {
         ...schedule.target,
         mentions: schedule.mentions,
@@ -5023,6 +5115,60 @@ export class Gateway {
         return status;
       return status === 'cancelled' ? 'skipped' : 'failed';
     });
+  }
+
+  /**
+   * Runs a condition wake-up as a turn of its chat that continues the chat's
+   * session, like a job wake-up, with the to-do the agent left.
+   */
+  async #fireCondition(
+    schedule: ScheduleRecord,
+    actor: string,
+  ): Promise<ScheduleRun['status']> {
+    const { trigger, id, adapterId, chatId } = schedule;
+    if (trigger.kind !== 'condition' || !trigger.fired) return 'skipped';
+    const attrs = { scheduleId: id, condition: trigger.condition.event };
+    const wake = this.#wakeChat({
+      chat: { adapterId, chatId },
+      threadId: schedule.address.threadId,
+      userId: actor,
+      text: conditionWakeText(schedule, trigger.fired),
+      messageId: `condition:${id}:${trigger.fired.at}`,
+      reason: 'condition',
+      raw: { scheduleId: id },
+      attrs,
+    });
+    if (wake === 'deferred' || wake === 'dispatched') {
+      this.#trace.record('condition.wake', { ...attrs, outcome: wake });
+      return wake === 'dispatched' ? 'sent' : 'failed';
+    }
+    if ('skipped' in wake) {
+      this.#trace.record('condition.wake', {
+        ...attrs,
+        outcome: 'skipped',
+        reason: wake.skipped,
+      });
+      this.#deps.log({
+        level: 'warn',
+        event: 'condition.wake_skipped',
+        ...attrs,
+        reason: wake.skipped,
+      });
+      return 'skipped';
+    }
+    this.#trace.record('condition.wake', {
+      ...attrs,
+      outcome: 'dispatched',
+      taskId: wake.taskId,
+    });
+    const status = await wake.done;
+    return status === 'sent' ||
+      status === 'completed' ||
+      status === 'delivery-unknown'
+      ? status
+      : status === 'cancelled'
+        ? 'skipped'
+        : 'failed';
   }
 
   #schedulePushFailure(
