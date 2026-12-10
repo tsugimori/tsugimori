@@ -1747,9 +1747,13 @@ test(
       minIntervalMs: 0,
       editIntervalMs: 0,
     };
+    // The rate limit answers only once the next task's agent runs, so the
+    // cooldown, and the deletion behind it, cannot end before that start:
+    // a deletion on the task queue would hold the next task and time out.
     platform.editMessage = async () => {
-      editAt = performance.now();
       throttled.resolve();
+      await nextTask.promise;
+      editAt = performance.now();
       throw Object.assign(new Error('Rate limited'), { retryAfterMs: 150 });
     };
     platform.deleteMessage = async ({ messageId }, signal) => {
@@ -1758,6 +1762,8 @@ test(
       deleteAt = performance.now();
     };
     await f.platform.emit(inbound('source', 'Question'));
+    // One task at a time, so a cleanup that held the queue would hold the next.
+    f.store.setParallelLimit(chat, 1);
     await until(
       t,
       () => f.store.listChatTasks(chat)[0]?.status === 'completed',
