@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   chatHref,
   chatTasksHref,
+  taskLanes,
   taskState,
   timeline,
 } from '../ui/app/lib/chat.ts';
@@ -353,4 +354,25 @@ test('a chat timeline attaches tasks to their message and replies to the latest 
     taskState({ status: 'completed', silent: true, tools: [] }),
     'silent',
   );
+});
+
+test('task lanes place model turns and tool calls on the wall time', () => {
+  const lanes = taskLanes(
+    {
+      createdAt: 0,
+      startedAt: 0,
+      finishedAt: null,
+      agentTiming: { modelGaps: [{ startedAt: 0, endedAt: 25 }] },
+      tools: [
+        { startedAt: 50, endedAt: 75, status: 'ok' },
+        { startedAt: 75, endedAt: null, status: 'pending-approval' },
+      ],
+    },
+    100,
+  );
+  assert.deepEqual(lanes.model, [{ at: 0, width: 25, tone: 'model' }]);
+  assert.deepEqual(lanes.tools, [
+    { at: 50, width: 25, tone: 'ok' },
+    { at: 75, width: 25, tone: 'warn' },
+  ]);
 });

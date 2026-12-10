@@ -20,7 +20,7 @@ import {
 import type { ChatMessage } from '../../lib/chat.ts';
 
 import { getJson } from '../../lib/api.ts';
-import { chatKey, platformName, timeline } from '../../lib/chat.ts';
+import { chatHref, chatKey, platformName, timeline } from '../../lib/chat.ts';
 import { ago, clock, dateTime, zoneName } from '../../lib/time.ts';
 
 const route = useRoute();
@@ -148,6 +148,12 @@ function dayLabel(at: number) {
 }
 
 const chat = computed(() => data.value?.chat);
+/** The server-rendered plain history of the chat, readable without scripts. */
+const historyHref = computed(() =>
+  selected.value
+    ? chatHref(selected.value) + '?view=history#newest'
+    : undefined,
+);
 const pendingCount = computed(
   () =>
     (data.value?.approvals ?? []).filter(({ status }) => status === 'pending')
@@ -354,8 +360,9 @@ function openPending() {
               <span>{{ t.empty.body }}</span>
             </div>
             <div v-else class="chats-stream">
-              <div v-if="older" class="chats-older">
+              <div class="chats-older">
                 <button
+                  v-if="older"
                   type="button"
                   class="chat-btn"
                   :disabled="loadingOlder"
@@ -367,6 +374,7 @@ function openPending() {
                 <span class="small muted">{{
                   t.shown(messages.length, chat.messageCount)
                 }}</span>
+                <a :href="historyHref" class="small">{{ t.history }}</a>
               </div>
               <template v-for="item in items" :key="item.message.seq">
                 <div v-if="item.day" class="chats-day">

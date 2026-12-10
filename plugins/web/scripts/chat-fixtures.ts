@@ -158,8 +158,23 @@ export function chatFixtures(now: number) {
     endedAt: ms === null ? null : at + ms,
     status,
   });
+  /** Model turns as [start, end] offsets from the task's creation. */
+  const timing = (at: number, gaps: [number, number][]) => ({
+    agentMs: gaps.at(-1)![1],
+    modelMs: gaps.reduce((sum, [from, to]) => sum + to - from, 0),
+    toolMs: 0,
+    modelGaps: gaps.map(([from, to]) => ({
+      startedAt: at + from,
+      endedAt: at + to,
+    })),
+  });
   const t1 = day(1, 21, 16);
   task('t_3f8b61e7', 327, t1, 'sent', 14_200, {
+    agentTiming: timing(t1, [
+      [400, 2000],
+      [5500, 6000],
+      [8800, 14_000],
+    ]),
     inputTokens: 18_400,
     outputTokens: 512,
     cachedInputTokens: 14_900,
@@ -177,6 +192,11 @@ export function chatFixtures(now: number) {
   });
   const t2 = now - 42 * minute;
   task('t_5c1e7a3f', 336, t2, 'running', null, {
+    agentTiming: timing(t2, [
+      [400, 3000],
+      [3900, 5000],
+      [7700, 60_000],
+    ]),
     inputTokens: 24_100,
     outputTokens: 730,
     cachedInputTokens: 18_560,
@@ -216,6 +236,10 @@ export function chatFixtures(now: number) {
   });
   const t4 = now - 15 * minute;
   task('t_6b2e90d4', 342, t4, 'sent', 8200, {
+    agentTiming: timing(t4, [
+      [400, 2000],
+      [3800, 8000],
+    ]),
     inputTokens: 11_200,
     outputTokens: 210,
     cachedInputTokens: 9860,

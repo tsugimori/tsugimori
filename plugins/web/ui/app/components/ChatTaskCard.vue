@@ -8,6 +8,7 @@ import {
   compact,
   seconds,
   taskHref,
+  taskLanes,
   taskState,
   taskTone,
 } from '../lib/chat.ts';
@@ -22,6 +23,7 @@ const state = computed(() => taskState(props.task));
 const status = computed(() =>
   state.value === 'approval' ? props.task.status : state.value,
 );
+const lanes = computed(() => taskLanes(props.task, now.value || Date.now()));
 const pendingTool = computed(() =>
   props.task.tools.find(({ status }) => status === 'pending-approval'),
 );
@@ -90,6 +92,21 @@ function toolDuration(tool: AdminTask['tools'][number]) {
           :class="{ 'chat-rot': open }"
         />
       </button>
+    </div>
+    <div
+      v-if="lanes.model.length || lanes.tools.length"
+      class="chat-lanes"
+      role="img"
+      :aria-label="m.chat.lanes.label"
+    >
+      <template v-if="lanes.model.length">
+        <span class="tiny muted">{{ m.chat.lanes.model }}</span>
+        <ChatLane :segments="lanes.model" />
+      </template>
+      <template v-if="lanes.tools.length">
+        <span class="tiny muted">{{ m.chat.lanes.tools }}</span>
+        <ChatLane :segments="lanes.tools" />
+      </template>
     </div>
     <div v-if="pendingTool" class="chat-task-note text-warn small">
       <span>{{

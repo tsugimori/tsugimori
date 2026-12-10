@@ -1171,3 +1171,41 @@ test('the fixture chats cover every chat page state', async () => {
     undefined,
   );
 });
+
+test('the plain chat history is server-rendered, escaped and paged', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  await writeFile(
+    join(f.directory, 'index.html'),
+    '<html><head><script src="/theme.js"></script><link rel="stylesheet" href="/_nuxt/a.css"></head><body></body></html>',
+  );
+  await writeFile(
+    join(f.directory, 'files.json'),
+    JSON.stringify(['index.html']),
+  );
+  for (const identity of ['trusted', 'viewer']) {
+    const page = await fetch(f.url + '/chats/telegram-main/room?view=history', {
+      headers: { 'X-Fixture-Identity': identity },
+    });
+    assert.equal(page.status, 200);
+    const text = await page.text();
+    assert.match(text, /&lt;script&gt;alert\(1\)/);
+    assert.doesNotMatch(text, /<script>alert/);
+    assert.match(text, /<link rel="stylesheet" href="\/_nuxt\/a.css">/);
+    assert.match(text, /view=history&amp;before=2#newest/);
+    assert.match(text, /純文字紀錄/);
+  }
+  const older = await fetch(
+    f.url + '/chats/telegram-main/room?view=history&before=2',
+    { headers },
+  );
+  assert.match(await older.text(), /已到最早的訊息/);
+  for (const [path, status] of [
+    ['/chats/telegram-main/room?view=history&before=x', 400],
+    ['/chats/telegram-main/missing?view=history', 404],
+  ] as const) {
+    const response = await fetch(f.url + path, { headers });
+    assert.equal(response.status, status, path);
+    await response.text();
+  }
+});
