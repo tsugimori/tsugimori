@@ -5,6 +5,7 @@ import type {
   ChatRef,
   JobRecord,
   JobResult,
+  PrincipalRef,
   RunResult,
   SandboxBackend,
   SandboxEnvironment,
@@ -405,6 +406,41 @@ export class Executions {
     ].join('\n\n');
   }
 
+  /**
+   * Records who approved the standing domains and packages of a sandbox card
+   * and when, so the console can show each grant's approver.
+   */
+  recordStandingApproval(
+    approval: ApprovalRecord,
+    scope: 'chat' | 'all',
+    grantedBy: PrincipalRef,
+    grantedAt: number,
+  ) {
+    const review = sandboxReview(approval);
+    if (!review) return;
+    const at = scope === 'all' ? null : approval;
+    const record = (kind: 'egress' | 'package', subject: string) =>
+      this.#deps.store.recordStandingGrant({
+        kind,
+        scope: at && { adapterId: at.adapterId, chatId: at.chatId },
+        subject,
+        grantedBy,
+        grantedAt,
+      });
+    for (const domain of sandboxDomains(review.newDomains))
+      record('egress', domain);
+    if (!review.packageApproval) return;
+    let requested;
+    try {
+      requested = requestedPackages(review.args.packages);
+    } catch {
+      return;
+    }
+    for (const manager of ['apt', 'pip'] as const)
+      for (const name of requested[manager])
+        record('package', `${manager}:${name}`);
+  }
+
   standingDomains(chat: ChatRef, locale: Config['locale']) {
     const m = systemMessages(locale).sandbox;
     const { chat: local, global } = this.egress.domains(chat);
@@ -431,6 +467,7 @@ export class Executions {
     args: string,
     locale: Config['locale'],
     current: () => boolean,
+    grantedBy: PrincipalRef,
   ) {
     const m = systemMessages(locale).sandbox.packages;
     const match = /^(?:(base)\s+)?(add|remove)\s+(apt|pip)\s+(\S+)$/u.exec(
@@ -457,6 +494,14 @@ export class Executions {
         name,
         () => current() && backend === this.#deps.backend(),
       );
+      if (result === 'changed' && action === 'add')
+        this.#deps.store.recordStandingGrant({
+          kind: 'package',
+          scope: base ? null : chat,
+          subject: `${manager}:${name}`,
+          grantedBy,
+          grantedAt: Date.now(),
+        });
       return result === 'stale'
         ? m.stale
         : result === 'unchanged'

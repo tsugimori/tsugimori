@@ -81,6 +81,11 @@ const messages = {
   },
 };
 
+/** The standing grant record subject of an /operator grant target. */
+export function operatorSubject(target: OperatorTarget, system = false) {
+  return (system ? 'system:' : '') + ('chat' in target ? 'chat' : target.user);
+}
+
 interface Dependencies {
   authorized(): boolean;
   beforeChange(): void;
@@ -89,7 +94,10 @@ interface Dependencies {
   deliver(message: OutboundMessage): Promise<{ messageId: string }>;
   locale: Config['locale'];
   operators: Operators;
-  store: Pick<Store, 'getChatUserIdByUsername' | 'getUserDisplay'>;
+  store: Pick<
+    Store,
+    'getChatUserIdByUsername' | 'getUserDisplay' | 'recordStandingGrant'
+  >;
   workdir(): Promise<string>;
   workspace: string;
 }
@@ -251,7 +259,17 @@ export async function operatorCommand(
       deps.beforeChange,
       system,
     );
-    if (result === 'changed') deps.changed();
+    if (result === 'changed') {
+      if (action === 'add')
+        deps.store.recordStandingGrant({
+          kind: 'operator',
+          scope: scope ?? null,
+          subject: operatorSubject(target, system),
+          grantedBy: { adapterId: chat.adapterId, userId: message.userId },
+          grantedAt: Date.now(),
+        });
+      deps.changed();
+    }
     return result;
   };
   const { expanded, guarded } = operatorGrantItems(

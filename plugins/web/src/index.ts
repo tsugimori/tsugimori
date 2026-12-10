@@ -346,6 +346,15 @@ export class AdminServer {
         if (data) return json(data);
         break;
       }
+      case '/api/chat/details': {
+        const adapterId = query.get('adapter');
+        const chatId = query.get('id');
+        if (!adapterId || !chatId)
+          return apiError(response, 400, 'invalidChat');
+        const data = await reader.chatDetails({ adapterId, chatId });
+        if (data) return json(data);
+        break;
+      }
       case '/api/tasks': {
         const filter = taskFilter(query);
         if (!filter) return apiError(response, 400, 'invalidTaskFilter');

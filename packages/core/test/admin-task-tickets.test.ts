@@ -19,7 +19,9 @@ function setup(t: TestContext) {
     agentInfo: () => ({ isDefault: true, login: 'signed-in', state: 'ready' }),
     config: () =>
       ({ agents: [], locale: 'en', platforms: [], timezone: 'UTC' }) as never,
+    details: {} as never,
     globalMemory: async () => [],
+    isOwner: () => false,
     ingress: () => ({ probe: { state: 'unconfigured' }, publications: [] }),
     platforms: () => [],
     reloadListeners: new Set(),

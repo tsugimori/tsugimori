@@ -96,6 +96,8 @@ export interface AdminChat extends ChatRef {
   summary: { throughSeq: number; updatedAt: number | null } | null;
   threadId: string | null;
   title: string | null;
+  /** Group trigger mode: `always`, `off`, or absent for mention mode. */
+  triggerMode?: 'always' | 'off' | null;
 }
 
 export interface AdminModelGap {
@@ -447,7 +449,11 @@ export interface AdminConversation {
     deleted: boolean;
     direction: string;
     displayName: string | null;
+    /** The platform message ID, which `replyTo` of another message names. */
+    messageId?: string;
     recordedAt: number | null;
+    /** The platform message ID this message replies to. */
+    replyTo?: string | null;
     seq: number;
     text: string;
     trigger?: TriggerDecision;
@@ -479,6 +485,8 @@ export interface AdminApprovals {
     chat?: AdminChat;
     decidedAt: number | null;
     decidedBy: string | null;
+    /** When a pending approval expires; `null` when it does not. */
+    expiresAt: number | null;
     failureReason?: string | null;
     id: string;
     /** Workspace-relative image shown with the card. */
@@ -488,6 +496,8 @@ export interface AdminApprovals {
     requesterDisplay?: string | null;
     resource: ResourceRef;
     status: string;
+    /** The task that asked for the approval. */
+    taskId: string;
   })[];
   grants: readonly (ChatRef & {
     action: string;
@@ -536,17 +546,82 @@ export interface AdminOverview {
   };
 }
 
+/** A platform user as the console shows them. */
+export interface AdminPerson {
+  adapterId: string;
+  display: string | null;
+  owner: boolean;
+  userId: string;
+}
+
+export interface AdminSchedule extends ChatRef {
+  chat?: AdminChat;
+  /** Who created the schedule. */
+  createdBy: AdminPerson;
+  /**
+   * Who approved delivering it and when, if it needed an approval. `revoked`
+   * is set when the /operator grant behind the approval was removed.
+   */
+  deliveryApproval: {
+    at: number | null;
+    by: AdminPerson;
+    revoked: boolean;
+  } | null;
+  /** Why a failed schedule stopped. */
+  failureReason: string | null;
+  id: string;
+  /** The rule kind: `once`, `cron`, `interval` or `condition`. */
+  kind: 'condition' | 'cron' | 'interval' | 'once';
+  lastRun?: number | null;
+  nextDueAt: number | null;
+  /** `active` or `paused`; ended schedules are `done`, `failed` or `cancelled`. */
+  status: 'active' | 'cancelled' | 'done' | 'failed' | 'paused';
+  /** Where the schedule delivers. */
+  target: { chatId: string; threadId: string | null; title: string | null };
+  title: string;
+  /** When the schedule runs, or the condition that wakes it, in the workspace locale. */
+  when: string;
+}
+
 export interface AdminSchedules {
-  schedules: readonly (ChatRef & {
-    chat?: AdminChat;
-    id: string;
-    lastRun?: number | null;
-    nextDueAt: number | null;
-    status: string;
-    title: string;
-    /** When the schedule runs, or the condition that wakes it, in the workspace locale. */
-    when: string;
+  schedules: readonly AdminSchedule[];
+}
+
+/**
+ * A standing grant kept in a workspace file: a sandbox egress domain, a
+ * sandbox package, or an /operator grant. Global grants apply to every chat.
+ */
+export interface AdminStandingGrant {
+  /** Who added it and when; `null` when no record exists, such as a hand-edited file. */
+  granted: { at: number; by: AdminPerson } | null;
+  /** Operator items, such as `schedules` or `/model`. */
+  items?: readonly string[];
+  kind: 'egress' | 'operator' | 'package';
+  /** For a package, `apt` or `pip`. */
+  manager?: 'apt' | 'pip';
+  /** The domain, the package, or for an operator grant the holder's user ID or `chat` (everyone in the chat). */
+  name: string;
+  /** The holder of an operator grant. */
+  person?: AdminPerson;
+  scope: 'chat' | 'global';
+  /** An operator grant of adapter-wide system items. */
+  system?: boolean;
+}
+
+/** A chat's details column beside its messages. */
+export interface AdminChatDetails {
+  allowlisted: boolean;
+  grants: readonly AdminStandingGrant[];
+  /** People who sent messages in the chat, the most recent first, with their personal notes. */
+  members: readonly (AdminPerson & {
+    lastSeen: number | null;
+    memory: readonly string[];
+    messages: number;
   })[];
+  /** Notes without their source tags: global notes and this chat's notes. */
+  memory: { chat: readonly string[]; global: readonly string[] };
+  /** Sources that could not be read, such as an invalid permission file. */
+  unreadable: readonly ('egress' | 'memory' | 'operators' | 'packages')[];
 }
 
 export type AdminTaskSort = 'newest' | 'oldest' | 'duration';
@@ -598,6 +673,7 @@ export interface AdminReader {
   agents(now: number): readonly AdminAgent[];
   approvals(recentLimit?: number): AdminApprovals;
   chat(ref: ChatRef, before?: number): AdminConversation | undefined;
+  chatDetails(ref: ChatRef): Promise<AdminChatDetails | undefined>;
   chats(): readonly AdminChat[];
   globalMemory(): Promise<readonly string[]>;
   messageRaw(ref: ChatRef, seq: number): unknown;

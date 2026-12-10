@@ -537,6 +537,27 @@ export class Gateway {
       store,
       workspace,
       globalMemory: () => this.#memory.globalNotes(),
+      isOwner: (principal) => this.#auth.isOwner(principal),
+      details: {
+        egress: (chat) => this.#execution.egress.domains(chat),
+        packages: (chat) => this.#execution.packages.status(chat),
+        operators: (chat) => {
+          const view = (scope?: ChatRef) =>
+            this.#operators.list(scope).map((grant) => ({
+              target: 'chat' in grant ? 'chat' : grant.user,
+              items: grant.items,
+              ...(grant.system && { system: true }),
+            }));
+          return { global: view(), chat: view(chat) };
+        },
+        memory: async (chat, people) => {
+          const [global, view] = await Promise.all([
+            this.#memory.globalView(),
+            this.#memory.view(chat, people),
+          ]);
+          return { global, ...view };
+        },
+      },
       config: () => this.#runtime.config,
       agentInfo: (id) => this.#runtime.adminAgentInfo(id),
       platforms: () => this.#runtime.adminPlatforms(),
@@ -5351,6 +5372,13 @@ export class Gateway {
     const call = record.continuation;
     let sandboxGrant: LinkedApproval['sandboxGrant'] = result.standing;
     const sandbox = sandboxReview(record);
+    if (sandboxGrant && sandboxGrant !== 'turn' && sandbox)
+      this.#execution.recordStandingApproval(
+        record,
+        sandboxGrant,
+        { adapterId: input.adapterId, userId: input.userId },
+        record.decidedAt ?? Date.now(),
+      );
     if (sandboxGrant && sandboxGrant !== 'turn' && sandbox?.newDomains.length) {
       try {
         this.#execution.egress.grant(
@@ -6533,7 +6561,10 @@ export class Gateway {
           this.#operators.has(chat, message.userId, 'sandbox'));
       await send(
         current()
-          ? await this.#execution.editPackages(chat, args, locale, current)
+          ? await this.#execution.editPackages(chat, args, locale, current, {
+              adapterId: chat.adapterId,
+              userId: message.userId,
+            })
           : m.sandbox.ownerRequired,
       );
       return;

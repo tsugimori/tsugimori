@@ -569,6 +569,28 @@ export interface StoredGrant
   revokedAt: number | null;
 }
 
+/**
+ * Who added a standing grant kept in a workspace file and when: a sandbox
+ * egress domain, a sandbox package, or an /operator grant. `subject` names the
+ * entry, such as `api.github.com`, `apt:ffmpeg` or the operator target.
+ */
+export interface StandingGrantRecord {
+  grantedAt: number;
+  grantedBy: PrincipalRef;
+  kind: 'egress' | 'operator' | 'package';
+  /** `null` for a global grant. */
+  scope: ChatRef | null;
+  subject: string;
+}
+
+/** A person who sent messages in a chat. */
+export interface ChatMember {
+  display: string | null;
+  lastSeen: number | null;
+  messages: number;
+  userId: string;
+}
+
 export interface GrantQuery extends ChatRef {
   action: string;
   grantedBy: string;
@@ -921,7 +943,10 @@ export interface Store {
     threadId: string | null;
   };
   adminChatApprovals(ref: ChatRef, now: number): readonly ApprovalRecord[];
-  adminChatSchedules(ref: ChatRef): readonly ScheduleRecord[];
+  /** People who sent messages in the chat, the most recent first. */
+  adminChatMembers(ref: ChatRef): readonly ChatMember[];
+  /** Active and paused schedules, then the latest `ended` that ended. */
+  adminChatSchedules(ref: ChatRef, ended?: number): readonly ScheduleRecord[];
   adminChatTasks(
     ref: ChatRef,
     page: {
@@ -931,6 +956,8 @@ export interface Store {
     },
   ): (TaskRecord & { sourceSeq: number | null })[];
   adminLastScheduleRun(id: string): number | null;
+  /** When each schedule's latest approved delivery approval was decided. */
+  adminScheduleApprovals(ids: readonly string[]): ReadonlyMap<string, number>;
   adminTaskCounts(
     since: number,
     now: number,
@@ -1298,6 +1325,10 @@ export interface Store {
     spans: TraceSpan[];
     turns: SpeedTurnRecord[];
   };
+  /** The latest record of each standing grant in the scopes; `null` is global. */
+  listStandingGrantRecords(
+    scopes: readonly (ChatRef | null)[],
+  ): StandingGrantRecord[];
   listStickerSets(): StickerSetStatus[];
   listTicketJobs(ticketId: number, running?: boolean): JobRecord[];
   /** Most recently updated first. */
@@ -1409,6 +1440,7 @@ export interface Store {
     threshold: string;
   }): void;
   recordOutbound(message: NewMessage, taskId?: string): number | undefined;
+  recordStandingGrant(record: StandingGrantRecord): void;
   recordUsage(): { bytes: number; oldestFullTaskAt?: number };
   recordUser(
     user: Omit<UserRecord, 'username'> & Partial<Pick<UserRecord, 'username'>>,

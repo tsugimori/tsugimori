@@ -1,6 +1,6 @@
 # @tsugimori/storage-sqlite
 
-`SqliteStore` implements the [`Store` interface](../storage/README.md) on SQLite with Node.js's built-in `node:sqlite` driver and Drizzle ORM. It holds chat history, sessions, tasks and execution records, approvals, grants, schedules, previews, setup runs, and trace spans. This page is for operators who need to know where data lives and how it is kept, and for contributors changing the schema.
+`SqliteStore` implements the [`Store` interface](../storage/README.md) on SQLite with Node.js's built-in `node:sqlite` driver and Drizzle ORM. It holds chat history, sessions, tasks and execution records, approvals, grants, who added each standing grant kept in a workspace file (sandbox domains and packages, /operator grants), schedules, previews, setup runs, and trace spans. This page is for operators who need to know where data lives and how it is kept, and for contributors changing the schema.
 
 ## Where it fits
 

@@ -298,6 +298,35 @@ export class Memory {
     return Buffer.byteLength(bullets(entries)) <= globalBytes ? entries : [];
   }
 
+  /**
+   * A chat's notes and the personal notes of the given people, without their
+   * source tags, for the read-only console view.
+   */
+  async view(chat: ChatRef, people: readonly string[]) {
+    const workdir = await this.#chatDirectory(chat);
+    const read = async (relative?: string) =>
+      workdir
+        ? ((await this.#entries(workdir, relative)) ?? []).map(untag)
+        : [];
+    const [notes, ...personal] = await Promise.all([
+      read(),
+      ...people.map((userId) => read(personFile(userId))),
+    ]);
+    return {
+      chat: notes!,
+      people: new Map(
+        people.map((userId, index) => [userId, personal[index]!]),
+      ),
+    };
+  }
+
+  /** Global notes without their source tags. */
+  async globalView() {
+    return (await this.globalNotes()).map((line) =>
+      line.replace(globalSourceTag, ''),
+    );
+  }
+
   async context(
     chat?: ChatRef,
     people: readonly string[] = [],

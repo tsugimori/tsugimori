@@ -15,6 +15,8 @@ import type {
   AdminWorkspace,
 } from '@tsugimori/plugin-sdk';
 
+import { chatFixtures } from './chat-fixtures.ts';
+
 export const payload =
   '<script>alert(1)</script> "><img src=x onerror=alert(1)>';
 export const now = Date.now();
@@ -139,6 +141,8 @@ const approvals: AdminApprovals = {
       decidedBy: null,
       resource: { type: 'global' },
       args: '{"command":"systemctl status example"}',
+      expiresAt: now + 27 * minute,
+      taskId: 'fixture-running',
     },
     {
       adapterId: dm.adapterId,
@@ -153,6 +157,8 @@ const approvals: AdminApprovals = {
       decidedAt: now - 24 * minute,
       decidedBy: 'example-owner',
       resource: { type: 'global' },
+      expiresAt: null,
+      taskId: 'fixture-dm-0',
     },
   ],
   grants: [
@@ -169,6 +175,12 @@ const approvals: AdminApprovals = {
     },
   ],
 };
+const fixtureOwner = {
+  adapterId: chat.adapterId,
+  userId: 'example-owner',
+  display: '月太',
+  owner: true,
+};
 const schedules: AdminSchedules = {
   schedules: [
     {
@@ -181,6 +193,15 @@ const schedules: AdminSchedules = {
       status: 'active',
       nextDueAt: now + 18 * 60 * minute,
       lastRun: now - 6 * 60 * minute,
+      kind: 'cron',
+      failureReason: null,
+      createdBy: fixtureOwner,
+      deliveryApproval: null,
+      target: {
+        chatId: chat.chatId,
+        threadId: chat.threadId,
+        title: chat.title,
+      },
     },
     {
       adapterId: chat.adapterId,
@@ -191,6 +212,15 @@ const schedules: AdminSchedules = {
       when: '每週一 09:00',
       status: 'active',
       nextDueAt: now + 27 * 60 * minute,
+      kind: 'cron',
+      failureReason: null,
+      createdBy: fixtureOwner,
+      deliveryApproval: null,
+      target: {
+        chatId: chat.chatId,
+        threadId: chat.threadId,
+        title: chat.title,
+      },
     },
     {
       adapterId: chat.adapterId,
@@ -201,6 +231,15 @@ const schedules: AdminSchedules = {
       when: 'gateway 啟動完成後',
       status: 'active',
       nextDueAt: null,
+      kind: 'condition',
+      failureReason: null,
+      createdBy: fixtureOwner,
+      deliveryApproval: null,
+      target: {
+        chatId: chat.chatId,
+        threadId: chat.threadId,
+        title: chat.title,
+      },
     },
   ],
 };
@@ -650,6 +689,7 @@ const memoryTask: AdminTask = {
   status: 'completed',
   tools: [],
 };
+const rooms = chatFixtures(now);
 const allTasks = [
   ...mainConversation.tasks,
   queuedTask,
@@ -657,6 +697,7 @@ const allTasks = [
   silentTask,
   memoryTask,
   prunedTask,
+  ...rooms.tasks,
 ];
 function record(current: AdminTask): AdminTaskRecord {
   const start = current.startedAt ?? current.createdAt;
@@ -911,10 +952,12 @@ const chatKey = ({
 }) => JSON.stringify([adapterId, chatId]);
 const summaries = allTasks.map((current, index): AdminTaskSummary => {
   const room =
-    allChats.find((room) => chatKey(room) === chatKey(current)) ?? chat;
-  const source = mainConversation.messages.find(
-    ({ seq }) => seq === current.sourceSeq,
-  );
+    [...rooms.chats, ...allChats].find(
+      (room) => chatKey(room) === chatKey(current),
+    ) ?? chat;
+  const source = (
+    rooms.conversation(current.chatId)?.messages ?? mainConversation.messages
+  ).find(({ seq }) => seq === current.sourceSeq);
   return {
     adapterId: current.adapterId,
     chatId: current.chatId,
@@ -988,6 +1031,10 @@ export function createFixtureReader(empty = false) {
     agents: () => (empty ? [] : agents),
     approvals: () => (empty ? { approvals: [], grants: [] } : approvals),
     chat(ref, before) {
+      const designed = empty
+        ? undefined
+        : rooms.conversation(ref.chatId, before);
+      if (designed) return designed;
       const room = empty
         ? undefined
         : allChats.find((item) => chatKey(item) === chatKey(ref));
@@ -1014,7 +1061,25 @@ export function createFixtureReader(empty = false) {
         };
       return mainConversation;
     },
-    chats: () => (empty ? [] : allChats),
+    chats: () =>
+      empty
+        ? []
+        : [...rooms.chats, ...allChats].sort(
+            (a, b) => (b.lastActivity ?? 0) - (a.lastActivity ?? 0),
+          ),
+    chatDetails: async (ref) => {
+      if (empty) return;
+      const designed = rooms.details(ref.chatId);
+      if (designed) return designed;
+      if (!allChats.some((room) => chatKey(room) === chatKey(ref))) return;
+      return {
+        allowlisted: true,
+        grants: [],
+        members: [],
+        memory: { chat: [], global: [] },
+        unreadable: [],
+      };
+    },
     messageRaw: () => ({
       payload,
       message: {
@@ -1071,6 +1136,9 @@ export function createFixtureReader(empty = false) {
         : summaries
             .filter(
               (row) =>
+                // The chat page's rooms list their tasks only in their own tab.
+                (filter.chat !== undefined ||
+                  !rooms.tasks.some(({ id }) => id === row.id)) &&
                 (!filter.agent || row.agentId === filter.agent) &&
                 (!filter.chat || row.chatKey === chatKey(filter.chat)) &&
                 (!filter.platform || row.platform === filter.platform) &&
