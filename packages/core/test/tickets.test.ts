@@ -1363,7 +1363,7 @@ test('the agent decides for the owner, asks only in six categories with its prop
     'You are the owner’s decider for this work. Decide the questions of lead agents, the points a lead’s report leaves for someone to decide, and your own doubts yourself, from the owner’s goal (the opening section of the ticket’s requirements), earlier decisions and the project’s principles.',
     'Log each such decision with ticket.decide with autonomous: true; it counts without the owner confirming it and does not hold up work.',
     'check whether what already exists, used within your own role, meets the need',
-    'Ask the owner only in these categories, and give the category with each question: irreversible',
+    'Ask the owner only in these categories, and give the category with each question: irreversible (doing it loses something that cannot be got back',
     'cost (it costs money), security (permissions and security, including privacy boundaries and new external dependencies) and deviation (going on needs deviating from a decision the owner made): for these the work waits for the answer.',
     'no_direction (a user-visible choice that the owner’s goal and earlier decisions do not settle): the work goes on with your proposal',
     'missing_info (information only the owner has, or an action only the owner can take; say in checked what you already looked at): the work that does not depend on it goes on.',
@@ -1428,6 +1428,63 @@ test('the agent decides for the owner, asks only in six categories with its prop
   assert.match(
     description('job.escalate'),
     /only in a category that holds up the work \(irreversible, cost, security, deviation\) or for missing_info[\s\S]*no_direction is refused/u,
+  );
+});
+
+test('in the work chat only ticket.ask asks the owner, the general guideline stays the same in every chat, and irreversible means loss', async (t) => {
+  const f = await ticketsFixture(t);
+  const stable = (request: AgentRequest) =>
+    request.context
+      .filter(({ scope, source }) => scope === 'stable' && source === 'system')
+      .map(({ content }) => content);
+  const general = (request: AgentRequest) =>
+    stable(request).find((content) =>
+      content.includes('If a further step seems useful'),
+    );
+  const ticketOnly =
+    'In this chat, ticket.ask is the only way to put a decision to the owner: your reply does not ask the owner a question or for agreement. A next step outside the categories for the owner is your decision: do it and report what you did.';
+  const irreversible =
+    'irreversible (doing it loses something that cannot be got back, such as unpushed changes, an external message already sent or deleted data; an action that can be redone or undone without loss is not irreversible)';
+  // An ordinary chat in chat mode.
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const ordinary = f.turns.at(-1)!;
+  // The ticket's work chat.
+  await f.send('m2', 'continue', {
+    replyTo: { id: f.sent('m1').at(-1)!.messageId },
+    repliesToBot: true,
+  });
+  await f.settled();
+  const work = f.turns.at(-1)!;
+  assert.equal(header(work)?.id, 1);
+  // The general guideline is one shared text, so the fixed start of the
+  // context does not fork between chats; ticket guidance takes precedence.
+  assert.ok(general(ordinary));
+  assert.equal(general(work), general(ordinary));
+  assert.match(
+    general(work)!,
+    /If a further step seems useful, ask one short question and wait for the requester to agree, unless ticket guidance makes the decision yours\./u,
+  );
+  const joined = (request: AgentRequest) => stable(request).join('\n');
+  assert.ok(joined(work).includes(ticketOnly));
+  // The ordinary chat keeps asking before a further step.
+  assert.ok(!joined(ordinary).includes(ticketOnly));
+  // The category rule carries the definition everywhere and keeps every
+  // category the owner is asked in.
+  for (const request of [ordinary, work]) {
+    assert.ok(joined(request).includes(irreversible));
+    assert.ok(
+      !joined(request).includes('irreversible (an irreversible action)'),
+    );
+    assert.match(
+      joined(request),
+      /cost \(it costs money\), security \(permissions and security[\s\S]*deviation \(going on needs deviating from a decision the owner made\): for these the work waits for the answer\./u,
+    );
+  }
+  // The ticket.ask sentence is rewritten, not repeated.
+  assert.equal(
+    joined(work).split('use ticket.ask with one question per point').length,
+    2,
   );
 });
 
