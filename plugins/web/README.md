@@ -2,7 +2,7 @@
 
 The web plugin serves the admin console and a JSON API on loopback. The console shows the workspace overview, the task list and each task's full record, and development work: tickets with their conversation, requirements versions, decisions, plans, runner jobs and delivery, and the questions that wait for the owner. The owner can answer those questions and continue a ticket's conversation from it. The console uses the workspace locale and time zone and shows the optional top-level `name` in the header.
 
-The console also shows the chats (`/chats`) with each conversation and its details. The earlier pages for approvals and schedules are being rebuilt on the new console (#103); until then their data stays available through the [read API](#api).
+The console also shows the chats (`/chats`) with each conversation and its details, the runner jobs (`/jobs`) and the runners (`/runners`). A chat's pending approvals, schedules and standing grants are in its details column; there is no separate approvals or schedules page. The owner can decide approvals, manage schedules, revoke grants, change the allowlist, re-trigger a message and send a command as a member from the chat page; see [Chat writes](#chat-writes).
 
 ## Requirements
 
