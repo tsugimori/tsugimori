@@ -234,6 +234,8 @@ Declare only what the adapter implements in `capabilities`, with positive byte l
 
 The gateway discovers `deleteMessage`, `editMessage`, `updateChoices`, `typing`, and `setPresence` through the methods themselves. Stop typing when its signal aborts.
 
+Implement `contactLink()` to return a public link that opens a direct chat with the bot, and `messageLink({ chatId, messageId, threadId })` to return a link that opens a chat, or one message in it, for members of that chat. Take the same native address and message ID the adapter sends to, and return `undefined` where the platform has no such link, such as a private chat.
+
 ### Sticker descriptions
 
 The gateway describes received stickers once and reuses the description. Two optional methods tell it which stickers it may share across chats:

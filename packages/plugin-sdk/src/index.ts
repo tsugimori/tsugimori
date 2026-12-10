@@ -606,6 +606,17 @@ export interface PlatformAdapter {
   kind: string;
   readonly login?: 'signed-in' | 'required';
   /**
+   * A link that opens a chat, or one message in it when `messageId` is given,
+   * on the platform, for people who are members of the chat. Returns
+   * undefined when the platform cannot link to it, such as a private chat.
+   * Takes the native address and message ID the adapter sends to.
+   */
+  messageLink?(target: {
+    chatId: string;
+    messageId?: string;
+    threadId?: string;
+  }): string | undefined;
+  /**
    * The ID of a received sticker whose image is the same in every chat and can
    * be fetched apart from the conversation. The gateway caches its description
    * under this ID across chats.
@@ -2109,6 +2120,8 @@ export interface PluginDefinition {
 export function definePlugin(plugin: PluginDefinition): PluginDefinition {
   return plugin;
 }
+
+export type * from './develop.ts';
 
 export type {
   AdminAgent,
