@@ -271,7 +271,7 @@ function lines(text: string | undefined) {
   return text?.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 }
 
-function unifiedDiff(
+export function unifiedDiff(
   path: string,
   previous: string | undefined,
   text: string | undefined,

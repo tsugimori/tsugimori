@@ -845,6 +845,8 @@ export class Gateway {
       cancel: (job, options) => this.#runners.cancel(job, options),
       isOwner: (principal) => this.#auth.isOwner(principal),
       pause: (job, reason) => this.#runners.pause(job, reason),
+      supplement: (job, supplement) =>
+        this.#runners.supplement(job, supplement),
       summaries: () => this.#runners.summaries(),
     });
     this.#projects = new Projects({
@@ -864,9 +866,7 @@ export class Gateway {
           return adapter && id !== workAdapterId ? [adapter] : [];
         }),
       auth: this.#auth,
-      // A job voided by new requirements does not wake the chat: the agent
-      // that wrote them gets the job in the tool result.
-      cancelJob: (id) => this.#jobs.cancel(id, { wake: false }),
+      supplementJob: (id, text, data) => this.#jobs.supplement(id, text, data),
       pauseJob: (id, reason) => this.#jobs.pause(id, reason),
       invalidateSessions: (chat) => this.#tasks.invalidateSession(chat),
       config: () => this.#runtime.config,

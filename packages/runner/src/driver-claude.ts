@@ -14,13 +14,14 @@ import { randomUUID } from 'node:crypto';
 import {
   mkdir,
   open,
+  readdir,
   readFile,
   rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { Backend } from './backends.ts';
 import type { JobIdentity } from './commit-identity.ts';
@@ -44,6 +45,12 @@ import {
   remoteContains,
   removeWorktree,
 } from './git.ts';
+import {
+  supplementFile,
+  supplementPaths,
+  type SupplementTaken,
+  takeSupplements,
+} from './lead-hook.ts';
 import { errorDetail } from './redact.ts';
 import { leadRules } from './rules.ts';
 
@@ -53,11 +60,15 @@ import { leadRules } from './rules.ts';
  * or pull request descriptions, since the work is delivered as the owner's.
  * A `PreToolUse` hook refuses every tool call while the job's `pause` file
  * exists (exit status 2 blocks the call and hands stderr to the agent), so a
- * paused lead stops at its next tool call and ends its turn. Passed inline,
- * so a job that was already running picks them up on its next turn.
+ * paused lead stops at its next tool call and ends its turn. A
+ * `PostToolUse` hook hands the lead the job's waiting supplements at the end
+ * of its next own tool call (`lead-hook`); while none waits it only runs the
+ * shell's `test`. Passed inline, so a job that was already running picks
+ * them up on its next turn.
  */
-export function leadSettings(dir: string) {
+export function leadSettings(dir: string, hook: string) {
   const pause = shellQuote(join(dir, 'pause'));
+  const pending = shellQuote(join(dir, supplementPaths.pending));
   return {
     attribution: { commit: '', pr: '', sessionUrl: false },
     hooks: {
@@ -72,9 +83,35 @@ export function leadSettings(dir: string) {
           ],
         },
       ],
+      PostToolUse: [
+        {
+          matcher: '*',
+          hooks: [
+            {
+              type: 'command',
+              command: `set -- ${pending}/*.md; test -e "$1" || exit 0; exec node ${shellQuote(hook)} ${shellQuote(dir)}`,
+            },
+          ],
+        },
+      ],
     },
   };
 }
+
+/** The lead hook helper next to the job's MCP helper (`job-mcp.(ts|js)`). */
+export function leadHookPath(mcpHelper: string) {
+  return join(
+    dirname(mcpHelper),
+    basename(mcpHelper).replace(/^job-mcp/u, 'lead-hook'),
+  );
+}
+
+/**
+ * What the lead reads before a supplement's text, so it knows what to do
+ * with it also in a job whose rules predate supplements.
+ */
+export const supplementHeader =
+  '[Supplement from Tsugimori, sent while you work; not an answer to a question of yours] Adjust your work to it in this session: stop or redirect subagents whose work it changes, decide what of the work so far to keep, change or undo, report in one `progress` line what you received and how you adjust, and cover it in your final report. The supplement:';
 
 /** Follows the pause reason in what the hook tells a paused lead. */
 export const pauseInstruction =
@@ -155,6 +192,13 @@ export interface JobMeta {
   /** When the runner started the job; its own commits are from then on. */
   startedAt?: number;
   state: RunnerJobState;
+  /** How far `supplements.jsonl` has been read. */
+  supplementOffset?: number;
+  /**
+   * Supplements the runner accepted and has not reported as delivered yet,
+   * by ID, with when it accepted each.
+   */
+  supplements?: Record<string, number>;
   tree?: string;
   turn: number;
   /** The last assistant text and the turn result, for the summary. */
@@ -657,7 +701,12 @@ export class ClaudeJob {
     );
   }
 
-  async #startTurn(prompt: string) {
+  /**
+   * Starts the next turn with `prompt` and every supplement still waiting.
+   * `keepRounds` keeps the ended turn's result for the report, for a turn
+   * that only hands over supplements.
+   */
+  async #startTurn(prompt: string, { keepRounds = false } = {}) {
     // Later turns see the current base, so the lead can rebase onto it.
     if (this.meta.turn > 0) await this.#reclaim();
     if (this.meta.turn > 0 && this.meta.mirror && this.meta.dispatch.repo)
@@ -673,13 +722,19 @@ export class ClaudeJob {
       );
     this.meta.turn += 1;
     delete this.meta.question;
+    if (keepRounds && this.meta.turnResult)
+      this.#keepRound(this.meta.turnResult.text);
+    else delete this.meta.earlierRounds;
     delete this.meta.turnResult;
-    delete this.meta.earlierRounds;
     delete this.meta.rateLimitResetAt;
     const turn = this.meta.turn;
     await this.#writeMcpConfig();
     const promptFile = join(this.#dir, `turn-${turn}.md`);
-    await writeFile(promptFile, prompt);
+    const supplements = takeSupplements(this.#dir, () => this.#now());
+    await writeFile(
+      promptFile,
+      [prompt, ...supplements].filter(Boolean).join('\n\n'),
+    );
     await rm(join(this.#dir, `exit-${turn}`), { force: true });
     const dir = shellQuote(this.#dir);
     const model = this.meta.dispatch.agent.model ?? this.#deps.model;
@@ -691,7 +746,7 @@ export class ClaudeJob {
       '--dangerously-skip-permissions',
       `--append-system-prompt "$(cat ${dir}/rules.md)"`,
       `--mcp-config ${dir}/mcp.json`,
-      `--settings ${shellQuote(JSON.stringify(leadSettings(this.#dir)))}`,
+      `--settings ${shellQuote(JSON.stringify(leadSettings(this.#dir, leadHookPath(this.#deps.mcpHelper))))}`,
       ...(model ? [`--model ${shellQuote(model)}`] : []),
       ...(this.meta.sessionId
         ? [`--resume ${shellQuote(this.meta.sessionId)}`]
@@ -846,6 +901,51 @@ export class ClaudeJob {
         };
     }
     this.meta.mcpOffset = mcp.offset;
+    await this.#readSupplements();
+  }
+
+  /** Reports the supplements the lead got since the last read. */
+  async #readSupplements() {
+    const log = await this.#readNew(
+      supplementPaths.log,
+      this.meta.supplementOffset ?? 0,
+    );
+    for (const raw of log.lines) {
+      let entry: SupplementTaken;
+      try {
+        entry = JSON.parse(raw) as SupplementTaken;
+      } catch {
+        continue;
+      }
+      const acceptedAt = this.meta.supplements?.[entry.id];
+      if (acceptedAt === undefined) continue;
+      delete this.meta.supplements![entry.id];
+      const delayMs = Math.max(0, entry.at - acceptedAt);
+      this.#deps.log('info', 'runner.supplement_delivered', {
+        jobId: this.id,
+        supplementId: entry.id,
+        delayMs,
+      });
+      await this.#deps.emit({
+        type: 'job.supplement',
+        jobId: this.id,
+        supplementId: entry.id,
+        delayMs,
+      });
+    }
+    this.meta.supplementOffset = log.offset;
+  }
+
+  /** Whether supplements wait that the lead has not got yet. */
+  async #supplementsWaiting() {
+    try {
+      return (await readdir(join(this.#dir, supplementPaths.pending))).some(
+        (name) => name.endsWith('.md'),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
   }
 
   /** Keeps the result of the round a new result follows, for the report. */
@@ -1161,6 +1261,13 @@ export class ClaudeJob {
       );
       return;
     }
+    // Supplements that came after the lead's last tool call go on in the
+    // same session instead of being left behind by a finished job.
+    if (!turnResult.isError && (await this.#supplementsWaiting())) {
+      this.#deps.log('info', 'runner.supplement_turn', { jobId: this.id });
+      await this.#startTurn('', { keepRounds: true });
+      return;
+    }
     if (turnResult.isError) {
       await this.#finish('failed', {
         code: 'agent_failed',
@@ -1231,6 +1338,44 @@ export class ClaudeJob {
       this.meta.pause = reason;
       await this.save();
       this.#deps.log('info', 'runner.job_paused', { jobId: this.id, reason });
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /**
+   * Stores a supplement (`job.supplement`) for the lead of this unfinished
+   * job: its hook hands it over at the end of the lead's next own tool call,
+   * or the next turn's prompt carries it. Refused with `job_finished` once
+   * the job has ended.
+   */
+  async supplement(supplementId: string, text: string) {
+    while (this.#busy) await new Promise((resolve) => setTimeout(resolve, 100));
+    this.#busy = true;
+    try {
+      if (isFinalState(this.meta.state))
+        throw Object.assign(new Error('The job has ended'), {
+          code: 'job_finished',
+        });
+      const supplements = (this.meta.supplements ??= {});
+      // A request the gateway sends again keeps the first one.
+      if (supplements[supplementId] !== undefined) return;
+      const at = this.#now();
+      // Recorded first, so the delivery the hook logs always finds it.
+      supplements[supplementId] = at;
+      await this.save();
+      const pending = join(this.#dir, supplementPaths.pending);
+      await mkdir(pending, { recursive: true });
+      const name = supplementFile(at, supplementId);
+      // Written beside the directory first, so the hook never reads half.
+      const temporary = join(this.#dir, `${name}.tmp`);
+      await writeFile(temporary, `${supplementHeader}\n\n${text}`);
+      await rename(temporary, join(pending, name));
+      this.#deps.log('info', 'runner.supplement_accepted', {
+        jobId: this.id,
+        supplementId,
+        state: this.meta.state,
+      });
     } finally {
       this.#busy = false;
     }

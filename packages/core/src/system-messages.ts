@@ -380,6 +380,10 @@ const messages = {
           : `Job ${c(id)} belongs to ticket #${ticket}, and a continue job stays on it. Leave out ticket, or start a new job for the other ticket.`,
       notWaiting: (id: string, status: string) =>
         `Job ${c(id)} has no open question (status ${status}).`,
+      jobEnded: (id: string, status: string) =>
+        `Job ${c(id)} has ended (status ${status}), so the supplement was not delivered. Start a job with continue: ${id} to give it to the same lead.`,
+      supplementNeedsUpdate: (runner: string) =>
+        `Runner ${c(runner)} runs an older version that cannot take a supplement for a running job. It updates once its jobs have finished; until then wait for the job to end and continue it, or cancel it and continue it.`,
       notRunnerJob: (id: string) => `Job ${c(id)} is not a runner job.`,
       runnerOffline: (id: string) =>
         `Runner ${c(id)} is not connected, so this cannot reach it now.`,
@@ -1171,6 +1175,10 @@ const messages = {
           : `工作 ${c(id)} 屬於工單 #${ticket}，接續的工作也留在這張工單。請拿掉 ticket，或為另一張工單開新的工作。`,
       notWaiting: (id: string, status: string) =>
         `工作 ${c(id)} 沒有待回答的問題（狀態 ${status}）。`,
+      jobEnded: (id: string, status: string) =>
+        `工作 ${c(id)} 已結束（狀態 ${status}），補充沒有送到。請用 continue: ${id} 開新工作，交給同一個 lead。`,
+      supplementNeedsUpdate: (runner: string) =>
+        `執行器 ${c(runner)} 需要更新，舊版收不到執行中工作的補充；它會在工作做完後更新。在那之前請等工作結束再 continue，或取消後 continue。`,
       notRunnerJob: (id: string) => `工作 ${c(id)} 不是執行器工作。`,
       runnerOffline: (id: string) => `執行器 ${c(id)} 未連線，目前無法送達。`,
       execOwnerOnly: '只有 owner 能叫我經 runner ssh 到別台。',

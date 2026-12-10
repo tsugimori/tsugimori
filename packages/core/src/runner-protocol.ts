@@ -7,13 +7,15 @@
 /**
  * Bumped whenever a message changes incompatibly or a new request is added.
  * 2 added `runner.exec`; the gateway refuses it on an older runner. 3 added
- * `job.pause`.
+ * `job.pause`. 4 added `job.supplement`.
  */
-export const runnerProtocol = 3;
+export const runnerProtocol = 4;
 /** The first protocol whose runners answer `runner.exec`. */
 export const runnerExecProtocol = 2;
 /** The first protocol whose runners answer `job.pause`. */
 export const runnerPauseProtocol = 3;
+/** The first protocol whose runners answer `job.supplement`. */
+export const runnerSupplementProtocol = 4;
 /** The oldest runner protocol the gateway still accepts. */
 export const minRunnerProtocol = 1;
 
@@ -365,6 +367,12 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
   | ({ type: 'job.result' } & RunnerJobResultMessage)
   | ({ type: 'job.error' } & RunnerError)
   | { sessionId: string; type: 'job.session' }
+  /**
+   * The lead got a supplement (`job.supplement`): in the session at the end
+   * of one of its own tool calls, or with the prompt of its next turn.
+   * `delayMs` runs from when the runner accepted it.
+   */
+  | { delayMs: number; supplementId: string; type: 'job.supplement' }
 );
 
 /**
@@ -539,6 +547,22 @@ export type GatewayMessage =
       reason: string;
       requestId: string;
       type: 'job.pause';
+    }
+  /**
+   * Hands the lead of an unfinished job more information without stopping
+   * it: the lead gets `text` at the end of its next own tool call, or with
+   * the prompt of its next turn when the current one ends first, as when it
+   * waits for an answer or a usage limit. Answered with `done` once the
+   * runner has stored it, and the runner reports `job.supplement` when the
+   * lead got it; a job that has ended, or that this runner does not have,
+   * is refused with `job_finished`.
+   */
+  | {
+      jobId: string;
+      requestId: string;
+      supplementId: string;
+      text: string;
+      type: 'job.supplement';
     }
   | {
       jobId: string;

@@ -2029,7 +2029,14 @@ export type JobEventKind =
    * `jobQueueLimits.wakeAfterMs`, or another job of the chat had, for the
    * same cause (`data.messageId`, `data.cause`).
    */
-  | 'queue_wake';
+  | 'queue_wake'
+  /**
+   * The gateway handed the lead a supplement (`data.supplementId`, `data.via`
+   * and, for a requirements version, `data.requirements`).
+   */
+  | 'supplement'
+  /** The lead got a supplement (`data.supplementId`, `data.delayMs`). */
+  | 'supplement_delivered';
 
 /**
  * One step of a job. Runner events use the runner's sequence number; gateway

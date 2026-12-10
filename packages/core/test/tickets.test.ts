@@ -18,12 +18,13 @@ import type { GitRunner } from '../src/projects.ts';
 
 import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
-import { ticketJobContext } from '../src/runner-tools.ts';
+import { RunnerHub } from '../src/runners.ts';
 import { questionsMessage, ticketMessages } from '../src/ticket-messages.ts';
 import {
   isAck,
   isBlanketAnswer,
   startOfLocalDay,
+  ticketJobContext,
   ticketWorkGuidance,
 } from '../src/tickets.ts';
 import { mirrorId } from '../src/work-adapter.ts';
@@ -1839,7 +1840,7 @@ test('the agent’s guidance says how to write the opening section and the fixed
     'The body also has these fixed headings, in the workspace language: “Can what exists do it?” or “用現有的東西能不能做到”, which ticket.artifact writes from whyNotExisting when adds lists something; “Behavior that must not change” or “不能被動到的行為” when the requirements change an existing flow',
     '“Premises for the lead to check” or “給 lead 先查的前提”, one entry per premise you did not check against the code, each saying which requirements change if it does not hold;',
     'right after the opening section, “Root cause” or “根因” when the pain point is a correction of you, an error or failure someone reported, or a message saying your approach is wrong, also when the fix adds a feature (not for a new request the owner raised on their own): the mechanism that made it happen and the other situations the same mechanism causes. The approach then changes that mechanism, not the triggering case’s specific action or value, nor an allowlist of chats.',
-    'Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; continue each with a new version and continueJob, or cancel it, and say which in the chat.',
+    'Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; write a new version and answer each with job.reply, which carries it, or cancel it, and say which in the chat. Review results for a job that is running go to it with job.reply as a supplement.',
     'your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner.',
   ];
   const guided = () => rules.every((rule) => hasBlock(f.turns.at(-1)!, rule));
@@ -5555,7 +5556,7 @@ const savedRunner = (id: string) => ({
   capabilities: null,
 });
 
-test('a job voided by new requirements ends without waking the chat', async (t) => {
+test('a new requirements version cancels no job: a query gets nothing, and change jobs get it or are reported', async (t) => {
   const f = await ticketsFixture(t);
   f.store.saveRunner(savedRunner('box'));
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
@@ -5579,39 +5580,7 @@ test('a job voided by new requirements ends without waking the chat', async (t) 
     { jobs: [{ label: 'deploy', prompt: 'Check the deploy', query: true }] },
     inTicket,
   )) as { jobs: { jobId?: string }[] };
-  const jobId = result.jobs[0]!.jobId!;
-  const voided = (await f.rewrite(
-    'm4',
-    {
-      ticket: 1,
-      kind: 'requirements',
-      ...opening,
-      title: 'Scope',
-      body: '- two',
-    },
-    inTicket,
-  )) as { voidedJobs?: string[] };
-  assert.deepEqual(voided.voidedJobs, [jobId]);
-  await until(t, () => f.store.getJob(jobId)?.status === 'cancelled');
-  // The end is recorded as silent, so a late result does not wake either.
-  assert.equal(
-    f.store.jobEvents(jobId, { kinds: ['state'] }).at(-1)?.data?.silent,
-    true,
-  );
-});
-
-test('requirements rewritten for a lead’s findings keep that lead’s job; other jobs are still voided', async (t) => {
-  const f = await ticketsFixture(t);
-  f.store.saveRunner(savedRunner('box'));
-  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Deploy' });
-  await f.settled();
-  await f.rewrite('m2', {
-    ticket: 1,
-    kind: 'requirements',
-    ...opening,
-    title: 'Scope',
-    body: '- one\n- two',
-  });
+  const query = result.jobs[0]!.jobId!;
   const job = (status: 'running' | 'waiting_input') => {
     const record = newJobRecord({
       ...chat,
@@ -5626,40 +5595,140 @@ test('requirements rewritten for a lead’s findings keep that lead’s job; oth
     f.store.createJob(record, { chat: 10, total: 10 });
     return record.id;
   };
-  const lead = job('waiting_input');
-  const other = job('running');
-  // Only a waiting runner job of the ticket can go on.
-  const refused = await f.rewrite('m3', {
-    ticket: 1,
-    kind: 'requirements',
-    ...opening,
-    title: 'Scope',
-    body: '- one',
-    continueJob: other,
-  });
+  const waiting = job('waiting_input');
+  const running = job('running');
+  const before = f.store.getJob(query)!.status;
+  const written = (await f.rewrite(
+    'm4',
+    {
+      ticket: 1,
+      kind: 'requirements',
+      ...opening,
+      title: 'Scope',
+      body: '- two',
+    },
+    inTicket,
+  )) as {
+    jobs?: { jobId: string; note: string; supplement: string }[];
+    voidedJobs?: unknown;
+  };
+  assert.equal(written.voidedJobs, undefined);
+  // The runner is not connected here, which the result says.
+  const outcome = (id: string) =>
+    written.jobs?.find(({ jobId }) => jobId === id);
+  assert.equal(written.jobs?.length, 2);
+  assert.equal(outcome(waiting)?.supplement, 'with_answer');
+  assert.equal(outcome(running)?.supplement, 'offline');
   assert.match(
-    String(refused.error),
-    /continueJob must name a runner job of #1 that waits for your answer/u,
+    outcome(running)!.note,
+    /Not sent: its runner is not connected\. Send it with job\.reply/u,
   );
-  assert.equal(f.store.ticketArtifacts(1).length, 1);
-  const written = await f.rewrite('m4', {
-    ticket: 1,
-    kind: 'requirements',
-    ...opening,
-    title: 'Scope',
-    body: '- one',
-    continueJob: lead.slice(0, 8),
+  await f.settled();
+  assert.equal(f.store.getJob(query)?.status, before);
+  assert.equal(f.store.getJob(waiting)?.status, 'waiting_input');
+  assert.equal(f.store.getJob(running)?.status, 'running');
+  const [event] = f.store.ticketEvents({
+    ticketId: 1,
+    kind: 'jobs_supplemented',
   });
-  assert.deepEqual(written.voidedJobs, [other]);
-  await until(t, () => f.store.getJob(other)?.status === 'cancelled');
-  assert.equal(f.store.getJob(lead)?.status, 'waiting_input');
-  // The guidance gives the lead's findings these ways on.
+  assert.equal(event?.data?.version, 2);
+  assert.equal(event?.data?.sent, 0);
+  assert.deepEqual(
+    f.store.ticketEvents({ ticketId: 1, kind: 'jobs_voided' }),
+    [],
+  );
+  // The guidance sends answers and corrections to running jobs.
   assert.ok(
     hasBlock(
       f.turns.at(-1)!,
-      'When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
+      'While a job runs, send the owner’s new answers, corrections and review results to it with job.reply as a supplement instead of cancelling and starting it again; cancel and continue it only when a supplement makes the work in progress entirely void.',
     ),
   );
+  assert.ok(
+    hasBlock(
+      f.turns.at(-1)!,
+      'When its findings make you rewrite the requirements, write the new version, then answer with job.reply, which carries it to the same lead.',
+    ),
+  );
+});
+
+test('a running change job gets a new requirements version with the changes from its own as a supplement, once', async (t) => {
+  const f = await ticketsFixture(t);
+  const sent: { jobId: string; text: string }[] = [];
+  t.mock.method(
+    RunnerHub.prototype,
+    'supplement',
+    async (job: { id: string }, { text }: { text: string }) => {
+      sent.push({ jobId: job.id, text });
+      return 'sent' as const;
+    },
+  );
+  f.store.saveRunner(savedRunner('box'));
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  await f.rewrite('m2', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: '- one\n- two',
+  });
+  const record = newJobRecord({
+    ...chat,
+    label: 'build',
+    provider: 'runner',
+    runnerId: 'box',
+    startedAt: Date.now(),
+    status: 'running',
+    ticketId: 1,
+    userId: 'owner',
+    request: {
+      agent: 'claude',
+      base: 'main',
+      branch: 'tsugimori/1-x',
+      continue: null,
+      delivery: 'pr',
+      isolated: false,
+      model: null,
+      prompt: `Build it\n\n${ticketJobContext(f.store, f.store.getTicket(1)!)}`,
+      query: false,
+      repo: 'https://example.com/app.git',
+    },
+  });
+  f.store.createJob(record, { chat: 10, total: 10 });
+  const written = (await f.rewrite('m3', {
+    ticket: 1,
+    kind: 'requirements',
+    ...opening,
+    title: 'Export',
+    body: '- one\n- three',
+  })) as { jobs?: { jobId: string; supplement: string }[] };
+  assert.deepEqual(written.jobs, [
+    {
+      jobId: record.id,
+      supplement: 'sent',
+      note: 'Sent as a supplement: the lead gets it at the end of its next tool call and goes on in the same session.',
+    },
+  ]);
+  assert.equal(sent.length, 1);
+  assert.match(
+    sent[0]!.text,
+    /^Requirements v2 of #1 replace v1, which you work from\. Decide what of your work so far to keep, change or undo, and list it in your report\.\n\nChanges from v1:\n```diff\n[\s\S]*-- two\n\+- three\n[\s\S]*```\n\n# Ticket #1: Export\n[\s\S]*## Requirements v2: Export/u,
+  );
+  assert.equal(f.store.getJob(record.id)?.status, 'running');
+  const [recorded] = f.store.jobEvents(record.id, { kinds: ['supplement'] });
+  assert.equal(recorded?.data?.requirements, 2);
+  assert.equal(
+    f.store.ticketEvents({ ticketId: 1, kind: 'jobs_supplemented' })[0]?.data
+      ?.sent,
+    1,
+  );
+  // The lead has v2 now: an answer does not carry it again.
+  const reply = (await f.call('m4', 'job.reply', {
+    replies: [{ jobId: record.id, text: 'Use blue.' }],
+  })) as { replies: { supplemented?: boolean }[] };
+  assert.equal(reply.replies[0]?.supplemented, true);
+  assert.equal(sent[1]?.text, 'Use blue.');
 });
 
 /** The body of the latest requirements version of #1. */
@@ -5764,7 +5833,13 @@ test('a turn whose read requirements another turn replaced is refused with the l
     inGroup,
   );
   assert.equal(second!.version, 2);
-  await until(t, () => f.store.getJob(job)?.status === 'cancelled');
+  await until(
+    t,
+    () =>
+      f.store.ticketEvents({ ticketId: 1, kind: 'jobs_supplemented' })
+        .length === 1,
+  );
+  assert.equal(f.store.getJob(job)?.status, 'running');
   const job2 = newJobRecord({
     ...chat,
     label: 'running',
@@ -5788,20 +5863,23 @@ test('a turn whose read requirements another turn replaced is refused with the l
     kind: 'requirements',
     written: false,
     reason:
-      'Not written: this turn read v1, and v2 was written since. Nothing was voided or reviewed. Merge this turn’s changes into v2 below and write again.',
+      'Not written: this turn read v1, and v2 was written since. Nothing was sent to jobs or reviewed. Merge this turn’s changes into v2 below and write again.',
     latest: { version: 2, title: 'Export', body: latestBody(f) },
   });
   assert.match(latestBody(f), /Two\./u);
   assert.deepEqual(versions(), [1, 2]);
   assert.equal(f.store.getJob(job2.id)?.status, 'running');
   assert.equal(
-    f.store.ticketEvents({ ticketId: 1, kind: 'jobs_voided' }).length,
+    f.store.ticketEvents({ ticketId: 1, kind: 'jobs_supplemented' }).length,
     1,
   );
   // The refused result counts as reading v2, so writing again succeeds.
   const written = await a.run('ticket.artifact', requirements('Two, changed.'));
   assert.equal(written.version, 3);
-  assert.deepEqual(written.voidedJobs, [job2.id]);
+  assert.deepEqual(
+    (written.jobs as { jobId: string }[]).map(({ jobId }) => jobId).sort(),
+    [job, job2.id].sort(),
+  );
   assert.deepEqual(versions(), [1, 2, 3]);
   // Only the written version was reviewed.
   await until(t, () => reviewEvents(f, 1).length === 3);
@@ -5819,7 +5897,7 @@ test('a turn that has not read a ticket’s requirements cannot write a new vers
   assert.equal(refused.written, false);
   assert.equal(
     refused.reason,
-    'Not written: this turn has not read the requirements of this ticket. Nothing was voided or reviewed. Merge this turn’s changes into v1 below and write again.',
+    'Not written: this turn has not read the requirements of this ticket. Nothing was sent to jobs or reviewed. Merge this turn’s changes into v1 below and write again.',
   );
   assert.deepEqual(refused.latest, {
     version: 1,
@@ -5874,8 +5952,13 @@ test('a turn writes requirements twice in a row, and other artifacts without rea
     ],
   );
   assert.deepEqual(versions(), [1, 2, 3]);
-  // Writing still voids jobs started against the old version and is reviewed.
-  assert.deepEqual(results[1]!.voidedJobs, [job]);
+  // Writing reaches the jobs started against the old version without
+  // cancelling them, and is reviewed.
+  assert.deepEqual(
+    (results[1]!.jobs as { jobId: string }[]).map(({ jobId }) => jobId),
+    [job],
+  );
+  assert.equal(f.store.getJob(job)?.status, 'running');
   await until(t, () => reviewEvents(f, 1).length === 3);
   // Other artifacts are written without reading, also after requirements changed.
   const [note] = await turn('a2', [
@@ -6167,7 +6250,6 @@ test('waited reviews of one call run together, blank decisions wait for nothing,
     selfDecided: ['Blue'],
     title: 'Export',
     body: 'Four.',
-    continueJob: lead.id,
   })) as { review: { findings: { id: string }[] } };
   f.state.review = '{"findings":[]}';
   const reply = async (id: string) =>
@@ -6367,9 +6449,12 @@ test('a fix that covers only the triggering case blocks change jobs from a backg
     ...opening,
     title: 'Export',
     body: '## Root cause\n\nOne mechanism.',
-    continueJob: change,
-  })) as { voidedJobs?: string[] };
-  assert.ok(!next.voidedJobs?.includes(change), JSON.stringify(next));
+  })) as { jobs?: { jobId: string; supplement: string }[] };
+  assert.equal(
+    next.jobs?.find(({ jobId }) => jobId === change)?.supplement,
+    'with_answer',
+    JSON.stringify(next),
+  );
   assert.equal(f.store.getJob(change)?.status, 'waiting_input');
   // The new version reaches the paused lead only once the finding is handled.
   const reply = async (id: string) =>

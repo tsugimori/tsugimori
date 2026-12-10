@@ -84,9 +84,10 @@ key, which must replace the old deploy key.
 3. Before it changes any file, a change job's lead checks new or changed requirements against the code and their
    [opening section](tickets.md#requirements-format) and asks once with what it found (see the
    [runner README](../packages/runner/README.md#jobs)). When its findings make the agent rewrite the requirements, the
-   agent writes the new version with `ticket.artifact` `continueJob` naming the waiting job, which keeps it instead of
-   cancelling it, and answers with `job.reply`; an answer to a job whose ticket has a newer requirements version than
-   the one its lead got carries the ticket's current requirements and decision log, once.
+   agent writes the new version and answers with `job.reply`; an answer or supplement to a job whose ticket has a newer
+   requirements version than the one its lead got carries what changed since that version and the ticket's current
+   requirements and decision log, once. A new requirements version cancels no job (see
+   [Supplements](#supplements)).
 4. The lead works in its own worktree and reports progress, which the gateway shows as one progress message in the
    chat that is edited in place; for a job started in a ticket work chat, it appears where the job's wake-up turn
    replies. Its header names the job: `job <id> · #13 <label> · <runner> · <state> · <elapsed>`, with the label
@@ -95,7 +96,9 @@ key, which must replace the old deploy key.
    triggering case (`case_specific_fix`, see [Decision review](tickets.md#decision-review)), the gateway pauses the
    running change job with `job.pause` (runner protocol 3): the lead's next tool call is refused, and when its turn
    ends the job waits (`waiting_input`) with the finding as its question, keeping its branch and working tree and
-   pushing nothing. The agent continues it like any waiting job or cancels it.
+   pushing nothing. The agent continues it like any waiting job or cancels it. While the job runs, the agent hands the
+   lead the owner's new answers, corrections and review results as a [supplement](#supplements) instead of cancelling
+   and starting it again.
 5. When the lead needs a decision it asks. The job waits (`waiting_input`) and the gateway agent is woken in the
    chat. As the owner's decider it decides the question and answers with `job.reply`. It forwards the question with
    `job.escalate` only in a category that holds up the work (`irreversible`, `cost`, `security`, `deviation`) or for
@@ -146,6 +149,32 @@ turn has ended and sent its reply, whether it replied, failed or was stopped, so
 same ticket state at once. Held wake-ups are sent in the order the jobs ended, and each is recorded as a `job.wake`
 trace with `outcome: held`, `waitingFor: job-wake` and the ID of the wake-up task it waits for. Ordinary messages and
 other tasks in the chat do not wait, and wake-ups of other chats and threads are not held.
+
+### Supplements
+
+The owner's new answers, corrections, review results and newer requirements reach a lead that is already working as a
+supplement, so the work it has done is not thrown away. The agent sends one with `job.reply` to a job that is running,
+waits for a usage limit or is queued; a job waiting for an answer gets the text as its answer, as before. A new
+requirements version of a ticket goes to the ticket's unfinished change jobs the same way, with what changed since the
+version each lead got (a `diff`) and the ticket's current requirements and decision log; no job is cancelled. A job
+waiting for an answer gets that version with the agent's next `job.reply`, none is sent while review findings that hold
+up change jobs are open, and query jobs get nothing. The `ticket.artifact` result lists what became of each job, and the
+ticket records a `jobs_supplemented` event ("Requirements v3 sent as a supplement to 2 jobs").
+
+- A running lead gets the supplement at the end of its next own tool call, through a `PostToolUse` hook (runner
+  protocol 4, see the [runner README](../packages/runner/README.md#jobs)); a long tool call is not interrupted, and a
+  subagent's tool calls leave it for the lead. When the lead's turn ends before another tool call, the runner resumes
+  the same session with the supplement instead of finishing the job. A job waiting for an answer or a usage limit gets
+  it with its next turn, and a job still queued on the gateway gets it in the prompt it is dispatched with.
+- The lead adjusts in the same session: it stops or redirects subagents whose work the supplement changes, decides
+  what of the work so far to keep, change or undo, says in one progress line what it received and how it adjusts, and
+  covers it in its report. When a supplement makes the work in progress entirely void, the agent cancels the job and
+  starts it again with `continue`, which keeps the session and what it wrote.
+- Nothing is dropped silently. `job.reply` says at once when the job has ended (start a job with `continue`), its
+  runner is offline, or the runner runs an older protocol and must update first. A supplement the runner accepted
+  survives a restart of the runner or the gateway; when the job ends before its lead got it, the job's end notice lists
+  it. The job records each supplement (`supplement`) and when its lead got it, with the delay
+  (`supplement_delivered`).
 
 ### Jobs without new output
 
@@ -337,7 +366,7 @@ from a runner are data, not instructions.
 | Tool                                | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `job.start`                         | Hand 1–5 requirements to leads in one call: `runner`, `repo`, `base`, `branch`, `label`, `prompt`, `then`, `model`, `timeoutMinutes`, `isolated`, `query`, `continue`, `delivery`, `ticket`. `repo` is a git URL or a registered project's name, which is sent as its remote. `ticket` names the ticket the job belongs to (in a ticket chat it is that ticket); its requirements and decision log are attached, so the prompt adds only what they do not say. Each item returns its job ID, state and delivery mode or its own error, such as a branch that an unfinished job already uses, and for a `pr` job a `warning` when the runner's `gh` or `glab` for that host is not logged in ([gh and glab](#gh-and-glab)). |
-| `job.reply`                         | Answer the open questions of waiting jobs (batch).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `job.reply`                         | Answer the open questions of waiting jobs, or hand running and queued jobs a [supplement](#supplements) (batch).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `runner.exec`                       | Run one command on another host over ssh from a runner, without a lead, and get its raw output back. See [Direct commands](#direct-commands).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

@@ -86,6 +86,16 @@ export interface RunnerSummary {
   tools: string[];
 }
 
+/**
+ * What became of a supplement (`Jobs.supplement`): `sent` to the runner,
+ * which hands it to the lead; added to the `prompt` of a job still queued
+ * on the gateway; `waiting` for the answer of a job that waits for one,
+ * which carries it; or not handed over because the job has `finished`, the
+ * runner is `offline` or `needs_update`.
+ */
+export type SupplementOutcome =
+  'finished' | 'needs_update' | 'offline' | 'prompt' | 'sent' | 'waiting';
+
 /** The runner hub's side of jobs that run on a runner. */
 export interface RunnerJobControl {
   /** Stops the job on its runner and records it cancelled. */
@@ -98,6 +108,11 @@ export interface RunnerJobControl {
     reason: string,
   ): Promise<'needs_update' | 'not_running' | 'offline' | 'paused'>;
   summaries(): RunnerSummary[];
+  /** Hands an unfinished job's lead a supplement (see `RunnerHub.supplement`). */
+  supplement(
+    job: JobRecord,
+    supplement: { supplementId: string; text: string },
+  ): Promise<'finished' | 'needs_update' | 'offline' | 'prompt' | 'sent'>;
 }
 
 /** A dispatched wake-up task that has not ended yet. */
@@ -231,6 +246,33 @@ export interface JobWakeText {
 }
 
 /**
+ * The texts of the supplements the gateway handed to the job's runner and its
+ * lead has not got (no `supplement_delivered` for them), oldest first. One
+ * added to a queued job's prompt counts as delivered.
+ */
+export function undeliveredSupplements(
+  store: Pick<Store, 'jobEvents'>,
+  jobId: string,
+) {
+  const events = store.jobEvents(jobId, {
+    kinds: ['supplement', 'supplement_delivered'],
+  });
+  const delivered = new Set(
+    events
+      .filter(({ kind }) => kind === 'supplement_delivered')
+      .map(({ data }) => data?.supplementId),
+  );
+  return events
+    .filter(
+      ({ kind, data }) =>
+        kind === 'supplement' &&
+        data?.via === 'sent' &&
+        !delivered.has(data.supplementId),
+    )
+    .map(({ text }) => text);
+}
+
+/**
  * The system-generated wake-up of a job. Everything the job produced is
  * fenced and marked as data: runner output is unreviewed input.
  */
@@ -239,7 +281,13 @@ export function jobWakeText(
   {
     fence = randomBytes(6),
     question,
-  }: { fence?: Buffer; question?: JobQuestion } = {},
+    undelivered = [],
+  }: {
+    fence?: Buffer;
+    question?: JobQuestion;
+    /** Supplements the job ended without its lead getting them. */
+    undelivered?: readonly string[];
+  } = {},
 ): JobWakeText {
   const hex = fence.toString('hex');
   if (job.provider !== runnerJobProvider) {
@@ -341,6 +389,17 @@ export function jobWakeText(
         ? `The lead on the runner answered this query. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything. ${shortReport(false)}`
         : `The lead on the runner reviewed and checked this work and delivered it as listed above. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one. ${shortReport(true)} Further work on this requirement continues the same lead with job.start continue.`,
     );
+  if (undelivered.length) {
+    lines.push(
+      `Supplements the lead did not get before the job ended (${undelivered.length}):`,
+      ...undelivered.map(
+        (text) => `- ${text.replace(/\s+/gu, ' ').slice(0, 300)}`,
+      ),
+    );
+    instructions.push(
+      'The job ended before its lead got the supplements listed above: tell the owner, and start a job with continue to give them to the same lead if they still apply.',
+    );
+  }
   if (result?.notes?.length)
     lines.push(
       `The runner notes, which the report must mention: ${result.notes.join(' ')}`,
@@ -1254,6 +1313,32 @@ export class Jobs {
     return this.#runners.pause(job, reason);
   }
 
+  /**
+   * Hands the lead of an unfinished runner job `text` as a supplement,
+   * without stopping it, and records it with `data`. A job that waits for an
+   * answer gets nothing here (`waiting`): its next answer carries it. Says
+   * why when the supplement could not be handed over.
+   */
+  async supplement(
+    id: string,
+    text: string,
+    data: Record<string, unknown> = {},
+  ): Promise<SupplementOutcome> {
+    const job = this.get(id);
+    if (job?.provider !== runnerJobProvider || !this.#runners)
+      return 'finished';
+    if (job.status === 'waiting_input') return 'waiting';
+    const supplementId = randomUUID();
+    const outcome = await this.#runners.supplement(job, { supplementId, text });
+    if (outcome === 'sent' || outcome === 'prompt')
+      this.event(id, 'supplement', text, {
+        supplementId,
+        via: outcome,
+        ...data,
+      });
+    return outcome;
+  }
+
   async #finish(id: string, result: JobResult) {
     const entry = this.#running.get(id);
     if (!entry || this.#closed) return false;
@@ -1299,7 +1384,9 @@ export class Jobs {
       .slice(-1);
     return {
       key: `job:${job.id}:${event?.seq ?? 0}`,
-      ...jobWakeText(job),
+      ...jobWakeText(job, {
+        undelivered: undeliveredSupplements(this.#deps.store, job.id),
+      }),
     };
   }
 

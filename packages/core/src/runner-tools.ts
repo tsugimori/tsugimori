@@ -41,18 +41,17 @@ import {
 import { runnerLimits, RunnerRequestError } from './runners.ts';
 import { systemMessages } from './system-messages.ts';
 import {
-  decisionLog,
-  jobRequirementsVersion,
   questionCategory,
   questionCategorySchema,
+  requirementsUpdate,
+  ticketJobContext,
 } from './tickets.ts';
 import { ticketOfWorkChat } from './work-adapter.ts';
 
 /** An SSH (`git@host:path`) or URL-style git remote. */
 const gitUrl = /^(?:[\w.-]+@[\w.-]+:|[a-z][\w+.-]*:\/\/)\S+$/iu;
 
-/** The ticket context sent to a lead is capped so the dispatch fits in a frame. */
-const ticketContextBytes = 256 * 1024;
+/** The longest prompt `job.start` takes. */
 const promptChars = 200_000;
 
 interface Dependencies {
@@ -108,64 +107,6 @@ function usableBranch(branch: string, base: string) {
     branch !== 'main' &&
     branch !== 'master'
   );
-}
-
-/** Cuts text to `bytes` of UTF-8 with a note, keeping the start. */
-function headText(text: string, bytes: number) {
-  const buffer = Buffer.from(text, 'utf8');
-  if (buffer.length <= bytes) return text;
-  return `${buffer.subarray(0, bytes).toString('utf8').replace(/�+$/u, '')}\n[cut at ${bytes} bytes]`;
-}
-
-/**
- * The context a ticket's lead needs, kept by the gateway and sent with the
- * job prompt: the ticket, its current requirements and its decision log.
- */
-export function ticketJobContext(store: Store, ticket: TicketRecord) {
-  const requirements = store
-    .ticketArtifacts(ticket.id, true)
-    .find(({ kind }) => kind === 'requirements');
-  const decisions = decisionLog(store, ticket.id);
-  const lines = [
-    `# Ticket #${ticket.id}: ${ticket.title}`,
-    `Kind ${ticket.kind}, status ${ticket.status}${ticket.project ? `, project ${ticket.project}` : ''}.`,
-    '',
-    requirements
-      ? `## Requirements v${requirements.version}: ${requirements.title}\n\n${requirements.body ?? '(stored as a file)'}`
-      : '## Requirements\n\nNone written.',
-    '',
-    '## Decision log',
-    '',
-    ...(decisions.length
-      ? decisions.map(({ autonomous, event, overriddenBy }) => {
-          const by = autonomous
-            ? overriddenBy
-              ? `(by the agent, overridden by the owner: ${overriddenBy.reason.replace(/\s+/gu, ' ')}) `
-              : '(by the agent) '
-            : '';
-          return `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${by}${event.text.replace(/\s+/gu, ' ')}`;
-        })
-      : ['None recorded.']),
-  ];
-  return headText(lines.join('\n'), ticketContextBytes);
-}
-
-/**
- * The ticket context of a job whose ticket has a requirements version newer
- * than the one its lead got, in its prompt or in an earlier answer.
- */
-function newerRequirements(store: Store, job: JobRecord) {
-  const ticket =
-    job.ticketId === null ? undefined : store.getTicket(job.ticketId);
-  if (!ticket) return;
-  const current = store
-    .ticketArtifacts(ticket.id, true)
-    .find(({ kind }) => kind === 'requirements');
-  if (!current) return;
-  const given = jobRequirementsVersion(store, job);
-  return current.version > given
-    ? { version: current.version, context: ticketJobContext(store, ticket) }
-    : undefined;
 }
 
 /**
@@ -488,7 +429,7 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
     {
       name: 'job.reply',
       description:
-        'Answer the open question of runner jobs that wait for input (owner only). The lead resumes with the answer. Batch form: replies.',
+        'Send text to the lead of unfinished runner jobs (owner only). A job that waits for input gets it as the answer to its open question and resumes. A running or queued job gets it as a supplement without being stopped: its lead gets it at the end of its next own tool call, or with its next turn, and goes on in the same session with the work done so far. Send new answers, corrections, review results and anything else the lead should know while a job runs this way; do not cancel and start the job again for them. Only when a supplement makes the work in progress entirely void, cancel the job and start it again with continue, which keeps the same session and what it wrote. A job that has ended gets nothing: continue it instead. Batch form: replies.',
       schema: {
         type: 'object',
         additionalProperties: false,
@@ -515,17 +456,21 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
           replies.map(async ({ jobId: id, text }) => {
             try {
               const job = runnerJob(task, id);
+              if (isFinalJobStatus(job.status))
+                throw new ToolFailure(
+                  m().jobEnded(shortJobId(job.id), job.status),
+                );
               const question =
                 job.status === 'waiting_input'
                   ? jobQuestion(deps.store, job.id)
                   : undefined;
-              if (!question)
+              if (job.status === 'waiting_input' && !question)
                 throw new ToolFailure(
                   m().notWaiting(shortJobId(job.id), job.status),
                 );
               // Requirements rewritten since the lead got them go with the
-              // answer, once their review findings are handled.
-              const update = newerRequirements(deps.store, job);
+              // text, once their review findings are handled.
+              const update = requirementsUpdate(deps.store, job);
               if (update && job.ticketId !== null && !job.request?.query) {
                 await deps.reviews.settleReviews([job.ticketId]);
                 const blocking = deps.reviews.blockingFindings(job.ticketId);
@@ -537,7 +482,27 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
                     ),
                   );
               }
-              const answer = update ? `${text}\n\n${update.context}` : text;
+              const answer = update ? `${text}\n\n${update.text}` : text;
+              if (!question) {
+                const outcome = await deps.jobs.supplement(job.id, answer, {
+                  ...(update && { requirements: update.version }),
+                });
+                if (outcome === 'finished')
+                  throw new ToolFailure(
+                    m().jobEnded(shortJobId(job.id), job.status),
+                  );
+                if (outcome === 'offline')
+                  throw new ToolFailure(m().runnerOffline(job.runnerId ?? '—'));
+                if (outcome === 'needs_update')
+                  throw new ToolFailure(
+                    m().supplementNeedsUpdate(job.runnerId ?? '—'),
+                  );
+                deps.trace.record('job.supplement', {
+                  jobId: job.id,
+                  via: outcome,
+                });
+                return { jobId: job.id, supplemented: true };
+              }
               try {
                 await deps.hub.reply(job, {
                   by: 'lead',

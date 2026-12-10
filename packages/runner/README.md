@@ -161,7 +161,9 @@ not check again.
   setting is passed inline, so a running job picks it up on its next turn after a runner update. The same settings add
   a `PreToolUse` hook for every tool (`matcher: "*"`, which also covers subagents' tool calls) that refuses the call
   with exit status 2 while the job's `jobs/<jobId>/pause` file exists, printing the pause reason and an instruction to
-  end the turn, which Claude Code hands to the lead as the tool's error.
+  end the turn, which Claude Code hands to the lead as the tool's error. A `PostToolUse` hook for every tool hands the
+  lead its waiting supplements (see `job.supplement` below); while none waits it only runs the shell's `test`, so a
+  tool call costs no extra process.
 - The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - The runner follows what the lead does in its stream and keeps it in `meta.json`, so a restart continues it: when
@@ -197,6 +199,18 @@ not check again.
   for the reset first and keeps the pause for the turn after it; a turn that ended without a result fails as before.
   The pause survives a runner restart. The `job.reply` that answers removes the pause file and `meta.pause` before
   its turn starts, so the resumed lead runs freely; `job.cancel` ends a paused job like any other.
+- `job.supplement` (protocol 4) hands the lead of an unfinished job more information without stopping it. The runner
+  writes the text, after a header that tells the lead to adjust in this session, report it in one progress line and
+  cover it in its report, to `jobs/<jobId>/supplements/<accepted time>-<id>.md`, records it in `meta.supplements` and
+  answers `done`; a job that has ended, or that this runner does not have, is refused with `job_finished`. The lead's
+  `PostToolUse` hook (`lead-hook.(ts|js)`, next to `job-mcp`) moves every waiting supplement to `supplements-taken/`
+  and returns them as the tool call's `additionalContext`, so the lead reads them at the end of its next own tool call;
+  a call with `agent_id` in the hook input is a subagent's and leaves them for the lead. A turn that starts (the first,
+  an answer's or a resume after a usage limit) takes the waiting supplements into its prompt instead, and a turn that
+  ends with a result while supplements wait starts another turn in the same session with them (its earlier rounds
+  stay in the report) instead of finishing the job. Each taken supplement is appended to `supplements.jsonl`, and the
+  runner reports it as a `job.supplement` event with the delay since it accepted it. The files and `meta.json`
+  survive a runner restart.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
   and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH
