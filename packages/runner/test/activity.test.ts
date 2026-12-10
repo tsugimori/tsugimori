@@ -492,3 +492,184 @@ test('an answered question starts a new stall from the new turn', async () => {
     () => job.poll(),
   );
 });
+
+const agentStarted = (
+  taskId: string,
+  toolUseId: string,
+  description: string,
+  background = true,
+) => ({
+  type: 'system',
+  subtype: 'task_started',
+  task_id: taskId,
+  tool_use_id: toolUseId,
+  description,
+  subagent_type: 'general-purpose',
+  is_backgrounded: background,
+  spawn_depth: 1,
+  task_type: 'local_agent',
+});
+
+const subagentText = (minutes: number, parent: string, text: string) => ({
+  type: 'assistant',
+  timestamp: stamp(minutes),
+  parent_tool_use_id: parent,
+  message: { content: [{ type: 'text', text }] },
+});
+
+const subagentResult = (
+  minutes: number,
+  parent: string,
+  id: string,
+  content: unknown,
+) => ({
+  type: 'user',
+  timestamp: stamp(minutes),
+  parent_tool_use_id: parent,
+  message: { content: [{ type: 'tool_result', tool_use_id: id, content }] },
+});
+
+test('a running subagent shows its task, open tool, latest output line and idle time, and a restart keeps it', async () => {
+  const { at, deps, job, write } = await runningJob('subagents');
+  // The order the Claude CLI writes them in, for a subagent in the background.
+  await write(
+    toolUse(1, 'agent-1', 'Agent', {
+      description: 'Review the chat page',
+      prompt: 'Review it',
+      run_in_background: true,
+    }),
+    agentStarted('a1', 'agent-1', 'Review the chat page'),
+    toolResult(1, 'agent-1'),
+    { type: 'result', subtype: 'success', result: 'Waiting.' },
+    toolUse(
+      2,
+      'sub-bash',
+      'Bash',
+      { command: 'cd /x && corepack pnpm test:related\necho done' },
+      'agent-1',
+    ),
+  );
+  assert.deepEqual((await at(3))?.subagents, [
+    {
+      title: 'Review the chat page',
+      quietMs: minute,
+      tool: 'corepack pnpm test:related',
+    },
+  ]);
+  // Its tool's result ends the tool and is its latest output: the last line.
+  await write(
+    subagentResult(4, 'agent-1', 'sub-bash', [
+      { type: 'text', text: 'ok 1\nok 12 - renders on phones\n\n' },
+    ]),
+  );
+  assert.deepEqual((await at(4))?.subagents, [
+    {
+      title: 'Review the chat page',
+      quietMs: 0,
+      output: 'ok 12 - renders on phones',
+    },
+  ]);
+  await write(
+    subagentText(5, 'agent-1', 'The page passes.\nNow the console.'),
+    toolUse(5, 'sub-read', 'Read', { file_path: '/x/a.ts' }, 'agent-1'),
+  );
+  assert.deepEqual((await at(8))?.subagents, [
+    {
+      title: 'Review the chat page',
+      quietMs: 3 * minute,
+      tool: 'Read',
+      output: 'Now the console.',
+    },
+  ]);
+  const loaded = await ClaudeJob.load(deps, job.id);
+  assert.deepEqual(loaded.activity(start + 9 * minute)?.subagents, [
+    {
+      title: 'Review the chat page',
+      quietMs: 4 * minute,
+      tool: 'Read',
+      output: 'Now the console.',
+    },
+  ]);
+});
+
+test('a subagent ends with its task notice, a killed update, or the lead’s result for a foreground one, and is then not listed', async () => {
+  const { at, write } = await runningJob('subagents-end');
+  await write(
+    toolUse(1, 'agent-1', 'Agent', { description: 'One', prompt: 'x' }),
+    agentStarted('a1', 'agent-1', 'One'),
+    toolResult(1, 'agent-1'),
+    toolUse(1, 'agent-2', 'Agent', { description: 'Two', prompt: 'x' }),
+    agentStarted('a2', 'agent-2', 'Two'),
+    toolResult(1, 'agent-2'),
+    toolUse(1, 'agent-3', 'Agent', { description: 'Three', prompt: 'x' }),
+    agentStarted('a3', 'agent-3', 'Three', false),
+  );
+  const titles = async (minutes: number) =>
+    ((await at(minutes))?.subagents ?? []).map(({ title }) => title);
+  assert.deepEqual(await titles(2), ['One', 'Two', 'Three']);
+  await write({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'a1',
+    tool_use_id: 'agent-1',
+    status: 'completed',
+    summary: 'Done',
+  });
+  assert.deepEqual(await titles(3), ['Two', 'Three']);
+  await write({
+    type: 'system',
+    subtype: 'task_updated',
+    task_id: 'a2',
+    patch: { status: 'killed', end_time: start },
+  });
+  assert.deepEqual(await titles(4), ['Three']);
+  // A foreground subagent ends with the lead's result for its call.
+  await write(toolResult(5, 'agent-3'));
+  assert.equal((await at(5))?.subagents, undefined);
+});
+
+test('a foreground subagent moved to the background outlives its call’s result, and its progress notice counts as activity', async () => {
+  const { at, write } = await runningJob('subagents-moved');
+  await write(
+    toolUse(1, 'agent-1', 'Agent', { description: 'Long', prompt: 'x' }),
+    agentStarted('a1', 'agent-1', 'Long', false),
+    {
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 'a1',
+      patch: { is_backgrounded: true },
+    },
+    toolResult(2, 'agent-1'),
+    {
+      type: 'system',
+      subtype: 'task_progress',
+      task_id: 'a1',
+      tool_use_id: 'agent-1',
+      description: 'Running tests',
+      timestamp: stamp(6),
+    },
+  );
+  assert.deepEqual((await at(7))?.subagents, [
+    { title: 'Long', quietMs: minute },
+  ]);
+});
+
+test('a subagent’s lines still count as the lead’s output, so the lead is not quiet while its subagent works', async () => {
+  const { at, write } = await runningJob('subagents-busy');
+  await write(
+    toolUse(0, 'agent-1', 'Agent', { description: 'Tests', prompt: 'x' }),
+    agentStarted('a1', 'agent-1', 'Tests', false),
+  );
+  // The lead waits on its subagent for 6 minutes; the subagent works throughout.
+  for (let minutes = 1; minutes <= 6; minutes += 1)
+    await write(
+      toolUse(minutes, `s${minutes}`, 'Bash', { command: 'ls' }, 'agent-1'),
+      subagentResult(minutes, 'agent-1', `s${minutes}`, 'a.ts'),
+    );
+  const activity = await at(6.5);
+  assert.equal(activity?.quietMs, 0.5 * minute);
+  assert.equal(activity?.command?.text, 'Agent');
+  assert.deepEqual(activity?.subagents, [
+    { title: 'Tests', quietMs: 0.5 * minute, output: 'a.ts' },
+  ]);
+});

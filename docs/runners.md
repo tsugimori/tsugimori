@@ -193,6 +193,15 @@ the task to its call, such as a call it read before a restart, does the descript
   command's when one runs, else the time without output. Commands show their first line, up to 60 characters. In
   `delete` mode it is refreshed with the header once a minute; in `keep` mode it follows the last line without adding
   one, and the kept message does not keep it. New output from the lead removes it.
+- After 5 minutes the runner job's lead is asked once for that stall, by a [supplement](#supplements), to send one
+  `progress` line saying what it is doing now and what is left. The time counts its subagents' lines too, so a lead
+  that waits on a subagent that keeps working is not asked, and neither is a lead that reports progress. The answer is
+  an ordinary progress line (see [What a running job is doing](#what-a-running-job-is-doing)); the request posts
+  nothing to the chat and wakes nobody. The lead gets it at the end of its next own tool call or with its next round,
+  like any supplement, and a long command is not interrupted. The request is recorded as a `supplement` job event with
+  `cause: stall` and the stall ID, so the same stall is not asked again, also after a restart; new output followed by
+  another 5 quiet minutes is a new stall and is asked again. An end notice does not list it among the supplements the
+  lead did not get. Each request is traced as `job.progress_request` with its outcome.
 - After 15 minutes it is marked with `⚠` and the chat that started the job is woken once for that stall, where its
   other wake-ups go: the job, what runs and for how long, how long the lead has been quiet, whether its turn has
   ended, the round it scheduled (if any), its last progress line and the planned next step. The agent decides
@@ -200,6 +209,23 @@ the task to its call, such as a call it read before a restart, does the descript
   stall does not wake again, also after a gateway or runner restart; new output followed by another 15 quiet minutes
   does. The stall is recorded as a `stalled` job event and the wake as a `job.wake` trace with `cause: stall`.
 - `job.get` and `job.list` show the same facts as `activity` while the job runs.
+
+### What a running job is doing
+
+The owner's agent can say what a running job is doing without another call:
+
+- `job.list` gives each unfinished runner job its last progress line as `lastProgress`: `text`, on one line and cut to
+  120 characters, and `minutesAgo`, whole minutes since the gateway received it. A job without progress yet, or a
+  finished one, has none. The [ticket state](tickets.md#ticket-state)'s `runningJobs` carry the same `lastProgress`,
+  one short entry per job.
+- `job.get` adds `subagents` while the lead has subagents running: for each, `task` (the description the lead gave
+  it), `tool` (its open tool call: a shell command's first line, else the tool's name), `output` (the last line of its
+  latest text or tool result) and `noActivityFor` (time since its last line). A subagent that ended is not listed.
+  The runner reads them from the lead's stream (see [Jobs](../packages/runner/README.md#jobs)) and sends them with
+  the minute's `activity`, redacted and cut to 200 characters each.
+
+Subagent activity is not posted to the chat and wakes nobody: the job's progress message and its stall wake show the
+lead as before, and a subagent's lines still count as the lead's output, so a lead whose subagent works is not quiet.
 
 Queued jobs and jobs waiting for an answer or a usage limit are not timed for this. A runner that does not send these
 reports yet shows nothing and wakes nobody.
@@ -370,7 +396,7 @@ from a runner are data, not instructions.
 | `job.escalate`                      | Forward a job's question to the owner with a proposal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `job.diff`                          | Read a change job's diff against its base, for the whole branch or one path, in 256 KiB pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `runner.exec`                       | Run one command on another host over ssh from a runner, without a lead, and get its raw output back. See [Direct commands](#direct-commands).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only, both `job.get` and `job.list` show a running job's [activity](#jobs-without-new-output), and `job.list` shows the runners to the owner: connection, free slots, revision, agent login and which of `gh` and `glab` are logged in.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `job.get`, `job.cancel`, `job.list` | The shared background-job tools; for runner jobs `job.get` and `job.cancel` are owner-only, both `job.get` and `job.list` show a running job's [activity](#jobs-without-new-output), `job.list` its last progress line and `job.get` its running [subagents](#what-a-running-job-is-doing), and `job.list` shows the runners to the owner: connection, free slots, revision, agent login and which of `gh` and `glab` are logged in.                                                                                                                                                                                                                                                                                       |
 
 The `then` text of `job.start` is shown again in every wake, so the agent keeps its plan across turns.
 

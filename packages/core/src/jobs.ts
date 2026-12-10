@@ -45,8 +45,18 @@ export const jobLimits = {
  */
 export const jobStallLimits = {
   showAfterMs: 2 * 60_000,
+  /** When the lead is asked once, by a supplement, for a progress line. */
+  askAfterMs: 5 * 60_000,
   wakeAfterMs: 15 * 60_000,
 };
+
+/**
+ * The supplement that asks a quiet lead for a progress line. The stall time
+ * counts its subagents' lines too, so a lead whose subagent works is not
+ * asked.
+ */
+export const jobProgressRequest =
+  'Progress check: there has been no new output from you or your subagents for 5 minutes. Send one `progress` line saying what you are doing now and what is left, then go on with your work unchanged. This changes nothing else.';
 
 /**
  * A runner job that has waited in the queue for `wakeAfterMs` wakes the chat
@@ -193,6 +203,32 @@ export function formatElapsed(ms: number) {
     : `${minutes}:${rest}`;
 }
 
+/** Characters of a job's last progress line in `job.list` and ticket state. */
+export const jobProgressChars = 120;
+
+/**
+ * A job's last progress line, on one line and clipped to `jobProgressChars`,
+ * and how many whole minutes ago it came; nothing before the first one.
+ */
+export function lastProgress(
+  store: Pick<Store, 'jobEvents'>,
+  jobId: string,
+  now: number,
+): { lastProgress?: { minutesAgo: number; text: string } } {
+  const [event] = store.jobEvents(jobId, { kinds: ['progress'], limit: 1 });
+  if (!event) return {};
+  const text = event.text.replace(/\s+/gu, ' ').trim();
+  return {
+    lastProgress: {
+      text:
+        [...text].length > jobProgressChars
+          ? `${[...text].slice(0, jobProgressChars - 1).join('')}…`
+          : text,
+      minutesAgo: Math.max(0, Math.floor((now - event.at) / 60_000)),
+    },
+  };
+}
+
 export function jobDuration(
   job: Pick<JobRecord, 'endedAt' | 'startedAt'>,
   now = Date.now(),
@@ -267,6 +303,8 @@ export function undeliveredSupplements(
       ({ kind, data }) =>
         kind === 'supplement' &&
         data?.via === 'sent' &&
+        // The runner's own progress request is nothing the owner sent.
+        data.cause !== 'stall' &&
         !delivered.has(data.supplementId),
     )
     .map(({ text }) => text);
@@ -647,6 +685,8 @@ export class Jobs {
   >();
   /** Stall wakes on their way, by job and stall. */
   readonly #stallWaking = new Set<string>();
+  /** `jobId:stallId` of the stalls whose progress request is under way or done. */
+  readonly #stallAsked = new Set<string>();
   /** Queued jobs whose queue wake is on its way. */
   readonly #queueWaking = new Set<string>();
   #runners?: RunnerJobControl;
@@ -992,14 +1032,23 @@ export class Jobs {
 
   /** Keeps a runner job's latest activity, its command redacted. */
   recordActivity(activity: RunnerJobActivity) {
-    const { command } = activity;
+    const { command, subagents } = activity;
+    const redact = this.#deps.redact;
     this.#activity.set(activity.jobId, {
-      activity: command
-        ? {
-            ...activity,
-            command: { ...command, text: this.#deps.redact(command.text) },
-          }
-        : activity,
+      activity: {
+        ...activity,
+        ...(command && {
+          command: { ...command, text: redact(command.text) },
+        }),
+        ...(subagents && {
+          subagents: subagents.map(({ output, tool, title, quietMs }) => ({
+            title: redact(title),
+            quietMs,
+            ...(tool !== undefined && { tool: redact(tool) }),
+            ...(output !== undefined && { output: redact(output) }),
+          })),
+        }),
+      },
       at: this.#now(),
     });
   }
@@ -1019,7 +1068,8 @@ export class Jobs {
     const entry = this.#activity.get(job.id);
     if (!entry) return;
     const since = Math.max(0, this.#now() - entry.at);
-    const { command, quietMs, stallId, turnEnded, wakeInMs } = entry.activity;
+    const { command, quietMs, stallId, subagents, turnEnded, wakeInMs } =
+      entry.activity;
     const wake = wakeInMs === undefined ? 0 : wakeInMs - since;
     return {
       quietMs: quietMs + since,
@@ -1028,8 +1078,56 @@ export class Jobs {
       ...(command && {
         command: { text: command.text, runningMs: command.runningMs + since },
       }),
+      ...(subagents?.length && {
+        subagents: subagents.map((subagent) => ({
+          ...subagent,
+          quietMs: subagent.quietMs + since,
+        })),
+      }),
       ...(wake > 0 && { wakeInMs: wake }),
     };
+  }
+
+  /**
+   * Asks the lead of a running runner job for a progress line, once per
+   * stall, after `jobStallLimits.askAfterMs` without new output from it or
+   * its subagents: a supplement (`jobProgressRequest`) that its next own tool
+   * call or turn hands over. The supplement event, with `cause: stall` and
+   * the stall ID, marks the stall as asked, so a restart does not ask again.
+   * The answer is an ordinary progress line; nothing wakes the chat.
+   */
+  async askStalled(id: string) {
+    const job = this.get(id);
+    if (!job || this.#closed) return;
+    const activity = this.activity(job);
+    if (!activity || activity.quietMs < jobStallLimits.askAfterMs) return;
+    const { stallId } = activity;
+    const key = `${job.id}:${stallId}`;
+    if (
+      this.#stallAsked.has(key) ||
+      this.#deps.store
+        .jobEvents(job.id, { kinds: ['supplement'] })
+        .some(({ data }) => data?.cause === 'stall' && data.stallId === stallId)
+    )
+      return;
+    // Tried once per stall: a runner that cannot take it now is not asked
+    // again each minute.
+    this.#stallAsked.add(key);
+    const attrs = { jobId: job.id, stallId, quietMs: activity.quietMs };
+    try {
+      const outcome = await this.supplement(job.id, jobProgressRequest, {
+        cause: 'stall',
+        stallId,
+      });
+      this.#deps.trace.record('job.progress_request', { ...attrs, outcome });
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'job.progress_request_failed',
+        ...attrs,
+        error: describeError(error, this.#deps.redact),
+      });
+    }
   }
 
   /**
@@ -1574,6 +1672,20 @@ export class Jobs {
           },
         }),
       }),
+      ...(runner &&
+        job.endedAt === null &&
+        lastProgress(this.#deps.store, job.id, this.#now())),
+      ...(detail &&
+        activity?.subagents && {
+          subagents: activity.subagents.map(
+            ({ output, quietMs, title, tool }) => ({
+              task: title,
+              ...(tool !== undefined && { tool }),
+              ...(output !== undefined && { output }),
+              noActivityFor: formatElapsed(quietMs),
+            }),
+          ),
+        }),
       ...(detail &&
         runner && {
           branch: job.branch,
@@ -1619,7 +1731,7 @@ export class Jobs {
       {
         name: 'job.list',
         description:
-          'List this chat’s background jobs, newest first (last 20), and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
+          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
         schema: object({}, []),
         run: (_args, task) => {
           this.#checkTicketOwner(task.chat, task.principal.userId);
@@ -1637,7 +1749,7 @@ export class Jobs {
       {
         name: 'job.get',
         description:
-          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round. Jobs belong to the chat that started them.',
+          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity. Jobs belong to the chat that started them.',
         schema: object({ jobId: id }, ['jobId']),
         run: (args, task) =>
           Promise.resolve(

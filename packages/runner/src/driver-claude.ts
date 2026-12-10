@@ -134,6 +134,13 @@ export interface LeadActivity {
   /** Counts outputs and turn starts; the current value names the stall. */
   count: number;
   /**
+   * The lead's subagents still running, oldest first: started by a
+   * `local_agent` `task_started`, followed by the lines whose
+   * `parent_tool_use_id` is the call that started them, and dropped when the
+   * task ends.
+   */
+  subagents?: Subagent[];
+  /**
    * The shell command each background task runs, by task id: `task_started`
    * names the `Bash` call that started it. Without one (such as a call read
    * before a restart of a runner without this field) the description shows.
@@ -143,6 +150,24 @@ export interface LeadActivity {
   turnEnded: boolean;
   /** When the next round the lead scheduled itself (`ScheduleWakeup`) runs. */
   wakeAt?: number;
+}
+
+/** A running subagent of the lead, as `LeadActivity.subagents` follows it. */
+export interface Subagent {
+  /** When its last line came. */
+  at: number;
+  /** It runs in the background, so the lead's call returns before it ends. */
+  background: boolean;
+  /** Its own tool calls without a result yet, oldest first. */
+  calls: { id: string; text: string }[];
+  /** The lead's tool call that started it, which its lines name as parent. */
+  id: string;
+  /** The last line of its latest text or tool result. */
+  output?: string;
+  /** The CLI's task id, which `task_updated` names it by. */
+  taskId: string;
+  /** The description the lead gave it. */
+  title: string;
 }
 
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
@@ -265,6 +290,8 @@ export const driverLimits = {
   activityTextChars: 1_000,
   /** Open tool calls kept in `meta.activity`; older ones are dropped. */
   activityCalls: 50,
+  /** Running subagents kept in `meta.activity`; older ones are dropped. */
+  activitySubagents: 20,
 };
 
 /**
@@ -331,6 +358,30 @@ function firstLine(text: string, max: number) {
   const line = text.trim().split('\n')[0]?.trim() ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
+
+/** The last non-empty line of `text`, clipped to `max` characters. */
+function lastLine(text: string, max: number) {
+  const line =
+    text
+      .split('\n')
+      .map((part) => part.trim())
+      .findLast(Boolean) ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** A tool result's text: a string, or the text parts of a content list. */
+function resultText(content: unknown) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part: { text?: unknown; type?: unknown }) =>
+      part?.type === 'text' && typeof part.text === 'string' ? part.text : '',
+    )
+    .join('\n');
+}
+
+/** The `task_updated` statuses that end a task. */
+const endedTaskStatuses = new Set(['completed', 'failed', 'killed', 'stopped']);
 
 function tailBytes(text: string, bytes: number) {
   const buffer = Buffer.from(text, 'utf8');
@@ -977,6 +1028,7 @@ export class ClaudeJob {
     activity.count += 1;
     const clip = (text: string) =>
       firstLine(text, driverLimits.activityTextChars);
+    this.#subagentActivity(activity, line, at);
     if (line.type === 'assistant') {
       activity.turnEnded = false;
       for (const block of contentBlocks(line)) {
@@ -1067,6 +1119,123 @@ export class ClaudeJob {
   }
 
   /**
+   * Follows the lead's subagents in `activity.subagents`: a `local_agent`
+   * task starts one, its own lines (`parent_tool_use_id`) update its time,
+   * open calls and latest output, and the task's end notice, or the lead's
+   * result for a subagent in the foreground, ends it. The lead's own
+   * activity still counts its subagents' lines as before.
+   */
+  #subagentActivity(
+    activity: LeadActivity,
+    line: Record<string, unknown>,
+    at: number,
+  ) {
+    const clip = (text: string) =>
+      firstLine(text, driverLimits.activityTextChars);
+    const subagents = activity.subagents ?? [];
+    const end = (match: (subagent: Subagent) => boolean) => {
+      const left = subagents.filter((subagent) => !match(subagent));
+      if (left.length !== subagents.length) activity.subagents = left;
+    };
+    if (line.type === 'system') {
+      if (
+        line.subtype === 'task_started' &&
+        line.task_type === 'local_agent' &&
+        typeof line.task_id === 'string' &&
+        typeof line.tool_use_id === 'string'
+      ) {
+        const id = line.tool_use_id;
+        const title =
+          typeof line.description === 'string' ? clip(line.description) : '';
+        activity.subagents = [
+          ...subagents.filter((other) => other.id !== id),
+          {
+            at,
+            background: line.is_backgrounded === true,
+            calls: [],
+            id,
+            taskId: line.task_id,
+            title: title || 'subagent',
+          },
+        ].slice(-driverLimits.activitySubagents);
+      } else if (line.subtype === 'task_notification')
+        end(
+          ({ id, taskId }) =>
+            taskId === line.task_id || id === line.tool_use_id,
+        );
+      else if (line.subtype === 'task_updated') {
+        const patch = (line.patch ?? {}) as {
+          is_backgrounded?: unknown;
+          status?: unknown;
+        };
+        const subagent = subagents.find(
+          ({ taskId }) => taskId === line.task_id,
+        );
+        if (!subagent) return;
+        if (patch.is_backgrounded === true) subagent.background = true;
+        if (
+          typeof patch.status === 'string' &&
+          endedTaskStatuses.has(patch.status)
+        )
+          end((other) => other === subagent);
+      } else if (line.subtype === 'task_progress') {
+        const subagent = subagents.find(({ id }) => id === line.tool_use_id);
+        if (subagent) subagent.at = at;
+      }
+      return;
+    }
+    const parent = line.parent_tool_use_id;
+    const subagent =
+      typeof parent === 'string'
+        ? subagents.find(({ id }) => id === parent)
+        : undefined;
+    if (!subagent) {
+      // The lead's result for a subagent in the foreground: it has ended.
+      if (line.type === 'user' && parent == null)
+        for (const block of contentBlocks(line))
+          if (block.type === 'tool_result')
+            end(
+              ({ background, id }) => !background && id === block.tool_use_id,
+            );
+      return;
+    }
+    subagent.at = at;
+    for (const block of contentBlocks(line) as (ContentBlock & {
+      content?: unknown;
+      text?: unknown;
+    })[]) {
+      if (line.type === 'assistant') {
+        if (block.type === 'text' && typeof block.text === 'string') {
+          const output = lastLine(block.text, driverLimits.activityTextChars);
+          if (output) subagent.output = output;
+        } else if (block.type === 'tool_use' && typeof block.id === 'string') {
+          const name = typeof block.name === 'string' ? block.name : 'tool';
+          const input = (block.input ?? {}) as Record<string, unknown>;
+          subagent.calls = [
+            ...subagent.calls,
+            {
+              id: block.id,
+              text:
+                name === 'Bash' && typeof input.command === 'string'
+                  ? clip(withoutCd(input.command)) || name
+                  : name,
+            },
+          ].slice(-driverLimits.activityCalls);
+        }
+      } else if (line.type === 'user' && block.type === 'tool_result') {
+        subagent.calls = subagent.calls.filter(
+          ({ id }) => id !== block.tool_use_id,
+        );
+        const output = lastLine(
+          resultText(block.content),
+          driverLimits.activityTextChars,
+        );
+        if (output) subagent.output = output;
+      }
+    }
+  }
+
+  /**
    * The lead's activity for the gateway while the job runs: how long it has
    * been quiet, the command it waits on (an open tool call, else the oldest
    * background task) and whether its turn has ended.
@@ -1095,6 +1264,17 @@ export class ClaudeJob {
         },
       }),
       turnEnded: activity.turnEnded,
+      ...(activity.subagents?.length && {
+        subagents: activity.subagents.map(({ at, calls, output, title }) => {
+          const tool = calls.at(-1)?.text;
+          return {
+            title,
+            quietMs: Math.max(0, now - at),
+            ...(tool && { tool }),
+            ...(output && { output }),
+          };
+        }),
+      }),
       ...(activity.wakeAt !== undefined &&
         activity.wakeAt > now && { wakeInMs: activity.wakeAt - now }),
     };

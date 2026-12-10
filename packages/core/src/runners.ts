@@ -22,6 +22,7 @@ import type {
   RunnerCapabilities,
   RunnerJobEvent,
   RunnerMessage,
+  RunnerSubagentActivity,
 } from './runner-protocol.ts';
 
 import { describeError } from './errors.ts';
@@ -946,7 +947,8 @@ export class RunnerHub {
       const job = store.getJob(item.jobId);
       if (job?.runnerId !== connection.runnerId || job.status !== 'running')
         continue;
-      jobs.recordActivity(item);
+      const subagents = subagentActivity(item.subagents);
+      jobs.recordActivity({ ...item, subagents });
       if (item.quietMs >= jobStallLimits.showAfterMs)
         this.#deps.trace.record('runner.activity', {
           runnerId: connection.runnerId,
@@ -959,8 +961,16 @@ export class RunnerHub {
             runningMs: item.command.runningMs,
           }),
           ...(item.wakeInMs !== undefined && { wakeInMs: item.wakeInMs }),
+          ...(subagents && {
+            subagents: subagents.map(({ quietMs, title, tool }) => ({
+              title: this.#deps.redact(title),
+              quietMs,
+              ...(tool !== undefined && { tool: this.#deps.redact(tool) }),
+            })),
+          }),
         });
       this.#deps.activity?.(job);
+      void jobs.askStalled(job.id);
       void jobs.wakeStalled(job.id);
     }
   }
@@ -1776,4 +1786,34 @@ function gatewayQueuedJob(job: JobRecord) {
     job.stateReason !== null &&
     gatewayQueued.has(job.stateReason.code)
   );
+}
+
+/**
+ * The well-formed entries of a runner's `subagents` report: a text title and
+ * a time, with an optional text tool and output. Undefined without any.
+ */
+function subagentActivity(
+  value: unknown,
+): RunnerSubagentActivity[] | undefined {
+  if (!Array.isArray(value)) return;
+  const text = (item: unknown) => (typeof item === 'string' ? item : undefined);
+  const subagents = value.flatMap((item: Record<string, unknown> | null) => {
+    if (
+      typeof item?.title !== 'string' ||
+      typeof item.quietMs !== 'number' ||
+      !Number.isFinite(item.quietMs)
+    )
+      return [];
+    const tool = text(item.tool);
+    const output = text(item.output);
+    return [
+      {
+        title: item.title,
+        quietMs: Math.max(0, item.quietMs),
+        ...(tool !== undefined && { tool }),
+        ...(output !== undefined && { output }),
+      },
+    ];
+  });
+  return subagents.length ? subagents : undefined;
 }
