@@ -58,15 +58,13 @@ if (prompt.includes('ASK')) {
     }) + '\n',
   );
   result('Waiting for an answer.');
+} else if (prompt.includes('QUOTAFAR') || existsSync(join(dir, 'limited'))) {
+  // A limit reported to reset in 5 days that holds, for this and every later
+  // call, until the test removes the `limited` file in the job directory.
+  writeFileSync(join(dir, 'limited'), '');
+  limitReached(Math.floor(Date.now() / 1000) + 5 * 86_400);
 } else if (prompt.includes('QUOTA')) {
-  out({
-    type: 'rate_limit_event',
-    rate_limit_info: {
-      status: 'rejected',
-      resetsAt: Math.floor(Date.now() / 1000) + 1,
-    },
-  });
-  result('Claude usage limit reached', true);
+  limitReached(Math.floor(Date.now() / 1000) + 1);
 } else if (prompt.includes('SLEEP')) {
   say('Starting a long task', true);
   writeFileSync('unsaved.txt', 'work in progress\n');
@@ -111,11 +109,31 @@ if (prompt.includes('ASK')) {
         : 'That notice is a leftover background wait.',
     );
 } else {
+  out({
+    type: 'rate_limit_event',
+    rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour' },
+  });
   say('Editing the files', true);
   commitFeature();
   recordCheck();
   deliver();
   result('Added the feature.\n\n## Tests\nall 3 tests passed');
+}
+
+// A request the usage limit rejects, as the CLI reports it.
+function limitReached(resetsAt) {
+  out({
+    type: 'rate_limit_event',
+    rate_limit_info: { status: 'rejected', resetsAt },
+  });
+  out({
+    type: 'assistant',
+    message: {
+      content: [{ type: 'text', text: 'Claude usage limit reached' }],
+    },
+    error: 'rate_limit',
+  });
+  result('Claude usage limit reached', true);
 }
 
 // Commits feature.txt in the job's worktree.

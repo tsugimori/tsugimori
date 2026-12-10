@@ -110,8 +110,14 @@ export interface JobMeta {
   /** Once the agent used `progress`, commentary no longer becomes progress. */
   ownProgress: boolean;
   question?: { options?: string[]; questionId: string; text: string };
-  /** Set while the agent waits for the next turn after a usage limit. */
-  quotaResetAt?: number;
+  /**
+   * Set while a turn that tries again after a usage limit has not shown yet
+   * whether the limit still holds: the job stays `waiting_quota` for the
+   * gateway until the turn gets through (`#quotaPassed`).
+   */
+  quotaProbe?: true;
+  /** When a job waiting for a usage limit next tries to resume its turn. */
+  quotaRetryAt?: number;
   rateLimitResetAt?: number;
   reason?: RunnerQueuedReason;
   sessionId: null | string;
@@ -171,6 +177,12 @@ export const driverLimits = {
   /** How often a stopping agent's process group is checked within the grace. */
   killCheckMs: 500,
   quotaResumeDelayMs: 60_000,
+  /**
+   * How often a job waiting for a usage limit tries to resume before the
+   * reported reset: limits can reset early, and a request the limit rejects
+   * uses no quota.
+   */
+  quotaProbeMs: 15 * 60_000,
   /** When a usage limit gives no reset time, try again after this long. */
   quotaFallbackMs: 30 * 60_000,
   /** How long without output before checking that the agent still lives. */
@@ -296,6 +308,13 @@ export function testTail(summary: string) {
   );
 }
 
+/** Whether a `rate_limit_event` stream line reports the limit as allowed. */
+function quotaAllowed(line: Record<string, unknown>) {
+  const status = (line.rate_limit_info as { status?: unknown } | undefined)
+    ?.status;
+  return status === 'allowed' || status === 'allowed_warning';
+}
+
 /** Reads the reset time (ms) from a `rate_limit_event` stream line. */
 function rateLimitReset(line: Record<string, unknown>) {
   const info = line.rate_limit_info as
@@ -393,7 +412,7 @@ export class ClaudeJob {
     ) as JobMeta;
     const job = new ClaudeJob(deps, meta);
     if (meta.dispatch.isolated && !isFinalState(meta.state))
-      job.#backend = await deps.backend.isolate(jobId, () => job.#turnRuns);
+      job.#backend = await deps.backend.isolate(jobId, () => job.turnRuns);
     return job;
   }
 
@@ -441,7 +460,7 @@ export class ClaudeJob {
       if (dispatch.isolated && !this.#backend.remove)
         this.#backend = await this.#deps.backend.isolate(
           this.id,
-          () => this.#turnRuns,
+          () => this.turnRuns,
         );
       await this.#backend.ensure();
       if (dispatch.repo === null) {
@@ -514,8 +533,8 @@ export class ClaudeJob {
   }
 
   /** Whether a turn of this job runs (its agent process may be alive). */
-  get #turnRuns() {
-    return this.meta.state === 'running';
+  get turnRuns() {
+    return this.meta.state === 'running' || this.meta.quotaProbe === true;
   }
 
   get #hooks() {
@@ -735,6 +754,8 @@ export class ClaudeJob {
           });
         }
       } else if (line.type === 'assistant') {
+        // The CLI reports a rejected request as an assistant line with `error`.
+        if (line.error === undefined) await this.#quotaPassed();
         const content = (line.message as { content?: unknown } | undefined)
           ?.content;
         if (!Array.isArray(content)) continue;
@@ -752,6 +773,7 @@ export class ClaudeJob {
       } else if (line.type === 'rate_limit_event') {
         const reset = rateLimitReset(line);
         if (reset !== undefined) this.meta.rateLimitResetAt = reset;
+        else if (quotaAllowed(line)) await this.#quotaPassed();
       } else if (line.type === 'result') {
         if (this.meta.turnResult) this.#keepRound(this.meta.turnResult.text);
         this.meta.turnResult = {
@@ -966,20 +988,15 @@ export class ClaudeJob {
     if (this.#busy) return;
     this.#busy = true;
     try {
-      if (this.meta.state === 'waiting_quota') {
-        if (this.#now() >= (this.meta.quotaResetAt ?? 0)) {
-          delete this.meta.quotaResetAt;
-          this.meta.state = 'running';
-          await this.#deps.emit({
-            type: 'job.resumed',
-            jobId: this.id,
-            cause: 'quota',
-          });
+      if (this.meta.state === 'waiting_quota' && !this.meta.quotaProbe) {
+        if (this.#now() >= (this.meta.quotaRetryAt ?? 0)) {
+          delete this.meta.quotaRetryAt;
+          this.meta.quotaProbe = true;
           await this.#startTurn(resumePrompt);
         }
         return;
       }
-      if (this.meta.state !== 'running') return;
+      if (!this.turnRuns) return;
       await this.#readStream();
       await this.#flushProgress();
       const code = await this.#exitCode();
@@ -1024,8 +1041,28 @@ export class ClaudeJob {
     }
   }
 
+  /**
+   * Ends the wait of a job whose retry after a usage limit got through: the
+   * gateway sees it run again only now, not at every rejected retry.
+   */
+  async #quotaPassed() {
+    if (!this.meta.quotaProbe) return;
+    delete this.meta.quotaProbe;
+    this.meta.state = 'running';
+    await this.save();
+    await this.#deps.emit({
+      type: 'job.resumed',
+      jobId: this.id,
+      cause: 'quota',
+    });
+  }
+
   async #turnEnded(code: number) {
     const { question, turnResult, rateLimitResetAt } = this.meta;
+    const limited =
+      rateLimitResetAt !== undefined && (turnResult?.isError ?? code !== 0);
+    // A retry that ended for another reason reports that reason as it runs.
+    if (!limited) await this.#quotaPassed();
     if (question) {
       this.meta.state = 'waiting_input';
       await this.save();
@@ -1036,12 +1073,27 @@ export class ClaudeJob {
       });
       return;
     }
-    if (rateLimitResetAt !== undefined && (turnResult?.isError ?? code !== 0)) {
-      const resetAt =
-        rateLimitResetAt || this.#now() + driverLimits.quotaFallbackMs;
+    if (limited) {
+      const now = this.#now();
+      const resetAt = rateLimitResetAt || now + driverLimits.quotaFallbackMs;
+      const probed = this.meta.quotaProbe === true;
+      delete this.meta.quotaProbe;
       this.meta.state = 'waiting_quota';
-      this.meta.quotaResetAt = resetAt + driverLimits.quotaResumeDelayMs;
+      // Limits can reset before the reported time: try again on the way.
+      this.meta.quotaRetryAt = Math.min(
+        resetAt + driverLimits.quotaResumeDelayMs,
+        now + driverLimits.quotaProbeMs,
+      );
       await this.save();
+      // A retry the limit still rejects keeps the wait the gateway shows.
+      if (probed) {
+        this.#deps.log('info', 'runner.quota_still_reached', {
+          jobId: this.id,
+          resetAt,
+          retryAt: this.meta.quotaRetryAt,
+        });
+        return;
+      }
       await this.#deps.emit({
         type: 'job.quota',
         jobId: this.id,
