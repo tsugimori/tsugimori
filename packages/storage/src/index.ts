@@ -240,7 +240,7 @@ export type TicketQuestionStatus =
 
 /**
  * Why a question goes to the owner instead of being decided by the agent:
- * an irreversible action, cost, permissions and security, a deviation from an
+ * an action that loses something that cannot be got back, cost, permissions and security, a deviation from an
  * earlier owner decision, a user-visible choice the owner's goal does not
  * settle, or information or an action only the owner has.
  */
