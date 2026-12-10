@@ -756,8 +756,14 @@ test(
       f.store.findApprovalByPrompt(chat, card.messageId)?.status,
       'pending',
     );
+    const pending = f.gateway.admin.chat(chat)?.approvals?.[0];
+    assert.equal(pending?.status, 'pending');
+    assert.equal(pending?.taskId, approval.taskId);
+    assert.equal(pending?.expiresAt, approval.expiresAt);
     await f.press(card, 'owner', 'deny');
     await f.gateway.idle();
+    // A decided approval leaves the chat page's pending approvals.
+    assert.deepEqual(f.gateway.admin.chat(chat)?.approvals, []);
   },
 );
 

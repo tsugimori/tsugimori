@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Assets } from './assets.ts';
 import { readJson } from './body.ts';
+import { chatHistory } from './chat-history.ts';
 import { AdminEvents } from './events.ts';
 import { jobFilter } from './jobs.ts';
 import { webMessages } from './messages.ts';
@@ -284,6 +285,37 @@ export class AdminServer {
       return respond(response, 302, '');
     }
     const index = (await this.#assets.page(path))?.body;
+    if (index && url.searchParams.get('view') === 'history') {
+      const [adapterId, chatId] =
+        /^\/chats\/([^/]+)\/([^/]+)$/
+          .exec(path)
+          ?.slice(1)
+          .map((part) => {
+            try {
+              return decodeURIComponent(part);
+            } catch {
+              return '';
+            }
+          }) ?? [];
+      const cursor = url.searchParams.get('before');
+      const before = positiveInt(cursor);
+      if (!adapterId || !chatId || (cursor !== null && !before))
+        return respond(response, 400, m.invalidChat);
+      const data = this.#deps.reader.chat({ adapterId, chatId }, before);
+      return data
+        ? respond(
+            response,
+            200,
+            chatHistory(
+              index.toString('utf8'),
+              path,
+              data,
+              this.#deps.reader.workspace(),
+            ),
+            html,
+          )
+        : respond(response, 404, m.chatNotFound);
+    }
     return index
       ? respond(response, 200, index, html)
       : respond(

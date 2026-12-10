@@ -600,6 +600,8 @@ export function adminReader({
         decidedAt: approval.decidedAt,
         decidedBy: approval.decidedBy,
         expiresAt: approval.expiresAt,
+        failureReason: approval.failureReason ?? null,
+        imagePath: approval.imagePath ?? null,
         taskId: approval.taskId,
         args: call ? showTool(call).args : null,
       };

@@ -170,3 +170,51 @@ export function timeline(
       };
     });
 }
+
+export interface LaneSegment {
+  /** Start and width as percentages of the task's wall time. */
+  at: number;
+  tone: 'bad' | 'model' | 'ok' | 'run' | 'warn';
+  width: number;
+}
+
+/**
+ * The model and tool swim lanes of a task: each model turn and tool call as a
+ * segment of the time from the task's start to its end (or now while it runs).
+ */
+export function taskLanes(
+  task: Pick<
+    AdminTask,
+    'agentTiming' | 'createdAt' | 'finishedAt' | 'startedAt' | 'tools'
+  >,
+  now: number,
+) {
+  const start = task.startedAt ?? task.createdAt;
+  const end = task.finishedAt ?? now;
+  const wall = Math.max(0, end - start);
+  const clamp = (at: number) => Math.min(wall, Math.max(0, at - start));
+  const percent = (ms: number) => (wall ? (ms * 100) / wall : 0);
+  const place = (from: number, to: number) => ({
+    at: percent(clamp(from)),
+    width: percent(Math.max(0, clamp(to) - clamp(from))),
+  });
+  return {
+    model: (task.agentTiming?.modelGaps ?? []).map(
+      ({ endedAt, startedAt }): LaneSegment => ({
+        ...place(startedAt, endedAt),
+        tone: 'model',
+      }),
+    ),
+    tools: task.tools.map((tool): LaneSegment => ({
+      ...place(tool.startedAt, tool.endedAt ?? end),
+      tone:
+        tool.status === 'ok'
+          ? 'ok'
+          : tool.status === 'pending-approval'
+            ? 'warn'
+            : tool.status === 'error' || tool.status === 'denied'
+              ? 'bad'
+              : 'run',
+    })),
+  };
+}
