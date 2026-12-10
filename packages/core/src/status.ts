@@ -426,8 +426,8 @@ export function statusCard(
     );
     if (quota) {
       const details = [
-        quotaWindow(quota.primary, m, date),
-        quotaWindow(quota.secondary, m, date),
+        quotaWindow(quota.primary, m, date, now),
+        quotaWindow(quota.secondary, m, date, now),
         quota.rateLimitReachedType ? m.quotaReached : '',
       ].filter(Boolean);
       if (details.length) field(m.quota, ...details);
@@ -663,9 +663,10 @@ function quotaWindow(
   window: AgentQuotaWindow | undefined,
   m: StatusMessages,
   date: (timestamp: number) => string,
+  now: number,
 ) {
-  if (!window || window.usedPercent === undefined) return '';
-  const { windowDurationMins: minutes, resetsAt } = window;
+  if (!window) return '';
+  const { windowDurationMins: minutes, resetsAt, usedPercent } = window;
   let label = '';
   if (minutes === 10_080) label = m.quotaWeekly;
   else if (minutes === 1_440) label = m.quotaDaily;
@@ -673,11 +674,12 @@ function quotaWindow(
     label =
       minutes % 60 === 0 ? m.quotaHours(minutes / 60) : m.quotaMinutes(minutes);
 
-  const left = Math.max(0, Math.min(100, Math.round(100 - window.usedPercent)));
-  const reset =
-    resetsAt !== undefined && Math.abs(resetsAt) <= 8.64e12
-      ? m.quotaReset(date(resetsAt * 1_000))
-      : '';
+  const known = resetsAt !== undefined && Math.abs(resetsAt) <= 8.64e12;
+  // Usage cached before a reset no longer describes the window.
+  if (usedPercent === undefined || (known && resetsAt * 1_000 <= now))
+    return label + m.unknown;
+  const left = Math.max(0, Math.min(100, Math.round(100 - usedPercent)));
+  const reset = known ? m.quotaReset(date(resetsAt * 1_000)) : '';
   return label + m.quotaLeft(left) + reset;
 }
 
