@@ -197,7 +197,8 @@ A **query job** (`query: true`) answers a read-only request such as a question a
 production database. It has no branch, pushes nothing, may name no repository at all, and is not held back by the
 ticket's requirements gate.
 
-Job states: `queued`, `running`, `waiting_input`, `waiting_quota` (usage limit; resumes 60 s after the reset),
+Job states: `queued`, `running`, `waiting_input`, `waiting_quota` (usage limit; tries again
+every 15 minutes and at latest 60 s after the reported reset, so an early reset resumes it),
 `interrupted`, `done`, `failed`, `cancelled`, `timed_out`. The timeout counts only active time (default 6 hours,
 at most 24); waiting for input, quota or a reconnect does not count. A runner that is offline for more than 2 minutes
 is reported in the chats of its jobs; after 10 minutes the jobs it had taken become `interrupted`, while jobs it never

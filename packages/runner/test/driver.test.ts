@@ -2,7 +2,7 @@ import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, appendFile, readFile, writeFile } from 'node:fs/promises';
+import { access, appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 
@@ -551,6 +551,102 @@ test('a usage limit waits for the reset and resumes', async () => {
     (JSON.parse(calls[1]!) as { prompt: string }).prompt,
     'Continue where you stopped.',
   );
+});
+
+/** Starts a job whose usage limit reports a reset in 5 days and holds. */
+async function limitedJob(name: string) {
+  let skew = 0;
+  const started_ = await started('QUOTAFAR now', name, 'branch', {
+    now: () => Date.now() + skew,
+  });
+  const { job } = started_;
+  await until(
+    () => job.meta.state === 'waiting_quota',
+    () => job.poll(),
+  );
+  const calls = async () =>
+    (await readFile(join(job.dir, 'calls.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { args: string[]; prompt: string });
+  return {
+    ...started_,
+    calls,
+    /** Moves the clock past the next retry. */
+    toRetry: () => {
+      skew = job.meta.quotaRetryAt! - Date.now() + 1;
+    },
+  };
+}
+
+test('a usage limit that resets early resumes the job before the reported reset', async () => {
+  const { calls, events, job, toRetry } = await limitedJob('job-quota-early');
+  const quota = events.find((event) => event.type === 'job.quota');
+  assert.ok(quota?.type === 'job.quota');
+  // The reported reset is 5 days away; the retry comes after the probe interval.
+  assert.ok(quota.resetAt > Date.now() + 4 * 86_400_000);
+  const retryIn = job.meta.quotaRetryAt! - Date.now();
+  assert.ok(retryIn > driverLimits.quotaProbeMs - 5_000);
+  assert.ok(retryIn <= driverLimits.quotaProbeMs);
+  // The limit resets early.
+  await rm(join(job.dir, 'limited'));
+  toRetry();
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  assert.deepEqual(types(events), [
+    'job.started',
+    'job.session',
+    'job.quota',
+    'job.resumed',
+    'job.progress',
+    'job.result',
+  ]);
+  const resumed = events.find((event) => event.type === 'job.resumed');
+  assert.equal(resumed?.type === 'job.resumed' && resumed.cause, 'quota');
+  // The job goes on in its session instead of starting over.
+  const [, retry] = await calls();
+  assert.equal(retry?.prompt, 'Continue where you stopped.');
+  assert.equal(retry?.args[retry.args.indexOf('--resume') + 1], 'session-1');
+  const result = events.at(-1);
+  assert.equal(result?.type === 'job.result' && result.status, 'done');
+});
+
+test('a retry the usage limit still rejects keeps waiting without telling the gateway', async () => {
+  const { calls, events, job, toRetry } = await limitedJob('job-quota-held');
+  toRetry();
+  await until(
+    async () => (await calls()).length === 2 && !job.meta.quotaProbe,
+    () => job.poll(),
+  );
+  assert.equal(job.meta.state, 'waiting_quota');
+  // The gateway saw one pause and no resume.
+  assert.deepEqual(types(events), ['job.started', 'job.session', 'job.quota']);
+  // The next retry is a probe interval away, not at once.
+  const retryIn = job.meta.quotaRetryAt! - Date.now();
+  assert.ok(retryIn > driverLimits.quotaProbeMs - 5_000);
+  for (let i = 0; i < 5; i += 1) await job.poll();
+  assert.equal((await calls()).length, 2);
+  assert.equal(job.meta.state, 'waiting_quota');
+  await job.cancel('user');
+  const result = events.at(-1);
+  assert.equal(result?.type === 'job.result' && result.status, 'cancelled');
+});
+
+test('a running retry after a usage limit counts as a running turn', async () => {
+  const { job, toRetry } = await limitedJob('job-quota-probe');
+  assert.equal(job.turnRuns, false);
+  toRetry();
+  await job.poll();
+  assert.equal(job.meta.state, 'waiting_quota');
+  assert.equal(job.meta.quotaProbe, true);
+  assert.equal(job.turnRuns, true);
+  await until(
+    () => !job.meta.quotaProbe,
+    () => job.poll(),
+  );
+  assert.equal(job.turnRuns, false);
 });
 
 test('the progress tool takes over from commentary', async () => {

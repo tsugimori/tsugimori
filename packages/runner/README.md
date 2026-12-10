@@ -179,7 +179,10 @@ not check again.
   test tail comes from the `Tests` heading of the latest round's result only; success or failure and the error
   message also follow the latest round.
 - A question pauses the job (`waiting_input`) until the reply resumes the session. A usage limit pauses it
-  (`waiting_quota`) and resumes 60 s after the reset.
+  (`waiting_quota`) and resumes the session 60 s after the reported reset. Limits can reset earlier, so the job also
+  tries to resume every 15 minutes: a request the limit rejects uses no quota, the job keeps waiting without telling
+  the gateway, and only a retry that gets through (an assistant reply without `error` or an `allowed`
+  `rate_limit_event`) reports the job as resumed.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
   and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH

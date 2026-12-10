@@ -438,7 +438,7 @@ export class RunnerLoop {
    */
   turnRunning() {
     return this.#activeJobs().some(
-      (job) => !job.meta.dispatch.isolated && job.meta.state === 'running',
+      (job) => !job.meta.dispatch.isolated && job.turnRuns,
     );
   }
 
