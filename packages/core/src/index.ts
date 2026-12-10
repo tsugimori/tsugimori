@@ -167,6 +167,12 @@ import {
   runnerJobProvider,
   shortJobId,
 } from './jobs.ts';
+import {
+  formatLoginExpiry,
+  LoginExpiryNotices,
+  type LoginExpirySend,
+  type LoginExpiryTarget,
+} from './login-expiry.ts';
 import { Memory } from './memory.ts';
 import {
   type BranchMerge,
@@ -436,6 +442,8 @@ export class Gateway {
   #applyingConfig = false;
   #platformAttachedDuringApply = false;
   #recordsTimer?: NodeJS.Timeout;
+  #loginExpiryTimer?: NodeJS.Timeout;
+  readonly #loginExpiry: LoginExpiryNotices;
   #closeWatch?: ReturnType<typeof watch>;
   #environmentNotification?: Promise<void>;
   #expiry?: Promise<void>;
@@ -575,6 +583,8 @@ export class Gateway {
           this.#scheduler.tick();
           void this.#reportFailures();
           void this.#reportStartupNotice();
+          // A reminder that found no owner DM at start goes out now.
+          void this.#checkLoginExpiry();
           void this.#jobs.deliverPending();
         }
         this.#reportPlatformNotices();
@@ -889,6 +899,16 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#runtime.registerBuiltinAdapter(this.#tickets.workAdapter);
+    this.#loginExpiry = new LoginExpiryNotices({
+      config: () => this.#runtime.config,
+      log,
+      now,
+      redact: (text) => this.#runtime.redactSecrets(text),
+      send: (text, target) => this.#sendLoginExpiry(text, target),
+      store,
+      targets: () => this.#loginExpiryTargets(),
+      trace: this.#trace,
+    });
     this.#runnerRelay = new RunnerRelay({
       choices: this.#chatChoices,
       hub: this.#runners,
@@ -1682,6 +1702,7 @@ export class Gateway {
     this.#state = 'running';
     this.#scheduleStartupHoldExpiry();
     this.#scheduleRecordPrune(60_000);
+    this.#scheduleLoginExpiryCheck(0);
     this.#scheduler.start();
     void this.#jobs.deliverPending();
     // Free-text ticket projects become registered projects once; a failed
@@ -1737,6 +1758,154 @@ export class Gateway {
         if (this.#state === 'running') this.#scheduleRecordPrune(60 * 60_000);
       }
     }, delay).unref();
+  }
+
+  /**
+   * Checks when the agents' and runners' logins end, now and then hourly;
+   * reading the end times calls no model.
+   */
+  #scheduleLoginExpiryCheck(delay: number) {
+    clearTimeout(this.#loginExpiryTimer);
+    this.#loginExpiryTimer = setTimeout(() => {
+      void this.#checkLoginExpiry().finally(() => {
+        if (this.#state === 'running')
+          this.#scheduleLoginExpiryCheck(60 * 60_000);
+      });
+    }, delay).unref();
+  }
+
+  #checkLoginExpiry() {
+    if (this.#isStopping() || this.#updatesBlocked()) return Promise.resolve();
+    return this.#loginExpiry.check();
+  }
+
+  /**
+   * The logins whose end is known: each agent's own, with the gateway-host
+   * runners that report the same end as sharing it, and each runner's own.
+   */
+  async #loginExpiryTargets(): Promise<LoginExpiryTarget[]> {
+    const runners = this.#deps.store.listRunners().map((runner) => ({
+      runner,
+      agents: this.#runners.capabilities(runner.id)?.agents ?? [],
+    }));
+    const targets: LoginExpiryTarget[] = [];
+    for (const { id } of this.#runtime.config.agents) {
+      const connector = this.#runtime.getAgent(id)?.agent;
+      if (!connector?.loginExpiry) continue;
+      let expiry;
+      try {
+        expiry = await connector.loginExpiry();
+      } catch (error) {
+        this.#deps.log({
+          level: 'warn',
+          event: 'login_expiry.read_failed',
+          target: `agent/${id}`,
+          error: this.#describe(error),
+        });
+        continue;
+      }
+      if (expiry.state !== 'known') continue;
+      targets.push({
+        kind: 'agent',
+        id,
+        expiresAt: expiry.expiresAt,
+        sharedBy: runners
+          .filter(({ agents }) =>
+            agents.some(
+              (agent) =>
+                agent.login === 'shared' &&
+                agent.loginExpiresAt === expiry.expiresAt,
+            ),
+          )
+          .map(({ runner }) => runner.id),
+      });
+    }
+    for (const { runner, agents } of runners)
+      for (const agent of agents)
+        if (agent.login !== 'shared' && agent.loginExpiresAt !== undefined)
+          targets.push({
+            kind: 'runner',
+            id: runner.id,
+            expiresAt: agent.loginExpiresAt,
+          });
+    return targets;
+  }
+
+  /**
+   * Sends a login expiry reminder to the owner's DM with a button that starts
+   * `/setup login <id>`; the text names the command too, because the button
+   * ends with the gateway process. A send that may have arrived counts as
+   * sent, so the owner does not get it twice.
+   */
+  async #sendLoginExpiry(
+    text: string,
+    target: LoginExpiryTarget,
+  ): Promise<LoginExpirySend> {
+    const m = systemMessages(this.#runtime.config.locale).loginExpiry;
+    const delivery = await this.#deliverToOwner(
+      `login-expiry/${target.kind}/${target.id}`,
+      async ({ adapter, address, ownerId }) => {
+        const message = {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          parseTextMentions: false,
+          ...chatSetupText(text),
+        };
+        if (!supportsChoices(adapter)) {
+          await this.#outbound.send(adapter, message);
+          return;
+        }
+        await this.#chatChoices.send(
+          adapter,
+          message,
+          ownerId,
+          [{ value: 'login', label: m.button }],
+          (_choice, finish, event) =>
+            this.#loginButton(adapter, address, event, target.id, finish),
+          { owners: true },
+        );
+      },
+    );
+    return delivery.status === 'sent' || delivery.status === 'delivery_unknown'
+      ? 'sent'
+      : 'undelivered';
+  }
+
+  /** Runs `/setup login <id>` for the owner who pressed a reminder's button. */
+  async #loginButton(
+    adapter: PlatformAdapter,
+    address: { chatId: string; threadId?: string },
+    event: Extract<PlatformInboundEvent, { type: 'callback' }>,
+    id: string,
+    finish: (text: FinishText) => Promise<void>,
+  ) {
+    const args = `login ${id}`;
+    const message: InboundMessage = {
+      type: 'message',
+      chatId: address.chatId,
+      ...(address.threadId !== undefined && { threadId: address.threadId }),
+      chatKind: 'dm',
+      messageId: event.messageId,
+      userId: event.userId,
+      text: `/setup ${args}`,
+      at: this.#now(),
+    };
+    const chat = { adapterId: adapter.id, chatId: address.chatId };
+    await this.#trace.span(
+      'trigger.command',
+      { ...chat, command: 'setup', source: 'login_expiry' },
+      () =>
+        this.#command(
+          adapter,
+          chat,
+          message,
+          // `/setup` reads no message sequence.
+          0,
+          this.#auth.isOwner({ adapterId: adapter.id, userId: event.userId }),
+          { name: 'setup', args },
+          { address: event, finish },
+        ),
+    );
   }
 
   waitForPlatformDetach(id: string) {
@@ -1938,6 +2107,7 @@ export class Gateway {
         throw new SetupError('The gateway is not ready.');
       const reports = await this.#runtime.doctor();
       this.#notifyAdminReload();
+      void this.#checkLoginExpiry();
       return reports;
     });
     this.#configUpdates = work.then(
@@ -2820,6 +2990,7 @@ export class Gateway {
     while (this.#migratedPrompts.size)
       await Promise.allSettled(this.#migratedPrompts.values());
     await this.#environmentNotification;
+    await this.#loginExpiry.idle();
     await this.#startupNotice;
     while (this.#platformNotifications.size)
       await Promise.allSettled(this.#platformNotifications.values());
@@ -2844,6 +3015,7 @@ export class Gateway {
     this.#deps.updates?.connection.close();
     const routesStopped = this.#routes.close();
     clearTimeout(this.#recordsTimer);
+    clearTimeout(this.#loginExpiryTimer);
     clearTimeout(this.#updateDrainTimer);
     clearTimeout(this.#updateStartupHoldTimer);
     this.#updateInbound.length = 0;
@@ -4185,7 +4357,20 @@ export class Gateway {
               ? [m.status.rev(runner.sha.slice(0, 7))]
               : []),
             ...(details
-              ? capabilities.agents.map((agent) => m.status.claude(agent.login))
+              ? capabilities.agents.map((agent) =>
+                  m.status.claude(
+                    agent.login,
+                    agent.loginExpiresAt === undefined
+                      ? undefined
+                      : {
+                          at: formatLoginExpiry(
+                            agent.loginExpiresAt,
+                            this.#runtime.config.timezone,
+                          ),
+                          ended: agent.loginExpiresAt <= this.#now(),
+                        },
+                  ),
+                )
               : []),
             m.status.tools(
               capabilities.tools

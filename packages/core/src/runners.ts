@@ -670,6 +670,9 @@ export class RunnerHub {
       case 'activity':
         this.#activity(connection, message);
         return;
+      case 'agents':
+        this.#updateAgents(connection, message.agents);
+        return;
       case 'capacity':
         connection.capacity = message;
         connection.dispatched = 0;
@@ -1662,6 +1665,22 @@ export class RunnerHub {
         capabilities: { ...runner.capabilities, git },
       });
     this.#deps.trace.record('runner.git_identity', { runnerId });
+  }
+
+  /** Keeps a connected runner's new agent login state, in memory and stored. */
+  #updateAgents(connection: Connection, agents: RunnerCapabilities['agents']) {
+    if (!Array.isArray(agents) || !connection.capabilities) return;
+    connection.capabilities = { ...connection.capabilities, agents };
+    const runner = this.#deps.store.getRunner(connection.runnerId);
+    if (runner?.capabilities)
+      this.#deps.store.saveRunner({
+        ...runner,
+        capabilities: { ...runner.capabilities, agents },
+      });
+    this.#deps.trace.record('runner.agents', {
+      runnerId: connection.runnerId,
+      logins: agents.map(({ login }) => login).join(','),
+    });
   }
 
   /** Asks the runner to start a login for its agent (`/setup login <runner>`). */

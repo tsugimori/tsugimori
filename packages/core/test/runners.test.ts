@@ -2913,3 +2913,29 @@ test('an owner answer from the admin console reaches the job like a reply in the
     source: 'web',
   });
 });
+
+test('an agents report updates the runner’s stored login state without asking a logged-in runner to log in', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token, {
+    capabilities: {
+      ...capabilities,
+      agents: [{ kind: 'claude', login: 'ok', loginExpiresAt: 1_000 }],
+    },
+  });
+  const agents = [
+    { kind: 'claude' as const, login: 'ok' as const, loginExpiresAt: 2_000 },
+  ];
+  runner.send({ type: 'agents', agents });
+  await f.until(
+    () => f.hub.capabilities('box')?.agents[0]?.loginExpiresAt === 2_000,
+  );
+  assert.deepEqual(
+    (f.store.getRunner('box')?.capabilities as { agents?: unknown }).agents,
+    agents,
+  );
+  assert.equal(
+    runner.received.some(({ type }) => type === 'login.start'),
+    false,
+  );
+});

@@ -202,6 +202,14 @@ Approval cards and prompts for an action in a chat stay in that chat. Only cards
 
 Only the owner approves a card in the owner's direct chat. When the card is on another platform than the request, the gateway checks the person who answers against the owner configured or paired for the platform where the card is answered, and checks the requester on the platform of the request. A secret answered in the owner's direct chat on the primary platform is saved for the platform or plugin whose setup asked for it.
 
+## Login expiry reminders
+
+An agent connector that knows when its login ends reports it through `loginExpiry()`, such as the [Claude agent](../plugins/agent-claude-sdk/README.md#checks-and-status) from its browser login file, and a [runner](runners.md#claude-login) reports the end of its own or the shared Claude login. The gateway reads these times at start, after each `doctor` run, and hourly; reading them calls no model.
+
+The owner gets a direct message, like other [owner notices](#owner-notices), when 7 days are left, when 1 day is left, and once the login has ended. Each message names the end in the workspace time zone and locale, what stops working (the chats the agent answers and the jobs of gateway-host runners that share the login, or the runner's jobs), and the `/setup login <id>` command, with a **Log in again** button where the platform has buttons. The button runs the same command for the owner; it lasts until the gateway stops, and the command in the text works after that.
+
+Each threshold is sent once per end time: the gateway records it in the database, so a restart does not send it again, and a new login changes the end time and starts the thresholds over. A message that found no owner direct chat is tried again at the next check. When the end cannot be read, such as with a setup token, `doctor` says why and no message is sent. Each send is traced as `login_expiry.notice` with the target, threshold, end time and outcome.
+
 ## Startup notices
 
 After each start, the gateway sends one startup notice to the owner's direct chat on the primary platform, as described in [Owner notices](#owner-notices). Set `notifications.startup` to `false` to turn it off; the setting reloads while the gateway runs.

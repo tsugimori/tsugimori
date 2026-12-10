@@ -727,7 +727,12 @@ async function runLoop(
         : { available: false, error: journal.error ?? 'unavailable' },
     };
   }
-  const agentStatus = () => claudeStatus(backend, paths, { shared });
+  const agentStatus = () =>
+    claudeStatus(backend, paths, {
+      ...(config.local && {
+        sharedHome: resolve(config.local.workspace, config.local.claudeHome),
+      }),
+    });
   // The gateway-host runner shares the gateway's own Claude login.
   const login = shared
     ? undefined

@@ -182,6 +182,7 @@ export async function fixture(
     isolatedRuntime?: boolean;
     listModels?: AgentConnector['listModels'];
     locale?: 'en' | 'zh-TW';
+    loginExpiry?: AgentConnector['loginExpiry'];
     now?: () => number;
     onScopedTool?: (args: unknown, userId: string) => void;
     outboundPush?: PlatformCapabilities['outboundPush'];
@@ -276,6 +277,7 @@ export async function fixture(
           describeSession: options.describeSession,
           economyModel: options.economyModel,
           listModels: options.listModels,
+          loginExpiry: options.loginExpiry,
           readCliAdditions: options.readCliAdditions,
           reviewerModel: options.reviewerModel,
           run: (request, io) =>

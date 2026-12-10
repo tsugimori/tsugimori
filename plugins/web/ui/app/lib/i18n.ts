@@ -20,6 +20,10 @@ const en = {
     slots: (used: number, max: number) => `${used}/${max}`,
     title: (id: string, free: number, max: number) =>
       `${id}: ${free} of ${max} slots free`,
+    login: (days: number) =>
+      days <= 0 ? 'login expired' : `login ${days}d left`,
+    loginTitle: (at: string, ended: boolean) =>
+      ended ? `Login expired ${at}` : `Login expires ${at}`,
     none: 'No runners',
   },
   zoneTime: (zone: string) => `${zone} time`,
@@ -319,6 +323,9 @@ const zh: Messages = {
     offline: '離線',
     slots: (used, max) => `${used}/${max}`,
     title: (id, free, max) => `${id}：${max} 個空位中有 ${free} 個可用`,
+    login: (days) => (days <= 0 ? '登入已過期' : `登入剩 ${days} 天`),
+    loginTitle: (at, ended) =>
+      ended ? `登入已於 ${at} 到期` : `登入將於 ${at} 到期`,
     none: '沒有 runner',
   },
   zoneTime: (zone) => `${zone}時間`,

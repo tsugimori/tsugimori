@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { createBackend } from '../src/backends.ts';
+import {
+  claudeStatus,
+  loginExpiresAt,
+  writeClaudeSecrets,
+} from '../src/claude-auth.ts';
+import { runnerPaths } from '../src/config.ts';
+
+const login = (oauth: Record<string, unknown>, pretty = false) =>
+  JSON.stringify(
+    {
+      claudeAiOauth: {
+        accessToken: 'sk-ant-oat-secret',
+        refreshToken: 'sk-ant-ort-secret',
+        ...oauth,
+      },
+    },
+    null,
+    pretty ? 2 : undefined,
+  );
+
+test('only the refresh token end is read from a login file', () => {
+  assert.equal(
+    loginExpiresAt(login({ refreshTokenExpiresAt: 1_798_031_136_273 })),
+    1_798_031_136_273,
+  );
+  assert.equal(loginExpiresAt(login({ refreshTokenExpiresAt: 42 }, true)), 42);
+  assert.equal(loginExpiresAt('"refreshTokenExpiresAt": 42'), 42);
+  assert.equal(loginExpiresAt(login({ expiresAt: 42 })), undefined);
+  assert.equal(loginExpiresAt(''), undefined);
+});
+
+test('the runner reports when its own or the shared Claude login ends; a token has no end', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-runner-claude-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const paths = runnerPaths(join(root, 'runner'));
+  const backend = createBackend('host', {
+    config: {} as never,
+    paths,
+    codeMount: '',
+  });
+  const own = join(root, 'claude');
+  await mkdir(own, { recursive: true });
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = own;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+  });
+
+  const status = async (sharedHome?: string) => {
+    const result = await claudeStatus(
+      backend,
+      paths,
+      sharedHome === undefined ? {} : { sharedHome },
+    );
+    delete result.version;
+    return result;
+  };
+  // A missing login stays missing, as before.
+  assert.deepEqual(await status(), { login: 'missing' });
+  await writeFile(join(own, '.credentials.json'), login({}, true));
+  assert.deepEqual(await status(), { login: 'ok' });
+  await writeFile(
+    join(own, '.credentials.json'),
+    login({ refreshTokenExpiresAt: 5_000 }, true),
+  );
+  assert.deepEqual(await status(), { login: 'ok', loginExpiresAt: 5_000 });
+
+  // The gateway-host runner reads the shared login on the host.
+  const shared = join(root, 'gateway-home');
+  await mkdir(shared);
+  assert.deepEqual(await status(shared), { login: 'shared' });
+  await writeFile(
+    join(shared, '.credentials.json'),
+    login({ refreshTokenExpiresAt: 7_000 }),
+  );
+  assert.deepEqual(await status(shared), {
+    login: 'shared',
+    loginExpiresAt: 7_000,
+  });
+
+  // A stored token replaces the login file and has no known end.
+  await writeClaudeSecrets(paths, { token: 'sk-ant-oat-token' });
+  assert.deepEqual(await status(), { login: 'ok' });
+});

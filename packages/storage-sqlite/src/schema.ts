@@ -769,6 +769,25 @@ export const runners = sqliteTable('runners', {
   >(),
 });
 
+/**
+ * Login expiry reminders sent to the owner, one row per target, expiry and
+ * threshold, so a restart does not send one again. A new login changes the
+ * expiry, which starts the thresholds over.
+ */
+export const loginExpiryNotices = sqliteTable(
+  'login_expiry_notices',
+  {
+    /** `agent/<id>` or `runner/<id>`. */
+    target: text('target').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    threshold: text('threshold').notNull(),
+    sentAt: integer('sent_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.target, table.expiresAt, table.threshold] }),
+  ],
+);
+
 export const tickets = sqliteTable(
   'tickets',
   {

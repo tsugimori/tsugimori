@@ -61,6 +61,8 @@ export interface CheckContext extends PluginFactoryContext {
   runtimeDir: string;
   /** Startup checks can leave network probes to the adapter's start method. */
   startup?: boolean;
+  /** The workspace time zone, for times the check shows. */
+  timezone?: string;
 }
 
 export interface CheckItem {

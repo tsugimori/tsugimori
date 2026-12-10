@@ -25,6 +25,7 @@ import {
   claudeCredentials,
   validateClaudeCredential,
 } from './credentials.ts';
+import { loginExpiryCheck } from './login-expiry.ts';
 
 export const apiKeyName = 'ANTHROPIC_API_KEY';
 export const oauthTokenName = 'CLAUDE_CODE_OAUTH_TOKEN';
@@ -294,6 +295,20 @@ export async function claudeChecks(ctx: CheckContext): Promise<CheckItem[]> {
     options.token ||
     (home === 'writable' && (await authStatus(ctx, cli, options))),
   );
+  // Startup checks leave the expiry out: the gateway's expiry notice tells
+  // the owner once, and a startup failure would be sent again at every start.
+  const expiry =
+    authenticated && !ctx.startup
+      ? await loginExpiryCheck(
+          {
+            entryId: ctx.entry.id,
+            home: options.home,
+            timezone: ctx.timezone,
+            workspace: ctx.workspace,
+          },
+          options,
+        )
+      : undefined;
   return [
     ...items,
     {
@@ -319,6 +334,7 @@ export async function claudeChecks(ctx: CheckContext): Promise<CheckItem[]> {
       },
       capabilities: ['agent'],
     },
+    ...(expiry ? [expiry] : []),
     {
       id: 'claude-compaction',
       title: 'Claude context compaction',

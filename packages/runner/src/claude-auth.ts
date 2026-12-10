@@ -56,13 +56,37 @@ export function claudeAiLogin(env: Record<string, string>) {
 }
 
 /**
+ * The end of a Claude browser login, from the `refreshTokenExpiresAt` field
+ * of `.credentials.json`. Only that number is matched, so no token is read
+ * into a log or a message.
+ */
+export function loginExpiresAt(text: string) {
+  const match = /"refreshTokenExpiresAt"\s*:\s*(\d+)/.exec(text);
+  const value = match ? Number(match[1]) : NaN;
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+async function sharedExpiry(home: string) {
+  try {
+    return loginExpiresAt(
+      await readFile(join(home, '.credentials.json'), 'utf8'),
+    );
+  } catch {
+    // A missing or unreadable file reports no expiry; the gateway's own
+    // doctor names the reason.
+    return undefined;
+  }
+}
+
+/**
  * Claude Code's login state for jobs: `shared` on the gateway host, `ok`
- * with a stored token, key or credentials file, otherwise `missing`.
+ * with a stored token, key or credentials file, otherwise `missing`. A
+ * browser login, own or shared, also reports when it ends.
  */
 export async function claudeStatus(
   backend: Backend,
   paths: RunnerPaths,
-  { shared }: { shared: boolean },
+  { sharedHome }: { sharedHome?: string },
 ): Promise<AgentStatus> {
   let version: string | undefined;
   try {
@@ -73,7 +97,14 @@ export async function claudeStatus(
   } catch {
     // Reported as missing below.
   }
-  if (shared) return { login: 'shared', ...(version && { version }) };
+  if (sharedHome !== undefined) {
+    const expiresAt = await sharedExpiry(sharedHome);
+    return {
+      login: 'shared',
+      ...(version && { version }),
+      ...(expiresAt !== undefined && { loginExpiresAt: expiresAt }),
+    };
+  }
   const secrets = await readClaudeSecrets(paths);
   if (secrets.token || secrets.apiKey)
     return { login: 'ok', ...(version && { version }) };
@@ -84,11 +115,17 @@ export async function claudeStatus(
           '.credentials.json',
         )
       : '/root/.claude/.credentials.json';
+  // One call checks the file and prints only the expiry field.
   const check = await backend
-    .exec(`test -s '${credentials}'`, { timeoutMs: 60_000 })
-    .catch(() => ({ code: 1 }));
+    .exec(
+      `test -s '${credentials}' && { grep -o '"refreshTokenExpiresAt" *: *[0-9]*' '${credentials}' || true; }`,
+      { timeoutMs: 60_000 },
+    )
+    .catch(() => ({ code: 1, stdout: '' }));
+  const expiresAt = check.code === 0 ? loginExpiresAt(check.stdout) : undefined;
   return {
     login: check.code === 0 ? 'ok' : 'missing',
     ...(version && { version }),
+    ...(expiresAt !== undefined && { loginExpiresAt: expiresAt }),
   };
 }

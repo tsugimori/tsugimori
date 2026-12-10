@@ -42,6 +42,7 @@ function developFake() {
         max: 2,
         offlineSince: null,
         revision: 'abc',
+        loginExpiresAt: null,
       },
     ],
     overview: () => ({
