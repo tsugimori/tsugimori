@@ -970,6 +970,7 @@ export class RunnerHub {
           }),
         });
       this.#deps.activity?.(job);
+      void jobs.askStalled(job.id);
       void jobs.wakeStalled(job.id);
     }
   }

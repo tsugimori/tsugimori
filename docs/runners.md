@@ -193,6 +193,15 @@ the task to its call, such as a call it read before a restart, does the descript
   command's when one runs, else the time without output. Commands show their first line, up to 60 characters. In
   `delete` mode it is refreshed with the header once a minute; in `keep` mode it follows the last line without adding
   one, and the kept message does not keep it. New output from the lead removes it.
+- After 5 minutes the runner job's lead is asked once for that stall, by a [supplement](#supplements), to send one
+  `progress` line saying what it is doing now and what is left. The time counts its subagents' lines too, so a lead
+  that waits on a subagent that keeps working is not asked, and neither is a lead that reports progress. The answer is
+  an ordinary progress line (see [What a running job is doing](#what-a-running-job-is-doing)); the request posts
+  nothing to the chat and wakes nobody. The lead gets it at the end of its next own tool call or with its next round,
+  like any supplement, and a long command is not interrupted. The request is recorded as a `supplement` job event with
+  `cause: stall` and the stall ID, so the same stall is not asked again, also after a restart; new output followed by
+  another 5 quiet minutes is a new stall and is asked again. An end notice does not list it among the supplements the
+  lead did not get. Each request is traced as `job.progress_request` with its outcome.
 - After 15 minutes it is marked with `⚠` and the chat that started the job is woken once for that stall, where its
   other wake-ups go: the job, what runs and for how long, how long the lead has been quiet, whether its turn has
   ended, the round it scheduled (if any), its last progress line and the planned next step. The agent decides

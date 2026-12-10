@@ -45,8 +45,18 @@ export const jobLimits = {
  */
 export const jobStallLimits = {
   showAfterMs: 2 * 60_000,
+  /** When the lead is asked once, by a supplement, for a progress line. */
+  askAfterMs: 5 * 60_000,
   wakeAfterMs: 15 * 60_000,
 };
+
+/**
+ * The supplement that asks a quiet lead for a progress line. The stall time
+ * counts its subagents' lines too, so a lead whose subagent works is not
+ * asked.
+ */
+export const jobProgressRequest =
+  'Progress check: there has been no new output from you or your subagents for 5 minutes. Send one `progress` line saying what you are doing now and what is left, then go on with your work unchanged. This changes nothing else.';
 
 /**
  * A runner job that has waited in the queue for `wakeAfterMs` wakes the chat
@@ -293,6 +303,8 @@ export function undeliveredSupplements(
       ({ kind, data }) =>
         kind === 'supplement' &&
         data?.via === 'sent' &&
+        // The runner's own progress request is nothing the owner sent.
+        data.cause !== 'stall' &&
         !delivered.has(data.supplementId),
     )
     .map(({ text }) => text);
@@ -673,6 +685,8 @@ export class Jobs {
   >();
   /** Stall wakes on their way, by job and stall. */
   readonly #stallWaking = new Set<string>();
+  /** `jobId:stallId` of the stalls whose progress request is under way or done. */
+  readonly #stallAsked = new Set<string>();
   /** Queued jobs whose queue wake is on its way. */
   readonly #queueWaking = new Set<string>();
   #runners?: RunnerJobControl;
@@ -1072,6 +1086,48 @@ export class Jobs {
       }),
       ...(wake > 0 && { wakeInMs: wake }),
     };
+  }
+
+  /**
+   * Asks the lead of a running runner job for a progress line, once per
+   * stall, after `jobStallLimits.askAfterMs` without new output from it or
+   * its subagents: a supplement (`jobProgressRequest`) that its next own tool
+   * call or turn hands over. The supplement event, with `cause: stall` and
+   * the stall ID, marks the stall as asked, so a restart does not ask again.
+   * The answer is an ordinary progress line; nothing wakes the chat.
+   */
+  async askStalled(id: string) {
+    const job = this.get(id);
+    if (!job || this.#closed) return;
+    const activity = this.activity(job);
+    if (!activity || activity.quietMs < jobStallLimits.askAfterMs) return;
+    const { stallId } = activity;
+    const key = `${job.id}:${stallId}`;
+    if (
+      this.#stallAsked.has(key) ||
+      this.#deps.store
+        .jobEvents(job.id, { kinds: ['supplement'] })
+        .some(({ data }) => data?.cause === 'stall' && data.stallId === stallId)
+    )
+      return;
+    // Tried once per stall: a runner that cannot take it now is not asked
+    // again each minute.
+    this.#stallAsked.add(key);
+    const attrs = { jobId: job.id, stallId, quietMs: activity.quietMs };
+    try {
+      const outcome = await this.supplement(job.id, jobProgressRequest, {
+        cause: 'stall',
+        stallId,
+      });
+      this.#deps.trace.record('job.progress_request', { ...attrs, outcome });
+    } catch (error) {
+      this.#deps.log({
+        level: 'error',
+        event: 'job.progress_request_failed',
+        ...attrs,
+        error: describeError(error, this.#deps.redact),
+      });
+    }
   }
 
   /**

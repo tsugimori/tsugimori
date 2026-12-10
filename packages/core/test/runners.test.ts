@@ -22,6 +22,7 @@ import type { RunnerLimits } from '../src/runners.ts';
 // The runner's own outbox numbers the events, as on a real runner.
 import { Outbox } from '../../runner/src/outbox.ts';
 import {
+  jobProgressRequest,
   jobQuestion,
   Jobs,
   jobWakeText,
@@ -2448,6 +2449,175 @@ test('with subagent activity, a question still wakes the chat, the waiting job s
   assert.equal((await get()).subagents, undefined);
   // A job cancelled by the agent does not wake its chat, as before.
   assert.equal(f.woken.length, 1);
+});
+
+/** The progress requests (supplements with `cause: stall`) sent to the job. */
+function progressRequests(
+  f: Awaited<ReturnType<typeof stallFixture>>['f'],
+  jobId: string,
+) {
+  return f.store
+    .jobEvents(jobId, { kinds: ['supplement'] })
+    .filter(({ data }) => data?.cause === 'stall');
+}
+
+/** Answers every `job.supplement` request the runner gets, as a runner does. */
+function acceptSupplements(
+  runner: Awaited<ReturnType<typeof stallFixture>>['runner'],
+) {
+  const accepted: { supplementId: string; text: string }[] = [];
+  let stopped = false;
+  void (async () => {
+    let after = 0;
+    while (!stopped) {
+      const sent = await runner.next('job.supplement', after);
+      after = runner.received.indexOf(sent) + 1;
+      if (stopped) return;
+      accepted.push({ supplementId: sent.supplementId, text: sent.text });
+      runner.send({ type: 'done', requestId: sent.requestId });
+    }
+  })();
+  return {
+    accepted,
+    stop: () => {
+      stopped = true;
+    },
+  };
+}
+
+test('a lead quiet for 5 minutes is asked once per stall for a progress line, by a supplement; the chat is neither told nor woken', async (t) => {
+  const fixture = await stallFixture(t);
+  const { clock, event, f, job, report, runner, stallWakes } = fixture;
+  const { get } = jobTools(fixture);
+  const { accepted, stop } = acceptSupplements(runner);
+  t.after(stop);
+  const progress = f.progress.length;
+  // The lead runs a long command without reporting.
+  const quiet = (minutes: number, stallId: string) =>
+    report({
+      quietMs: minutes * minute,
+      stallId,
+      turnEnded: false,
+      command: { text: 'sleep 600', runningMs: minutes * minute },
+    });
+  for (let minutes = 1; minutes <= 4; minutes += 1) await quiet(minutes, '7');
+  assert.equal(progressRequests(f, job.id).length, 0);
+  await quiet(5, '7');
+  await f.until(() => progressRequests(f, job.id).length === 1);
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0]!.text, jobProgressRequest);
+  assert.match(accepted[0]!.text, /what you are doing now and what is left/u);
+  assert.equal(progressRequests(f, job.id)[0]!.data?.stallId, '7');
+  // The same stall is not asked again.
+  await quiet(6, '7');
+  await quiet(9, '7');
+  assert.equal(progressRequests(f, job.id).length, 1);
+  // The lead's answer is an ordinary progress line, and ends the stall.
+  event({
+    type: 'job.progress',
+    at: clock.now,
+    text: 'Running the long test; left: the report',
+  });
+  await f.until(() =>
+    f.progress.some(({ text }) => text?.startsWith('Running the long test')),
+  );
+  assert.equal(
+    ((await get()).lastProgress as { text: string }).text,
+    'Running the long test; left: the report',
+  );
+  // A new stall is asked only after another 5 quiet minutes.
+  await quiet(1, '9');
+  await quiet(4, '9');
+  assert.equal(progressRequests(f, job.id).length, 1);
+  await quiet(5, '9');
+  await f.until(() => progressRequests(f, job.id).length === 2);
+  // Neither the request nor the answer adds a chat message or a wake.
+  assert.equal(f.progress.length, progress + 1);
+  assert.equal(f.woken.length, 0);
+  assert.equal(stallWakes().length, 0);
+  // A request the lead had not got when the job ended is not listed as the
+  // owner's in the end notice.
+  assert.deepEqual(undeliveredSupplements(f.store, job.id), []);
+});
+
+test('a lead waiting 6 minutes on a subagent that keeps working is not asked', async (t) => {
+  const { f, job, report, runner } = await stallFixture(t);
+  const { accepted, stop } = acceptSupplements(runner);
+  t.after(stop);
+  // The subagent's lines count as output, so the runner reports the lead as
+  // quiet for under a minute each time while its Agent call runs on.
+  for (let minutes = 1; minutes <= 6; minutes += 1)
+    await report({
+      quietMs: 20_000,
+      stallId: String(10 + minutes),
+      turnEnded: false,
+      command: { text: 'Agent', runningMs: minutes * minute },
+      subagents: [
+        { title: 'Run the tests', tool: 'corepack pnpm test', quietMs: 20_000 },
+      ],
+    });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(progressRequests(f, job.id).length, 0);
+  assert.equal(accepted.length, 0);
+});
+
+test('a job that reports progress regularly is never asked', async (t) => {
+  const { clock, event, f, job, report, runner } = await stallFixture(t);
+  const { accepted, stop } = acceptSupplements(runner);
+  t.after(stop);
+  for (let minutes = 1; minutes <= 12; minutes += 1) {
+    clock.now += minute;
+    event({ type: 'job.progress', at: clock.now, text: `Step ${minutes}` });
+    await f.until(() =>
+      f.progress.some(({ text }) => text === `Step ${minutes}`),
+    );
+    // A progress line is the lead's output: each report starts a new stall.
+    await report({
+      quietMs: 30_000,
+      stallId: String(minutes),
+      turnEnded: false,
+    });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(progressRequests(f, job.id).length, 0);
+  assert.equal(accepted.length, 0);
+});
+
+test('a job waiting for an answer, or cancelled, is not asked; the answer, cancel and continue work as before', async (t) => {
+  const { event, f, job, report, runner } = await stallFixture(t);
+  const { accepted, stop } = acceptSupplements(runner);
+  t.after(stop);
+  event({ type: 'job.question', questionId: 'q1', text: 'Which API?' });
+  await f.until(() => f.woken.length === 1);
+  await report({ quietMs: 20 * minute, stallId: '2', turnEnded: true });
+  assert.equal(progressRequests(f, job.id).length, 0);
+  const reply = f.hub.reply(f.store.getJob(job.id)!, {
+    by: 'lead',
+    questionId: 'q1',
+    text: 'v2',
+  });
+  const sent = await runner.next('job.reply');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await reply;
+  // The answer goes as an answer, not a supplement.
+  assert.equal(accepted.length, 0);
+  event({ type: 'job.resumed', cause: 'reply' });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  assert.equal(await f.jobs.cancel(job.id, { wake: false }), true);
+  await runner.next('job.cancel');
+  await report({ quietMs: 20 * minute, stallId: '3', turnEnded: false });
+  assert.equal(progressRequests(f, job.id).length, 0);
+  assert.equal(accepted.length, 0);
+  // The cancelled job can be continued as before.
+  const { call } = toolsFixture(f);
+  const more = (await call('job.start', {
+    jobs: [{ label: 'more', prompt: 'More', continue: job.id }],
+  })) as { jobs: { error?: string; jobId?: string }[] };
+  assert.equal(more.jobs[0]?.error, undefined);
+  assert.equal(
+    f.store.getJob(more.jobs[0]!.jobId!)?.request?.continue?.jobId,
+    job.id,
+  );
 });
 
 const otherChat = { adapterId: 'fake-main', chatId: 'other-room' };
