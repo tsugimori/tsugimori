@@ -17,7 +17,6 @@ import type {
   RunnerJobActivity,
   RunnerMessage,
 } from '../src/runner-protocol.ts';
-import type { RunnerRelay } from '../src/runner-relay.ts';
 import type { RunnerLimits } from '../src/runners.ts';
 
 // The runner's own outbox numbers the events, as on a real runner.
@@ -25,6 +24,7 @@ import { Outbox } from '../../runner/src/outbox.ts';
 import { jobQuestion, Jobs, shortJobId } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
+import { RunnerRelay } from '../src/runner-relay.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
 import { systemMessages } from '../src/system-messages.ts';
@@ -2860,4 +2860,56 @@ test('runner.exec refuses unsafe hosts and fails at once when the runner is busy
     call('runner.exec', { host: 'openclaw@10.0.0.3', command: 'uptime' }),
     { message: m.execNeedsUpdate('box') },
   );
+});
+
+test('an owner answer from the admin console reaches the job like a reply in the chat', async (t) => {
+  const f = await hubFixture(t);
+  const runner = await f.connect(await f.register());
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  runner.send({
+    type: 'job.question',
+    jobId: job.id,
+    seq: 2,
+    questionId: 'q1',
+    text: 'Which API?',
+    options: ['v1', 'v2'],
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'waiting_input');
+  const relay = new RunnerRelay({
+    hub: f.hub,
+    jobs: f.jobs,
+    locale: () => 'en',
+    log: () => {},
+    store: f.store,
+    trace: f.trace,
+  } as unknown as ConstructorParameters<typeof RunnerRelay>[0]);
+  const answering = relay.answer(job.id, 'q1', 'v2', 'web');
+  const sent = await runner.next('job.reply');
+  assert.equal(sent.by, 'owner');
+  assert.equal(sent.questionId, 'q1');
+  assert.equal(sent.text, 'v2');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  assert.equal(await answering, true);
+  const [reply] = f.store.jobEvents(job.id, { kinds: ['reply'] });
+  assert.equal(reply?.text, 'v2');
+  assert.deepEqual(reply?.data, {
+    questionId: 'q1',
+    by: 'owner',
+    source: 'web',
+  });
 });

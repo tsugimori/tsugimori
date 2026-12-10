@@ -53,6 +53,11 @@ const messages = {
       dropped: 'dropped',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: 'dev', ops: 'ops' } satisfies Record<TicketKind, string>,
+    /** The owner's answer to a question from the admin console, as the work chat records it. */
+    webAnswer: {
+      accepted: (id: string) => `${id}: as proposed`,
+      changed: (id: string, text: string) => `${id}: ${text}`,
+    },
     questionCategory: {
       irreversible: 'irreversible',
       cost: 'costs money',
@@ -239,6 +244,10 @@ const messages = {
       dropped: '不做',
     } satisfies Record<TicketStatus, string>,
     kind: { dev: '開發', ops: '維運' } satisfies Record<TicketKind, string>,
+    webAnswer: {
+      accepted: (id: string) => `${id}：照建議`,
+      changed: (id: string, text: string) => `${id}：${text}`,
+    },
     questionCategory: {
       irreversible: '不可逆',
       cost: '花錢',

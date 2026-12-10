@@ -1,18 +1,9 @@
 <script setup lang="ts">
-import {
-  Activity,
-  ClipboardCheck,
-  LayoutDashboard,
-  ListTodo,
-  Menu,
-  MessagesSquare,
-  Workflow,
-} from '@lucide/vue';
+import type { DevelopRunner } from '@tsugimori/plugin-sdk';
 
-import type { AdminWorkspace } from '@tsugimori/plugin-sdk';
-import type { ConsoleEvent } from '../composables/useConsole.ts';
+import { Monitor, Moon, Sun } from '@lucide/vue';
 
-import { fetchData } from '../lib/api.ts';
+import { clock, zoneName } from '../lib/time.ts';
 
 declare global {
   interface Window {
@@ -21,186 +12,92 @@ declare global {
 }
 
 const route = useRoute();
-const { connection, event, m, now, t, updated, workspace } = useConsole();
-const drawer = ref(false);
+const { locale, m, now, workspace, zone } = useConsole();
+const runners = useApi<DevelopRunner[]>(() => '/api/runners');
 const theme = ref('system');
-const nav = computed(() => [
-  { to: '/', label: m.value.overview, icon: LayoutDashboard },
-  { to: '/tasks', label: t('Tasks', '任務'), icon: ListTodo },
-  { to: '/chat', label: m.value.chats, icon: MessagesSquare },
-  {
-    to: '/ops',
-    label: t('Approvals & schedules', '核准與排程'),
-    icon: ClipboardCheck,
-  },
-]);
+
+/** Pages in the top navigation; later pages add themselves here. */
+const nav = computed(() => [{ to: '/develop', label: m.value.nav.develop }]);
 const active = (to: string) =>
-  to === '/'
-    ? route.path === '/'
-    : route.path === to ||
-      route.path.startsWith(to + '/') ||
-      (to === '/tasks' && /^\/task(?:\/|$)/.test(route.path));
-
-const clock = () => {
-  now.value = Date.now();
-};
-let source: EventSource | undefined;
-let timer: ReturnType<typeof setInterval> | undefined;
-let offline: ReturnType<typeof setTimeout> | undefined;
-let workspaceRequest: AbortController | undefined;
-
-async function loadWorkspace() {
-  workspaceRequest?.abort();
-  const controller = new AbortController();
-  workspaceRequest = controller;
-  try {
-    workspace.value = await fetchData<AdminWorkspace>(
-      'workspace',
-      controller.signal,
-    );
-  } catch (error) {
-    if (!controller.signal.aborted)
-      console.warn('Console workspace request failed', error);
-  }
-}
+  route.path === to || route.path.startsWith(to + '/');
+const themes = computed(() => [
+  { value: 'light', label: m.value.theme.light, icon: Sun },
+  { value: 'dark', label: m.value.theme.dark, icon: Moon },
+  { value: 'system', label: m.value.theme.system, icon: Monitor },
+]);
 
 onMounted(() => {
+  startConsole();
   theme.value = window.tsugimoriTheme?.preference ?? 'system';
-  clock();
-  timer = setInterval(clock, 1_000);
-  void loadWorkspace();
-  source = new EventSource('/api/events');
-  source.onopen = () => {
-    clearTimeout(offline);
-    offline = undefined;
-    connection.value = 'live';
-  };
-  source.onerror = () => {
-    if (connection.value !== 'offline') connection.value = 'reconnecting';
-    offline ??= setTimeout(() => {
-      connection.value = 'offline';
-    }, 30_000);
-  };
-  for (const kind of [
-    'ready',
-    'reset',
-    'message',
-    'task',
-    'tool',
-    'approval',
-    'summary',
-    'chat',
-    'schedule',
-  ]) {
-    source.addEventListener(kind, (message: MessageEvent<string>) => {
-      if (kind !== 'ready') updated.value = Date.now();
-      const signal = (
-        kind === 'ready' || kind === 'reset'
-          ? { kind: 'reset' }
-          : { ...JSON.parse(message.data), kind }
-      ) as ConsoleEvent;
-      event.value = { signal };
-      if (signal.kind === 'reset' || signal.kind === 'approval')
-        void loadWorkspace();
-    });
-  }
-});
-onBeforeUnmount(() => {
-  source?.close();
-  workspaceRequest?.abort();
-  clearInterval(timer);
-  clearTimeout(offline);
 });
 watch(theme, (value) => window.tsugimoriTheme?.set(value));
-watch(
-  () => route.fullPath,
-  () => {
-    drawer.value = false;
-  },
-);
-useHead({ htmlAttrs: { lang: computed(() => workspace.value.locale) } });
+useHead({
+  htmlAttrs: { lang: locale },
+  titleTemplate: (title) =>
+    title ? `${title} · ${m.value.brand}` : m.value.brand,
+});
 </script>
 
 <template>
   <header class="topbar">
     <div class="topbar-inner">
-      <NuxtLink to="/" class="brand">
-        <span class="brand-mark"
-          ><Workflow :size="18" aria-hidden="true"
-        /></span>
-        <strong>tsugimori</strong>
-        <span v-if="workspace.name" class="workspace-name">{{
-          workspace.name
-        }}</span>
+      <NuxtLink to="/develop" class="brand">
+        <span class="brand-mark" aria-hidden="true">✿</span>
+        <span>{{ workspace.name || m.brand }}</span>
+        <small v-if="workspace.name">{{ m.brand }}</small>
       </NuxtLink>
-      <nav class="desktop-nav" :aria-label="m.nav">
+      <nav class="nav" :aria-label="m.nav.label">
         <NuxtLink
           v-for="item in nav"
           :key="item.to"
           :to="item.to"
           :aria-current="active(item.to) ? 'page' : undefined"
+          >{{ item.label }}</NuxtLink
         >
-          <component :is="item.icon" :size="16" aria-hidden="true" />
-          {{ item.label }}
-          <Badge
-            v-if="item.to === '/ops' && workspace.pendingApprovals"
-            :value="workspace.pendingApprovals"
-            severity="warn"
-          />
-        </NuxtLink>
       </nav>
       <div class="header-tools">
-        <select
-          v-model="theme"
-          class="theme-select"
-          :aria-label="t('Color theme', '色彩主題')"
-        >
-          <option value="system">{{ t('System', '系統') }}</option>
-          <option value="light">{{ t('Light', '淺色') }}</option>
-          <option value="dark">{{ t('Dark', '深色') }}</option>
-        </select>
-        <span
-          class="connection"
-          :class="connection"
-          :title="
-            updated
-              ? new Date(updated).toLocaleTimeString(workspace.locale, {
-                  timeZone: workspace.timezone,
-                })
-              : undefined
-          "
-        >
-          <Activity :size="15" aria-hidden="true" />{{ m[connection] }}
+        <div class="runner-pills">
+          <span
+            v-for="runner in runners.data.value ?? []"
+            :key="runner.id"
+            class="pill"
+            :class="{ offline: !runner.connected }"
+            :title="
+              runner.connected && runner.max !== null
+                ? m.runner.title(
+                    runner.id,
+                    runner.max - (runner.used ?? 0),
+                    runner.max,
+                  )
+                : undefined
+            "
+          >
+            <span class="dot" aria-hidden="true" />
+            <span class="mono">{{ runner.id }}</span>
+            <span v-if="!runner.connected">{{ m.runner.offline }}</span>
+            <span v-else-if="runner.max !== null" class="mono">{{
+              m.runner.slots(runner.max - (runner.used ?? 0), runner.max)
+            }}</span>
+          </span>
+        </div>
+        <span v-if="now" class="clock" :title="workspace.timezone">
+          {{ zoneName(zone, locale) }} <strong>{{ clock(now, zone) }}</strong>
         </span>
-        <Button
-          class="mobile-nav"
-          text
-          :aria-label="m.nav"
-          :aria-expanded="drawer"
-          @click="drawer = true"
-          ><Menu :size="20"
-        /></Button>
+        <div class="theme-switch" role="group" :aria-label="m.theme.label">
+          <button
+            v-for="item in themes"
+            :key="item.value"
+            type="button"
+            :aria-pressed="theme === item.value"
+            :title="item.label"
+            :aria-label="item.label"
+            @click="theme = item.value"
+          >
+            <component :is="item.icon" :size="14" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </div>
   </header>
-  <Drawer v-model:visible="drawer" :header="m.nav" :auto-z-index="false">
-    <nav class="drawer-nav" :aria-label="m.nav">
-      <NuxtLink
-        v-for="item in nav"
-        :key="item.to"
-        :to="item.to"
-        :aria-current="active(item.to) ? 'page' : undefined"
-        @click="drawer = false"
-      >
-        <component :is="item.icon" :size="18" aria-hidden="true" />
-        {{ item.label }}
-        <Badge
-          v-if="item.to === '/ops' && workspace.pendingApprovals"
-          :value="workspace.pendingApprovals"
-          severity="warn"
-        />
-      </NuxtLink>
-    </nav>
-  </Drawer>
-  <main class="wrap"><slot /></main>
+  <main class="page"><slot /></main>
 </template>

@@ -165,7 +165,7 @@ A change to global notes that starts anew does so in every chat that is not inco
 
 Ask the agent to forget a specific fact or everything about you in this chat. `memory.delete` applies immediately, and "forget everything about me" deletes your whole person file. Memory tools need no approval.
 
-Memory changes appear in the web console task record. Chat and person changes also appear in the chat's Git history with sender and message attribution. The web console shows global notes on the Overview and in task context when they were loaded.
+Memory changes appear in the task record, which `/api/task` returns (the admin console has no task pages until #103 rebuilds them). Chat and person changes also appear in the chat's Git history with sender and message attribution. `/api/memory/global` returns the global notes, and the task record shows them in task context when they were loaded.
 
 ### Background consolidation
 
@@ -179,7 +179,7 @@ Background consolidation reviews recent messages and saves durable facts without
 | Failed passes   | Retried after 30 minutes. After two failures, the gateway skips that batch.            |
 | Session         | Ephemeral, using the chat's routed agent, with access only to memory tools.            |
 | Skipped content | Incognito messages and threads. Only messages from chat participants can supply facts. |
-| Output          | Nothing is sent to the chat. Each pass appears as a memory task in the web console.    |
+| Output          | Nothing is sent to the chat. Each pass is recorded as a memory task in `/api/tasks`.   |
 
 A pass saves owner statements about the agent in global notes. After the global save succeeds, it removes equivalent bullets from the source chat's shared notes. Consolidation runs even with `/trigger off`. With consolidation off, addressed turns can still read, save, and forget memory.
 
@@ -308,7 +308,7 @@ A running task runs again when its source message is edited after the agent alre
    - Without a checkpoint, such as with Codex or a session saved before checkpoints existed, the rerun starts a new session whose context is rebuilt from the chat history.
 4. The rerun's context says why it runs again, for example that the question was edited or a follow-up was deleted, and lists the summaries of all stopped attempts as untrusted data marked as actions that were not undone, so the model does not repeat them or conflict with them. The remaining follow-ups are included; a withdrawn one is not.
 
-The task page shows each rerun with its reason, the withdrawn message, the summary, the summary model, and the full error when the summary failed, and the task's session shows the checkpoint it resumed at. The trace records `task.rerun` with the same data and `task.rerun_session` with the session mode, the checkpoint or the reason for a new session, and whether the stopped attempt ran in the stored session.
+The task record, which `/api/task` returns, shows each rerun with its reason, the withdrawn message, the summary, the summary model, and the full error when the summary failed, and the task's session shows the checkpoint it resumed at. The trace records `task.rerun` with the same data and `task.rerun_session` with the session mode, the checkpoint or the reason for a new session, and whether the stopped attempt ran in the stored session.
 
 ## Context assembly
 
@@ -416,22 +416,22 @@ The gateway can retry a failed agent turn before any answer or media has been de
 
 Each task has at most three attempts. Stopping the task, deleting its source message, or [rerunning](#reruns) it cancels pending retries.
 
-Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. When a task fails, for example after a provider error on the last attempt, a reply blocked before delivery, or a message the platform rejected, the chat gets a short failure notice with the redacted first line of the error, such as `The task could not be completed: Error: Empty Telegram message`. A stopped or cancelled task sends no notice, and neither does a delivery whose outcome is unknown or a reply held by the platform's push setting, because the reply may have arrived or the push setting holds the notice too. The task page in the web console shows the failed attempts, redacted errors, and retry delays. Each error shows a short summary, and **Full error** expands the redacted message, cause chain, and stack.
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. When a task fails, for example after a provider error on the last attempt, a reply blocked before delivery, or a message the platform rejected, the chat gets a short failure notice with the redacted first line of the error, such as `The task could not be completed: Error: Empty Telegram message`. A stopped or cancelled task sends no notice, and neither does a delivery whose outcome is unknown or a reply held by the platform's push setting, because the reply may have arrived or the push setting holds the notice too. The task record keeps the failed attempts, retry delays, and each redacted error with its cause chain and stack, and `/api/task` returns them (the admin console has no task pages until #103 rebuilds them).
 
 ## Execution records
 
-Open a task in the owner web console to inspect what happened:
+Read a task's record from `/api/task?id=<task>` to inspect what happened (the admin console has no task pages until #103 rebuilds them). It returns:
 
 - Trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings.
-- Token totals and the prompt cache hit ratio when the provider reports cached input. Task details show the final context size separately, along with token totals and prompt composition for each agent run. The task's recorded context shows messages as the agent received them, with a repeated replied-to message shortened to its ID and sender, and the history characters of the prompt composition count the same rendered replied-to messages. Tool and instruction hashes help identify changes across a resumed session.
+- Token totals and the prompt cache hit ratio when the provider reports cached input. The record keeps the final context size separately, along with token totals and prompt composition for each agent run. The task's recorded context has messages as the agent received them, with a repeated replied-to message shortened to its ID and sender, and the history characters of the prompt composition count the same rendered replied-to messages. Tool and instruction hashes help identify changes across a resumed session.
 - Raw Telegram and LINE message payloads when available. Private commands omit their raw payload.
-- **Added by the agent CLI**: what the agent CLI put into the model input that the gateway did not send, such as the Claude CLI's user email reminder and its own system prompt, apart from the gateway input. The connector reads it from the CLI's own session record after the reply, so it never delays one. Segments new in the turn are open; segments that an earlier turn of the same session already had, and that are still in the model context, show **Carried over from turn N** with a link to that turn. The section is absent when the CLI added nothing or the agent cannot read its record, and it shows the reason when reading failed.
+- **Added by the agent CLI**: what the agent CLI put into the model input that the gateway did not send, such as the Claude CLI's user email reminder and its own system prompt, apart from the gateway input. The connector reads it from the CLI's own session record after the reply, so it never delays one. Segments new in the turn are open; segments that an earlier turn of the same session already had, and that are still in the model context, name the task and turn they first appeared in. The section is absent when the CLI added nothing or the agent cannot read its record, and it holds the reason when reading failed.
 
 A message that arrives while the gateway is stopping, or while its platform or its chat's agent route is being removed, starts no task. Its trigger decision is recorded as not triggered with the reason `stopping`, `platform-removing`, or `route-removing`.
 
-The context view loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. Platform guidance and segments the agent CLI added are saved once by content hash, across sessions, and each task record references them by that hash. A managed gateway includes its release commit in task context references.
+`/api/task` loads referenced message and summary revisions and guideline files on demand. Git-tracked guidelines are read from their recorded commit. Modified or untracked guidelines in a Git workspace are saved by content hash. Guidelines in a workspace without Git have hash references only. Platform guidance and segments the agent CLI added are saved once by content hash, across sessions, and each task record references them by that hash. A managed gateway includes its release commit in task context references.
 
-Agent text, visible reasoning, and tool details are redacted for secrets. Stored tool arguments and results are capped at 64 KiB per field, and web search results at 4 KiB. Both agents record native search as `web_search`, with the query, outcome, duration, and result counts and URLs when the provider supplies them. `web.toolDetails.maxChars` controls how much the console displays.
+Agent text, visible reasoning, and tool details are redacted for secrets. Stored tool arguments and results are capped at 64 KiB per field, and web search results at 4 KiB. Both agents record native search as `web_search`, with the query, outcome, duration, and result counts and URLs when the provider supplies them. `web.toolDetails.maxChars` controls how much of each the read API returns.
 
 ### Prompt size report
 

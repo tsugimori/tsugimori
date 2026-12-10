@@ -9,7 +9,6 @@ export default defineNuxtConfig({
   app: {
     head: {
       htmlAttrs: { lang: 'en' },
-      titleTemplate: '%s · tsugimori',
       script: [{ src: '/theme.js', tagPriority: 'critical' }],
     },
   },
@@ -65,7 +64,7 @@ export default defineNuxtConfig({
     prerender: {
       concurrency: 2,
       crawlLinks: false,
-      routes: ['/', '/tasks', '/task', '/chat', '/ops'],
+      routes: ['/', '/develop'],
     },
   },
 });

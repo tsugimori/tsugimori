@@ -131,7 +131,7 @@ The connector uses `haiku` as its economy model for sticker indexing and as the 
 
 When Claude reports a safeguard refusal, the gateway fails the task, discards the buffered reply, and sends a failure notice. For a regular chat turn, it clears the active session so the next message starts fresh. Side questions, one-off questions, and schedules keep the main session. The gateway removes any progress message on failure; messages already sent stay visible.
 
-The task console records the refusal category, explanation, request ID, and model when the SDK supplies them. A main-session reset adds a `session.reset` trace with reason `refusal`. For other SDK assistant errors, the console records the error code, redacted API error text, and request ID when available. Other failed agent runs on a regular chat turn also clear the chat session.
+The task record keeps the refusal category, explanation, request ID, and model when the SDK supplies them. A main-session reset adds a `session.reset` trace with reason `refusal`. For other SDK assistant errors, the record keeps the error code, redacted API error text, and request ID when available. Other failed agent runs on a regular chat turn also clear the chat session.
 
 ## Checks and status
 
@@ -143,5 +143,5 @@ For a chat routed to Claude, `/status` shows the effective model, reasoning, and
 
 - Claude reports the active model and reasoning effort from the SDK initialization message through the `model` event.
 - It emits `reasoning` events for visible thinking text from the SDK.
-- Usage events count cache reads and writes in `inputTokens`. Earlier releases reported only uncached input. The task console shows cache read and write counts from the SDK's aggregate turn result when reported.
+- Usage events count cache reads and writes in `inputTokens`. Earlier releases reported only uncached input. The task record keeps cache read and write counts from the SDK's aggregate turn result when reported.
 - After the reply, the connector reads what the Claude CLI added to the turn's model input from the session file in its Claude home (`<home>/projects/<project>/<session>.jsonl`), once and without a model call. It uses the API requests the CLI records there: the CLI's own system prompt without the gateway instructions, `<system-reminder>` blocks in user messages, such as the user email hint at the start of a session, and the CLI's system messages. The task page shows them under **Added by the agent CLI**. This needs a CLI that records its API requests, such as the bundled 2.1.329; otherwise the task records the reason.

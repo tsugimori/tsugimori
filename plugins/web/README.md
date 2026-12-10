@@ -1,6 +1,8 @@
 # Admin web UI
 
-The web plugin serves a read-only admin console and JSON API on loopback. Use it to see agent state, chat timelines, tasks with token usage and traces, redacted tool details, approvals, and schedules. The console uses the workspace locale and time zone and shows the optional top-level `name` in the header.
+The web plugin serves the admin console and a JSON API on loopback. The console shows development work: tickets with their conversation, requirements versions, decisions, plans, runner jobs and delivery, and the questions that wait for the owner. The owner can answer those questions and continue a ticket's conversation from it. The console uses the workspace locale and time zone and shows the optional top-level `name` in the header.
+
+The earlier pages for agents, tasks, chats, approvals and schedules are being rebuilt on the new console (#103). Until then their data stays available through the [read API](#api).
 
 ## Requirements
 
@@ -39,45 +41,56 @@ Access settings are identifiers in JSON. The server needs no credential environm
 
 Every request needs a role. Requests without one get 403.
 
-- **Through ingress.** Configure `ingress.endpoints.web.hostname`. The `web` endpoint is restricted: it uses the owner identity at `ingress.owner`, and `ingress.endpoints.web.allow` defaults to `["owner"]`. The console trusts the signed identity from the ingress router. Every allowed identity can read every page and API, including conversations and tasks across all chats. See [Owner and allow lists](../../packages/ingress/README.md#owner-and-allow-lists).
+- **Through ingress.** Configure `ingress.endpoints.web.hostname`. The `web` endpoint is restricted: it uses the owner identity at `ingress.owner`, and `ingress.endpoints.web.allow` defaults to `["owner"]`. The console trusts the signed identity from the ingress router. The owner identity is the **owner**; every other allowed identity is a **viewer**. Both can read every page and read API, including conversations and tasks across all chats. See [Owner and allow lists](../../packages/ingress/README.md#owner-and-allow-lists).
 - **Direct loopback.** For local development, set `allowLocalWithoutAccess: true` and open `http://127.0.0.1:8787/` with the default address. A request from loopback with a `localhost`, `127.0.0.1`, or `[::1]` `Host` and no ingress identity, `cf-*`, `Forwarded`, or `X-Forwarded-For` header is treated as the owner.
 
-The server accepts only `GET`. Decisions on approvals and schedules go through the chat platform; see [Approvals](../../docs/chat-commands.md#approvals). Responses carry a strict Content Security Policy, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
+Only the owner writes, through the three [development writes](#development-writes), which take `POST` with a JSON body; a viewer gets 403. Every other route accepts only `GET`. Decisions on approvals and schedules go through the chat platform; see [Approvals](../../docs/chat-commands.md#approvals). Responses carry a strict Content Security Policy, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
 
 ## Views
 
-- **Overview** (`/`) shows agent state, sign-in, model and activity, recent tasks, ingress status, record usage, chat summaries, and read-only global notes. An unavailable agent or platform shows why it failed, such as the redacted cause of a startup failure.
-- **Tasks** (`/tasks`) filters tasks by status, agent, chat, platform, date, and trigger text. The token column shows task totals and the prompt cache hit ratio when available.
-- **Task details** (`/task/:taskId`) shows task totals and the final context size separately in the header. It also shows per-run input, cached input, cache writes, output, the hit ratio, and prompt composition, alongside timing, context, what the agent CLI added to the model input (`cliAdditions`), transcript, tool calls, final output, and trace.
-- **Chat** (`/chat/:adapter/:chatId[/:topic]`) opens the latest message window and can load older messages. The task timeline expands active tasks and refreshes them over Server-Sent Events. The Tasks tab and the details panel show related tasks, routing, summaries, approvals, and schedules. Plain chat history also works with JavaScript disabled.
-- **Approvals and schedules** (`/ops`) shows pending and recently handled requests, grants, and schedules.
+`/` opens `/develop`. Any other path shows the console's not-found page.
 
-The header offers System, Light, and Dark themes. System follows the device preference. Older bookmarks for agents, traces, chat queries, approvals, and schedules redirect to the corresponding views.
+- **Development** (`/develop`) groups tickets by status (discussing, in progress, to do, done, deferred, dropped) and filters them by project, chat and runner. Each row shows the open questions, active and failed jobs, the pull request, and delivery: the merge commit, then _not deployed_, _awaiting verification_ (deployed, ticket not done) or _verified_ (deployed and done). Runner jobs without a ticket follow the groups. A side column lists the questions waiting for the owner, the active and recently failed jobs (a running job shows how long it has gone without progress once the runner's last progress line is 10 minutes old), and tickets whose delivery has not finished. The side column loads separately, so it stays visible when the ticket list fails, and the other way round; when its reload fails it keeps the last data with its time.
+- **Ticket** (`/develop/:id`) shows the delivery progress, the questions waiting for the owner, the jobs waiting for an answer with their full question and options, and tabs for the conversation, requirements and other documents (with a version comparison), the decision log, the plan, the jobs with their progress and full report, and the timeline. A merged ticket links to the ticket it was merged into. A side column shows delivery, runners and review findings. A yellow banner appears when an active job's runner is offline.
 
-### Browser egress
+The owner sees answer buttons and boxes and a message box. A viewer sees a read-only version with an **Open {platform}** link to the question message or the ticket's chat instead. Platform names come from the ticket's chat; without one the console says "the chat". The link uses the platform adapter's optional `messageLink`; without a link there is no button. Pages reload their data after a write and when a task event arrives on `/api/events`; there is no other live update.
 
-The task detail page shows a Browser egress table for persistent-browser requests other than `GET` and `HEAD`, and for page WebSocket connections. It lists the time, method, destination host and path, status and response bytes when available, and page origin. Yellow marks an external unconfigured destination and red marks a blocked secret. The table excludes queries, headers, and bodies. Task events keep up to 500 audit rows and count the additional entries.
+The header shows each runner's free slots, the workspace time zone and clock, and the Light, Dark, and System themes. System follows the device preference. The console's theme is the Sakura PrimeVue preset in `ui/app/themes/primevue.ts`, with the matching tokens in `ui/app/assets/css/main.css`; every console string is in `ui/app/lib/i18n.ts` in `en` and `zh-TW`.
+
+### Development writes
+
+| Path                     | Body                                                          | Same as                                                                                                                                                                                                                                                       |
+| ------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/api/develop/answer`    | `{ "ticketId", "n", "action": "accept" \| "change", "text" }` | The owner's reply to the questions message: `accept` closes the question as proposed; `change` records the text as the answer, shown as answered and not yet recorded until the agent logs the decision. The questions message is edited and the agent wakes. |
+| `/api/develop/job-reply` | `{ "jobId", "text" }`                                         | The owner's reply to a runner job's question: the job resumes with the answer.                                                                                                                                                                                |
+| `/api/develop/message`   | `{ "ticketId", "text" }`                                      | The owner's message in the ticket's conversation: it starts an agent turn in the ticket's work chat, at the same cost as a message in the chat.                                                                                                               |
+
+The console's own messages and the agent's replies to them stay in the ticket's work chat and appear only in the console, marked as from the web; nothing is sent to a chat platform, and the turn shows no progress message and sends no media. An approval the turn needs still goes to the ticket's chat as a card, through the shared approval flow. A write answers `{ "ok": true }`, or an error such as `notOpen` (409, already answered), `notWaiting` (409), `offline` (503, the job's runner is offline), `json` (415, not a JSON body), `tooLarge` (413, over 64 KiB) or `forbidden` (403, not the owner).
 
 ## API
 
-All endpoints are `GET` and return JSON.
+Read endpoints take `GET` and return JSON; the [development writes](#development-writes) take `POST`. The read endpoints of the earlier pages stay for the pages #103 rebuilds.
 
-| Path                                   | Returns                                                                    |
-| -------------------------------------- | -------------------------------------------------------------------------- |
-| `/api/workspace`                       | Workspace details, whether schedules are available, and pending approvals. |
-| `/api/overview?agent=`                 | Overview data, optionally for one agent.                                   |
-| `/api/agents`                          | Agent state.                                                               |
-| `/api/chats`                           | Known chats.                                                               |
-| `/api/chat?adapter=&id=&before=`       | A chat's message window. `before` loads older messages.                    |
-| `/api/message-raw?adapter=&chat=&seq=` | The stored raw form of one message.                                        |
-| `/api/tasks`                           | A filtered page of tasks. See [Task list](#task-list).                     |
-| `/api/task?id=`                        | Task detail.                                                               |
-| `/api/trace?task=`                     | A task's trace.                                                            |
-| `/api/tool-call?task=&seq=`            | One recorded tool call.                                                    |
-| `/api/approvals?recent=50`             | Pending and recent approvals.                                              |
-| `/api/schedules`                       | Schedules, when the scheduler is available.                                |
-| `/api/memory/global`                   | Global notes.                                                              |
-| `/api/events`                          | Server-Sent Events stream. Supports `Last-Event-ID`.                       |
+| Path                                   | Returns                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `/api/workspace`                       | Workspace details, the requester's `role` (`owner` or `viewer`), whether schedules are available, and pending approvals. |
+| `/api/runners`                         | Runners with their connection state and slots.                                                                           |
+| `/api/develop`                         | Tickets with their counts and delivery, filter options, and jobs without a ticket.                                       |
+| `/api/develop/activity`                | Open questions, active and recently failed jobs, unfinished deliveries, and runners.                                     |
+| `/api/develop/ticket?id=`              | One ticket with everything the ticket page shows; 404 with the latest ticket ID when it does not exist.                  |
+| `/api/overview?agent=`                 | Overview data, optionally for one agent.                                                                                 |
+| `/api/agents`                          | Agent state.                                                                                                             |
+| `/api/chats`                           | Known chats.                                                                                                             |
+| `/api/chat?adapter=&id=&before=`       | A chat's message window. `before` loads older messages.                                                                  |
+| `/api/message-raw?adapter=&chat=&seq=` | The stored raw form of one message.                                                                                      |
+| `/api/tasks`                           | A filtered page of tasks. See [Task list](#task-list).                                                                   |
+| `/api/task?id=`                        | Task detail.                                                                                                             |
+| `/api/trace?task=`                     | A task's trace.                                                                                                          |
+| `/api/tool-call?task=&seq=`            | One recorded tool call.                                                                                                  |
+| `/api/approvals?recent=50`             | Pending and recent approvals.                                                                                            |
+| `/api/schedules`                       | Schedules, when the scheduler is available.                                                                              |
+| `/api/memory/global`                   | Global notes.                                                                                                            |
+| `/api/events`                          | Server-Sent Events stream. Supports `Last-Event-ID`.                                                                     |
 
 ### Task list
 
@@ -100,7 +113,7 @@ Task detail also includes `task.agentRuns` with per-run totals. Each run's `prom
 
 ## Tool details
 
-The gateway stores each framework or supported agent tool call's name, ID when supplied, timing, status, arguments, and result or error in the workspace database. An error is kept in full: name, message, code, stack, and cause chain, with secrets redacted. The console shows these details. The stack stays out of agent context and summaries; the agent sees a `ToolFailure`'s message and the message and code of each cause.
+The gateway stores each framework or supported agent tool call's name, ID when supplied, timing, status, arguments, and result or error in the workspace database. An error is kept in full: name, message, code, stack, and cause chain, with secrets redacted. `/api/tool-call` returns these details. The stack stays out of agent context and summaries; the agent sees a `ToolFailure`'s message and the message and code of each cause.
 
 Each field keeps up to `toolDetails.maxChars` characters. Longer fields keep the beginning and end with an omitted-length marker. Before writing tool details, the gateway replaces known workspace secret values, process environment values referenced by configuration, common token patterns, and fields named like tokens, passwords, secrets, API keys, or authorization with `[redacted]`. Setup secret prompts are outside this recording path.
 
@@ -130,4 +143,4 @@ After building, serve fixtures through the web plugin on `127.0.0.1:8788`:
 corepack pnpm --filter @tsugimori/web preview
 ```
 
-Set `TSUGIMORI_PREVIEW_PORT` to change the port, or add `--empty` to exercise empty states.
+Set `TSUGIMORI_PREVIEW_PORT` to change the port, add `--empty` to exercise empty states, or add `--viewer` to see the console as a viewer. The development pages use the fixtures in `scripts/develop-fixtures.ts`; their writes change the fixture data in memory.

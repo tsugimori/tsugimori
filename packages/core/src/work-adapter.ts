@@ -22,6 +22,7 @@ import type { OriginRef, Store, TicketRecord } from '@tsugimori/storage';
 
 import { SendFailure } from '@tsugimori/plugin-sdk';
 import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
+import { randomUUID } from 'node:crypto';
 
 import type { Outbound } from './outbound.ts';
 
@@ -73,6 +74,19 @@ function originAttachment(attachment: InboundAttachment) {
     adapterId: decodeURIComponent(attachment.fileId!.slice(0, at)),
     attachment: { ...attachment, fileId: attachment.fileId!.slice(at + 1) },
   };
+}
+
+/** The prefix of work chat message IDs of the console's conversation. */
+const webPrefix = 'web-';
+
+/** A new ID for a work chat message of the console's conversation. */
+export function webMessageId() {
+  return webPrefix + randomUUID();
+}
+
+/** Whether a work chat message belongs to the console's conversation. */
+export function isWebMessage(messageId: string) {
+  return messageId.startsWith(webPrefix) && !messageId.includes('/');
 }
 
 export function workChat(ticketId: number): ChatRef {
@@ -134,13 +148,17 @@ export class WorkAdapter implements PlatformAdapter {
   readonly kind = workAdapterId;
   readonly #deps: WorkAdapterDependencies;
   readonly #scope?: () => readonly PlatformAdapter[];
+  /** Replies stay in the work chat for the admin console; see `forWeb`. */
+  readonly #web: boolean;
 
   constructor(
     deps: WorkAdapterDependencies,
     scope?: () => readonly PlatformAdapter[],
+    web = false,
   ) {
     this.#deps = deps;
     this.#scope = scope;
+    this.#web = web;
   }
 
   /**
@@ -164,6 +182,18 @@ export class WorkAdapter implements PlatformAdapter {
       const adapter = id === undefined ? undefined : this.#deps.adapter(id);
       return adapter ? [adapter] : [];
     });
+  }
+
+  /**
+   * The work adapter for a turn the owner starts from the admin console. Its
+   * replies are recorded in the work chat only, where the console shows them,
+   * and reach no platform; it shows no progress message and sends no media.
+   * Approval cards still go where `forTicket` would send them, so the owner
+   * decides them through the shared approval flow.
+   */
+  forWeb(ticketId: number) {
+    const ticket = this.forTicket(ticketId);
+    return new WorkAdapter(this.#deps, () => ticket.#platforms(), true);
   }
 
   /** The platform a ticket's turn replies on, for an adapter from `forTicket`. */
@@ -205,9 +235,13 @@ export class WorkAdapter implements PlatformAdapter {
       outboundPush: 'free',
       // The origin adapter paces relayed sends itself.
       outboundRate: { minIntervalMs: 0 },
-      richText: this.#all((adapter) => adapter.capabilities.richText === true),
+      richText:
+        this.#web ||
+        this.#all((adapter) => adapter.capabilities.richText === true),
       // Queued images need the reply that carries them, which a relay cannot provide.
-      ...(media((adapter) => adapter.sendImage) &&
+      // The console's conversation shows text only.
+      ...(!this.#web &&
+        media((adapter) => adapter.sendImage) &&
         images.every((value) => value && !value.queued) && {
           images: {
             maxBytes: minimum(images.map((value) => value!.maxBytes)),
@@ -219,7 +253,8 @@ export class WorkAdapter implements PlatformAdapter {
             }),
           },
         }),
-      ...(media((adapter) => adapter.sendFile) &&
+      ...(!this.#web &&
+        media((adapter) => adapter.sendFile) &&
         files.every(Boolean) && {
           files: {
             maxBytes: minimum(files.map((value) => value!.maxBytes)),
@@ -227,7 +262,8 @@ export class WorkAdapter implements PlatformAdapter {
             ...(files.some((value) => value!.mp4Only) && { mp4Only: true }),
           },
         }),
-      ...(media((adapter) => adapter.sendAudio) &&
+      ...(!this.#web &&
+        media((adapter) => adapter.sendAudio) &&
         audio.every(Boolean) && {
           audio: {
             maxBytes: minimum(audio.map((value) => value!.maxBytes)),
@@ -403,6 +439,10 @@ export class WorkAdapter implements PlatformAdapter {
   ):
     | { adapter: PlatformAdapter; address: MediaDestination; chat: ChatRef }
     | { reason: string } {
+    if (this.#web)
+      return {
+        reason: 'A console conversation turn replies only in the console',
+      };
     const route = this.#route(message);
     if ('reason' in route) return route;
     const { adapter, address, chatId, replyTo } = route;
@@ -450,6 +490,8 @@ export class WorkAdapter implements PlatformAdapter {
     message: OutboundMessage,
     options?: Parameters<PlatformAdapter['send']>[1],
   ): Promise<SendReceipt> {
+    // The caller records the reply in the work chat under this ID.
+    if (this.#web && !message.approval) return { messageId: webMessageId() };
     const destination = this.#destination(message);
     const { adapter, address, replyTo, ticketId } = destination;
     const receipt = await this.#deps.outbound.send(
@@ -523,7 +565,7 @@ export class WorkAdapter implements PlatformAdapter {
       adapterId: workAdapterId,
       chatId: chat.chatId,
     });
-    if (ticketId === undefined) return;
+    if (ticketId === undefined || this.#web) return;
     const latest = this.#deps.store
       .recentMessages(workChat(ticketId), {
         limit: 1,

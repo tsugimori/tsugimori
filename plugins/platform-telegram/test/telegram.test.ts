@@ -2199,3 +2199,28 @@ test('an approval card sends a collapsed section with its buttons and keeps it w
     telegramQuote,
   ]);
 });
+
+test('links supergroup and forum topic messages but not private chats or basic groups', () => {
+  const adapter = new TelegramAdapter(
+    { fetch: () => Promise.reject(new Error('unexpected request')) },
+    'tg',
+    '1:fake',
+  );
+  const link = adapter.messageLink.bind(adapter);
+  assert.equal(
+    link({ chatId: '-1001234567890', messageId: '55' }),
+    'https://t.me/c/1234567890/55',
+  );
+  assert.equal(
+    link({ chatId: '-1001234567890', messageId: '55', threadId: '17' }),
+    'https://t.me/c/1234567890/17/55',
+  );
+  assert.equal(
+    link({ chatId: '-1001234567890', threadId: '17' }),
+    'https://t.me/c/1234567890/17',
+  );
+  assert.equal(link({ chatId: '-1001234567890' }), undefined);
+  assert.equal(link({ chatId: '79', messageId: '55' }), undefined);
+  assert.equal(link({ chatId: '-4012345678', messageId: '55' }), undefined);
+  assert.equal(link({ chatId: '-1001234567890', messageId: '5a' }), undefined);
+});

@@ -179,7 +179,7 @@ The `/review` instructions and the `rules.write` and `workspace.edit` tool descr
 4. Make it readable to someone who has not seen the conversation.
 5. Name other situations it also covers and replies it could make worse.
 
-A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, appears in the admin console like any other task.
+A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, is recorded like any other task, and `/api/task` returns it (the admin console has no task pages until #103 rebuilds them).
 
 ## Use incognito mode
 
@@ -187,7 +187,7 @@ A review does not read another person's personal memory. When you review a task 
 
 With incognito on or off, an explicit reply can bring up to 20 messages and 12,000 characters from its thread into context, including messages and attachments from an incognito window. The quoted thread can also appear with the reply in later turns.
 
-`/incognito off` or `/new` starts another fresh session and restores ordinary history. Closed windows remain visible in the admin console and stay out of ordinary history and summaries. While chat work is pending, the bot keeps the current state and asks you to try again when it finishes.
+`/incognito off` or `/new` starts another fresh session and restores ordinary history. Closed windows stay in the stored chat history, which `/api/chat` returns, and stay out of ordinary history and summaries. While chat work is pending, the bot keeps the current state and asks you to try again when it finishes.
 
 `/incognito <message>` outside an incognito window starts a private reply thread. The thread continues through explicit replies and keeps the chat's current session and incognito setting. Each turn in the thread starts fresh with the explicit reply chain, and the thread stays out of ordinary history. Inside an active window, `/incognito <message>` sends the message in that window.
 
@@ -230,7 +230,7 @@ The gateway logs each deletion as `chat.forgot` with the scope, the requester an
 | This chat | Agent implementation and effective model, effort and speed. When available: context usage, cached quota, session age, last compaction and count, incognito state, summary coverage, running or queued work, approvals, and schedules. |
 | System    | Platform and agent states, the rich message setting for each Telegram instance, sandbox availability, and the number of failing environment checks. For the owner, one line per [runner](runners.md#jobs-and-status).                 |
 
-When a platform or agent plugin fails to start or stop, the owner's `/status` shows it as unavailable followed by the redacted error, for example `test unavailable · Error: Sign-in rejected for [redacted]`. The owner's failure notice shows the same first line. The gateway logs `plugin.start_failed` or `plugin.stop_failed` with the full redacted error, including its cause chain and stack, and the admin console shows it under **Full error**. Members who reach the agent, for example with `/ask`, see only that the plugin could not start and should be checked, because the error can name internal hosts and paths.
+When a platform or agent plugin fails to start or stop, the owner's `/status` shows it as unavailable followed by the redacted error, for example `test unavailable · Error: Sign-in rejected for [redacted]`. The owner's failure notice shows the same first line. The gateway logs `plugin.start_failed` or `plugin.stop_failed` with the full redacted error, including its cause chain and stack, and `/api/overview` (platforms) or `/api/agents` (agents) returns it. Members who reach the agent, for example with `/ask`, see only that the plugin could not start and should be checked, because the error can name internal hosts and paths.
 
 On platforms with metered push, `/status` also shows the latest approval decision. An operator's `/status` shows cached account quota and rate-limit state, with counts scoped to the chat where it was sent. A quota window whose cached reset time has passed shows as unknown until the next turn reports fresh usage.
 
@@ -408,7 +408,7 @@ Only the verified platform owner can request `workspace.edit`. A request has a o
 | `skills/<name>/**`, `references/**`  | No symlinks or dot-prefixed segments. `skills/<name>/SKILL.md` needs valid YAML frontmatter. |
 | `platform-guides/*.md`               | Markdown files directly under `platform-guides/`.                                            |
 
-Each batch needs one approval card, sent to the owner's direct message on the [primary platform](operations.md#owner-notices) when the gateway knows one, with the summary and each [change](#content-change-cards). When they do not fit on the card, the card stops between changes and counts the rest, and all changes arrive right before it as a [full-content file](#long-content), such as `workspace-edit-1a2b3c4d.txt`. The admin console keeps the unified diffs. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. The tool call returns pending as soon as the card is sent, and the turn goes on with the rest of the request. Approved edits apply together, the outcome reply lists the applied paths, and the edits take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
+Each batch needs one approval card, sent to the owner's direct message on the [primary platform](operations.md#owner-notices) when the gateway knows one, with the summary and each [change](#content-change-cards). When they do not fit on the card, the card stops between changes and counts the rest, and all changes arrive right before it as a [full-content file](#long-content), such as `workspace-edit-1a2b3c4d.txt`. The tool call record keeps the unified diffs, and `/api/tool-call` returns them. The owner or a system operator with `workspace` approves. If any target changed while approval was pending, the whole request is stale. The tool call returns pending as soon as the card is sent, and the turn goes on with the rest of the request. Approved edits apply together, the outcome reply lists the applied paths, and the edits take effect on the next turn. In a Git workspace, the gateway records the changed paths in a local `docs(workspace): <summary>` commit under the requester's native ID; it never pushes.
 
 ### Schedule approvals
 

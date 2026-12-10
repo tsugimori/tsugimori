@@ -10,7 +10,7 @@ The agent's final answer is sent as a reply to the message that started the task
 
 ### Stay silent
 
-An agent stays silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The web console shows the reason, and any required approval notice still goes out. A `NO_REPLY` paragraph inside a longer answer is dropped and the rest is sent.
+An agent stays silent by returning `NO_REPLY: <short reason>` on a single line. A bare `NO_REPLY` also works. The task record keeps the reason, and `/api/task` returns it (the admin console has no task pages until #103 rebuilds them). Any required approval notice still goes out. A `NO_REPLY` paragraph inside a longer answer is dropped and the rest is sent.
 
 Agents use this when the latest message needs no reply, when a send tool already delivered the whole reply, or, in chats that send every message to the agent, when a message is not addressed to it.
 
@@ -47,7 +47,7 @@ The trace records each send, edit, and deletion of a progress message as `outbou
 | `adapterId`, `chatId` | The platform and the conversation.                                                                                                                                                                                                                              |
 | `error`               | The redacted error, with its cause chain and stack, when the platform refused the call; the span's status is then `error`.                                                                                                                                      |
 
-The spans follow the retention of the other trace spans. Recording never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. The admin console shows them in a task's trace, together with the spans of the runner jobs the task started. To read them with SQL, for example every step of one runner job's message:
+The spans follow the retention of the other trace spans. Recording never delays or fails the message: the spans are written in the background, and a text that cannot be redacted is left out. `/api/trace` returns them in a task's trace, together with the spans of the runner jobs the task started (the admin console has no task pages until #103 rebuilds them). To read them with SQL, for example every step of one runner job's message:
 
 ```sql
 SELECT datetime(started_at / 1000, 'unixepoch') AS at, name, status,
@@ -122,7 +122,7 @@ With either locale, agents are instructed to reply in the sender's language when
 Chat context includes attachment metadata and replied-to messages when the platform provides them. Album members are grouped with their message.
 
 - With `ffmpeg` on PATH, supported inbound images reach the model directly from memory, without a file in the workspace.
-- `attachment.get` downloads attachments into the current chat workspace. It takes `items`, up to 20 per call, each with a message ID and attachment index from chat history, for example `{ "items": [{ "messageId": "...", "index": 0 }, { "messageId": "...", "index": 1 }] }`. Up to three downloads run at once, and results follow the order of `items`. An item that cannot be downloaded has an `error` instead of a `path`, and the call fails only when every item fails. The task trace in the admin console records the cause of each failed item as a `tool.item_failed` span. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
+- `attachment.get` downloads attachments into the current chat workspace. It takes `items`, up to 20 per call, each with a message ID and attachment index from chat history, for example `{ "items": [{ "messageId": "...", "index": 0 }, { "messageId": "...", "index": 1 }] }`. Up to three downloads run at once, and results follow the order of `items`. An item that cannot be downloaded has an `error` instead of a `path`, and the call fails only when every item fails. The task trace records the cause of each failed item as a `tool.item_failed` span. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
 - Image downloads made with `attachment.get`, and every download in an incognito chat or thread, are removed when the task ends.
 - For LINE stickers and stickers from named Telegram sets, later turns use a cached English description when available. The agent can still load the original image with `attachment.get`.
 

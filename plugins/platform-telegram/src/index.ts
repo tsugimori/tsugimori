@@ -282,6 +282,30 @@ export class TelegramAdapter implements PlatformAdapter {
     if (username) return `https://t.me/${username}`;
   }
 
+  /**
+   * Only supergroups and channels have message links. Their bot API chat ID
+   * is `-(1000000000000 + channel)`, and the link uses the channel ID. A forum
+   * topic's ID is the ID of the message that created it, so a topic without a
+   * message links that message, which opens the topic.
+   */
+  messageLink({
+    chatId,
+    messageId,
+    threadId,
+  }: {
+    chatId: string;
+    messageId?: string;
+    threadId?: string;
+  }) {
+    const id = Number(chatId);
+    const channel = -id - 1_000_000_000_000;
+    if (String(id) !== chatId || !Number.isSafeInteger(channel) || channel < 1)
+      return;
+    const path = [threadId, messageId].filter((part) => part !== undefined);
+    if (!path.length || !path.every(positiveId)) return;
+    return `https://t.me/c/${channel}/${path.join('/')}`;
+  }
+
   async start(ctx: AdapterContext) {
     ctx.signal?.throwIfAborted();
     if (this.#controller)
@@ -1161,6 +1185,11 @@ export class TelegramAdapter implements PlatformAdapter {
       ? AbortSignal.any([this.#controller.signal, caller])
       : this.#controller.signal;
   }
+}
+
+function positiveId(value: string) {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 && String(id) === value;
 }
 
 function destination({

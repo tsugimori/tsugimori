@@ -154,7 +154,7 @@ export class RunnerRelay {
         owner,
         options.map((option) => ({ value: option, label: option })),
         async (choice, finish, event) => {
-          await this.#answer(job.id, question.questionId, choice.value, {
+          await this.answer(job.id, question.questionId, choice.value, {
             adapterId: adapter.id,
             messageId: event.messageId,
             userId: event.userId,
@@ -210,14 +210,16 @@ export class RunnerRelay {
   }
 
   /**
-   * Sends the owner's answer to the job. When the question was already
-   * answered, it goes as a note the job sees with its next message.
+   * Sends the owner's answer to the job: a reply or button in the chat, or
+   * an answer from the admin console (`by` without a message). When the
+   * question was already answered, it goes as a note the job sees with its
+   * next message. Returns false when the job has ended.
    */
-  async #answer(
+  async answer(
     jobId: string,
     questionId: string,
     text: string,
-    by: { adapterId: string; messageId: string; userId: string },
+    by: { adapterId: string; messageId: string; userId: string } | 'web',
   ) {
     const job = this.#deps.store.getJob(jobId);
     if (!job || isFinalJobStatus(job.status)) return false;
@@ -236,8 +238,12 @@ export class RunnerRelay {
     });
     this.#deps.jobs.event(job.id, 'reply', answer, {
       questionId,
-      by: by.userId,
-      messageRef: { adapterId: by.adapterId, messageId: by.messageId },
+      ...(by === 'web'
+        ? { by: 'owner', source: 'web' }
+        : {
+            by: by.userId,
+            messageRef: { adapterId: by.adapterId, messageId: by.messageId },
+          }),
       ...(!current && { note: true }),
     });
     this.#deps.trace.record('job.reply', {
@@ -316,7 +322,7 @@ export class RunnerRelay {
     if (!escalation) return false;
     const m = systemMessages(this.#deps.locale()).jobs;
     try {
-      await this.#answer(
+      await this.answer(
         escalation.job.id,
         escalation.questionId,
         message.text.trim(),

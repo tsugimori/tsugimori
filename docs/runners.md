@@ -121,8 +121,8 @@ key, which must replace the old deploy key.
    The wake message stored in the chat holds the job's facts and the lead's report; what the agent is to do with it
    (the guidance above, and how to answer a question or a delivery error) reaches only the wake-up turn, as trusted
    turn instructions after the newest message, so later turns do not read it again in history. The fixed start of
-   the agent context stays the same as in any other turn, and the task's recorded input in the admin console shows
-   the instructions. The message carries the whole report, every round, because a lead's last round may only point
+   the agent context stays the same as in any other turn, and the task's recorded input, which `/api/task` returns,
+   shows the instructions. The message carries the whole report, every round, because a lead's last round may only point
    back to the full report of an earlier one. Each file the job changed is listed after the report, inside the same
    fenced data block, unless the report already names every changed path; the test results follow the report only
    when the report does not already hold them, so each appears once. Wake
@@ -415,7 +415,7 @@ commands to run on the machine. Remove the work key from the repository's deploy
 ## Records
 
 The gateway stores each job's events (progress, questions, replies, results, errors) once per sequence number, and
-the admin console's traces show `runner.*` spans for pairing, connections, dispatch, logins, updates and errors with
+the gateway's traces record `runner.*` spans for pairing, connections, dispatch, logins, updates and errors with
 their full detail. A runner keeps unacknowledged events in its outbox, so none are lost across disconnects, and
 continues each job's numbering after a restart, so a job that starts or keeps running after the runner restarted is
 not mistaken for a resent event. The once-a-minute activity reports are not job events: they are not stored or

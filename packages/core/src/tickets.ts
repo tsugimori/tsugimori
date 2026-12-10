@@ -65,6 +65,7 @@ import {
   mirrorId,
   mirrorPrefix,
   ticketOfWorkChat,
+  webMessageId,
   WorkAdapter,
   workChat,
   workOwnerId,
@@ -1198,6 +1199,68 @@ export class Tickets {
       );
       this.#refreshQuestions(updated);
     }
+    return updated;
+  }
+
+  /**
+   * Records the owner's message from the admin console in a ticket's work
+   * chat. The console's conversation and the agent read it from there.
+   */
+  webMessage(ticket: TicketRecord, text: string) {
+    const { store } = this.#deps;
+    const chat = workChat(ticket.id);
+    const at = this.#now();
+    const user = { adapterId: workAdapterId, userId: workOwnerId };
+    const stored = store.recordInbound(
+      {
+        ...chat,
+        kind: this.#originKind(ticket),
+        title: `#${ticket.id} ${ticket.title}`,
+      },
+      { ...user, display: store.getUserDisplay(user) ?? null },
+      {
+        ...chat,
+        messageId: webMessageId(),
+        direction: 'inbound',
+        userId: workOwnerId,
+        replyTo: null,
+        threadId: null,
+        text,
+        raw: null,
+        metadata: { at },
+      },
+    );
+    if (stored) store.updateTicket(ticket.id, { updatedAt: at });
+    return stored;
+  }
+
+  /**
+   * Records the owner's answer to one open question from the admin console,
+   * as a reply to its questions message would: `accept` closes it as
+   * proposed, and `change` leaves it `answered` with the text for the agent,
+   * which logs the decision. The questions message shows the answer.
+   */
+  answeredFromWeb(
+    question: TicketQuestion,
+    message: MessageRecord,
+    answer: { action: 'accept' } | { action: 'change'; text: string },
+  ) {
+    const { store } = this.#deps;
+    const accepted = answer.action === 'accept';
+    const updated = store.updateTicketQuestion(question.ticketId, question.n, {
+      status: accepted ? 'accepted' : 'answered',
+      answer: answer.action === 'change' ? answer.text : null,
+      answerRef: mirrorId(message),
+      closedAt: accepted ? this.#now() : null,
+    });
+    if (!updated) return;
+    this.#event(
+      updated.ticketId,
+      'answer',
+      `${questionId(updated.ticketId, updated.n)} ${updated.status}`,
+      { questions: [updated.n], status: updated.status, source: 'web' },
+    );
+    this.#refreshQuestions([updated]);
     return updated;
   }
 

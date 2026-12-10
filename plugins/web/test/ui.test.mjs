@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cacheHitRatio, taskTokenLabel } from '../ui/app/lib/display.ts';
+import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
+import { catalogs } from '../ui/app/lib/i18n.ts';
 import { renderMarkdown } from '../ui/app/lib/markdown.ts';
-import { modelGapsByEvent, taskLanes } from '../ui/app/lib/timeline.ts';
-
-test('task token counts show the localized cache hit ratio when reported', () => {
-  const usage = { inputTokens: 80, cachedInputTokens: 30, outputTokens: 5 };
-  assert.equal(taskTokenLabel(usage, 'en'), '80 / 5 · Cache hit 37.5%');
-  assert.equal(taskTokenLabel(usage, 'zh-TW'), '80 / 5 · 快取命中 37.5%');
-  assert.equal(cacheHitRatio(80, 0, 'en'), '0%');
-  assert.equal(cacheHitRatio(0, 0, 'en'), undefined);
-  assert.equal(
-    taskTokenLabel({ ...usage, cachedInputTokens: null }, 'en'),
-    '80 / 5',
-  );
-});
+import { requirementsOpening } from '../ui/app/lib/requirements.ts';
+import {
+  deliveryState,
+  jobTone,
+  staleMinutes,
+  ticketTone,
+} from '../ui/app/lib/status.ts';
+import {
+  ago,
+  clock,
+  dateTime,
+  duration,
+  zoneName,
+} from '../ui/app/lib/time.ts';
 
 test('markdown renders formatting and escapes stored HTML and unsafe URLs', () => {
   const html = renderMarkdown(
@@ -37,54 +39,120 @@ test('markdown renders formatting and escapes stored HTML and unsafe URLs', () =
   assert.doesNotMatch(html, /<(?:script|img)\b|href="(?:javascript|java&)/i);
 });
 
-test('timeline lanes position trace model gaps and tool calls on the task clock', () => {
-  const { model, tools } = taskLanes(
-    {
-      agentTiming: {
-        modelGaps: [
-          { startedAt: 15, endedAt: 20 },
-          { startedAt: 60, endedAt: 90 },
-        ],
-      },
-      tools: [
-        { startedAt: 20, endedAt: 40 },
-        { startedAt: 30, endedAt: 60 },
-      ],
-    },
-    0,
-    100,
-  );
-  assert.deepEqual(model, [
-    { at: 15, width: 5, tone: 'model' },
-    { at: 60, width: 30, tone: 'model' },
-  ]);
-  assert.deepEqual(
-    tools.map(({ at, width }) => ({ at, width })),
-    [
-      { at: 20, width: 20 },
-      { at: 30, width: 30 },
-    ],
+/** Every key path of a catalog, with functions as leaves. */
+function keys(value, prefix = '') {
+  return typeof value === 'object' && value !== null
+    ? Object.entries(value).flatMap(([key, child]) =>
+        keys(child, `${prefix}${key}.`),
+      )
+    : [prefix];
+}
+
+test('the en and zh-TW catalogs have the same keys', () => {
+  assert.deepEqual(keys(catalogs['zh-TW']).sort(), keys(catalogs.en).sort());
+  assert.equal(catalogs['zh-TW'].chatFallback, '聊天室');
+  assert.equal(
+    catalogs['zh-TW'].ticket.answerIn('Telegram', '#60-Q2'),
+    '請在 Telegram 回覆 #60-Q2',
   );
 });
 
-test('model labels attach to the associated tool and the first chunk of the final reply', () => {
-  const first = { startedAt: 100, endedAt: 500, nextToolSeq: 3 };
-  const last = { startedAt: 750, endedAt: 1300 };
-  const rows = modelGapsByEvent(
-    [first, last],
-    [
-      { seq: 1, kind: 'reasoning', at: 200, data: { text: 'Reasoning' } },
-      { seq: 2, kind: 'tool', at: 499, data: { toolSeq: 3 } },
-      { seq: 3, kind: 'text', at: 800, data: { text: 'Earlier text' } },
-      { seq: 4, kind: 'text', at: 1100, data: { text: 'First chunk' } },
-      { seq: 5, kind: 'text', at: 1100, data: { text: 'Second chunk' } },
-    ],
+test('statuses map to the design tones', () => {
+  assert.deepEqual(
+    ['discussing', 'todo', 'in_progress', 'done', 'deferred', 'dropped'].map(
+      ticketTone,
+    ),
+    ['wait', 'neutral', 'run', 'ok', 'neutral', 'neutral'],
   );
   assert.deepEqual(
-    [...rows],
-    [
-      [2, [first]],
-      [4, [last]],
-    ],
+    ['running', 'waiting_input', 'failed', 'done', 'cancelled'].map(jobTone),
+    ['run', 'primary', 'bad', 'ok', 'neutral'],
   );
+});
+
+test('delivery is not deployed, awaiting verification, or verified', () => {
+  const merged = { at: 1, sha: 'a' };
+  const deployed = { at: 2, sha: 'a' };
+  assert.equal(
+    deliveryState({ merged, deployed: null }, 'in_progress'),
+    'notDeployed',
+  );
+  assert.equal(
+    deliveryState({ merged, deployed }, 'in_progress'),
+    'unverified',
+  );
+  assert.equal(deliveryState({ merged, deployed }, 'done'), 'verified');
+  assert.equal(deliveryState({ merged: null, deployed: null }, 'done'), 'none');
+});
+
+test('a running job shows quiet minutes only with a stale progress time', () => {
+  const now = 100 * 60_000;
+  assert.equal(
+    staleMinutes(
+      { status: 'running', lastProgress: { at: now - 26 * 60_000 } },
+      now,
+    ),
+    26,
+  );
+  assert.equal(
+    staleMinutes(
+      { status: 'running', lastProgress: { at: now - 60_000 } },
+      now,
+    ),
+    undefined,
+  );
+  assert.equal(
+    staleMinutes({ status: 'running', lastProgress: null }, now),
+    undefined,
+  );
+  assert.equal(
+    staleMinutes({ status: 'waiting_input', lastProgress: { at: 0 } }, now),
+    undefined,
+  );
+});
+
+test('requirements split their labeled opening lines from the body', () => {
+  assert.deepEqual(
+    requirementsOpening(
+      '**痛點**：等很久\n**Pain point**: waits\n\n## Scope\n\n- a',
+    ),
+    {
+      opening: [
+        { label: '痛點', text: '等很久' },
+        { label: 'Pain point', text: 'waits' },
+      ],
+      body: '## Scope\n\n- a',
+    },
+  );
+  assert.deepEqual(requirementsOpening('Plain'), {
+    opening: [],
+    body: 'Plain',
+  });
+});
+
+test('a line diff marks removed and added lines and groups them in hunks', () => {
+  const lines = lineDiff(['a', 'b', 'c', 'd'], ['a', 'x', 'c', 'd', 'e']);
+  assert.deepEqual(lines, [
+    { kind: 'same', text: 'a' },
+    { kind: 'del', text: 'b' },
+    { kind: 'add', text: 'x' },
+    { kind: 'same', text: 'c' },
+    { kind: 'same', text: 'd' },
+    { kind: 'add', text: 'e' },
+  ]);
+  assert.equal(hunks(lines).length, 2);
+});
+
+test('times use the workspace time zone and its name', () => {
+  const at = Date.UTC(2026, 11, 10, 0, 5);
+  assert.equal(zoneName('Asia/Taipei', 'zh-TW'), '台北');
+  assert.equal(zoneName('Asia/Taipei', 'en'), 'Taipei');
+  assert.equal(zoneName('America/New_York', 'en'), 'New York');
+  assert.equal(clock(at, 'Asia/Taipei'), '08:05');
+  assert.equal(dateTime(at, 'Asia/Taipei'), '2026-12-10 08:05');
+  assert.equal(dateTime(at, 'Asia/Taipei', at), '12-10 08:05');
+  assert.equal(duration(3 * 3_600_000 + 12 * 60_000, 'zh-TW'), '3 時 12 分');
+  assert.equal(duration(26 * 3_600_000, 'en'), '1d 2h');
+  assert.equal(ago(at - 5 * 60_000, at, 'zh-TW'), '5 分前');
+  assert.equal(ago(at, at, 'en'), 'just now');
 });

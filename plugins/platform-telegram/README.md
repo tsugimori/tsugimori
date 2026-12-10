@@ -63,6 +63,7 @@ The gateway applies a changed setting on configuration reload, without a restart
 - The command menu follows the workspace locale. Before ownership is established, it offers `/setup` in private chats. Once owned, it shows owner commands in the owner's DM and for that owner in groups the bot has seen.
 - Command menus such as `/model` replace their text and buttons in place when you open a submenu or tap **Previous** or **Next**. If the edit fails or the next menu needs several Telegram messages, the bot closes the current menu and sends the next one as a new message. [Bot API message editing](https://core.telegram.org/bots/api#editmessagetext)
 - Owners can reply to the bot to trigger it even in chats outside the allowlist.
+- The adapter links messages in supergroups and channels as `https://t.me/c/<channel>/<message>`, or `https://t.me/c/<channel>/<topic>/<message>` in a forum topic, and a topic on its own as `https://t.me/c/<channel>/<topic>`. Private chats and basic groups have no message links. [Message links](https://core.telegram.org/api/links#message-links)
 
 See [Chat commands](../../docs/chat-commands.md#command-reference) for the full command list.
 

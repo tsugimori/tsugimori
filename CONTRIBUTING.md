@@ -90,7 +90,7 @@ corepack pnpm lint:commits
 - Keep SQL and SQLite details in `@tsugimori/storage-sqlite`. See [`packages/storage-sqlite/README.md`](packages/storage-sqlite/README.md) for schema changes and migrations.
 - Record timing through `Tracer` from `@tsugimori/trace`.
 - Execution plugins must isolate each chat and expose only services started in that chat's own execution session.
-- The admin UI uses the gateway's read-only data interface. See [`plugins/web/README.md`](plugins/web/README.md) for building and previewing the UI.
+- The admin UI reads through the gateway's admin and development readers and writes only through the owner-only development writers. See [`plugins/web/README.md`](plugins/web/README.md) for building and previewing the UI.
 
 ## Testing
 
