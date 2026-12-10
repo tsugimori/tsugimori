@@ -1,7 +1,7 @@
 import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
-import { appendFile, writeFile } from 'node:fs/promises';
+import { access, appendFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -13,6 +13,7 @@ import {
   isFinalState,
   withoutCd,
 } from '../src/driver-claude.ts';
+import { stopPaths } from '../src/lead-hook.ts';
 import { driverDeps, runnerFixture, uniqueJobId, until } from './helpers.ts';
 
 type Event = Parameters<DriverDeps['emit']>[0];
@@ -671,5 +672,168 @@ test('a subagent’s lines still count as the lead’s output, so the lead is no
   assert.equal(activity?.command?.text, 'Agent');
   assert.deepEqual(activity?.subagents, [
     { title: 'Tests', quietMs: 0.5 * minute, output: 'a.ts' },
+  ]);
+});
+
+/** The lead's Stop hook marking the end of a round at `minutes`. */
+const stopHook = (dir: string, minutes: number) =>
+  writeFile(join(dir, stopPaths.stopped), String(start + minutes * minute));
+
+const exists = (file: string) =>
+  access(file).then(
+    () => true,
+    () => false,
+  );
+
+test('a round the lead ended while its subagent runs is ended before the CLI writes the result, and its subagent’s lines do not reopen it', async () => {
+  const { at, job, write } = await runningJob('round-end');
+  const waits = join(job.dir, stopPaths.waits);
+  await write(
+    toolUse(1, 'agent-1', 'Agent', {
+      description: 'Segment 1',
+      prompt: 'x',
+      run_in_background: true,
+    }),
+    backgroundTasks({ id: 'a1', description: 'Segment 1' }),
+    agentStarted('a1', 'agent-1', 'Segment 1'),
+    toolResult(1, 'agent-1'),
+    {
+      type: 'assistant',
+      timestamp: stamp(2),
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'Waiting for segment 1.' }] },
+    },
+  );
+  // Before the hook marks the end, the round is still open.
+  assert.equal((await at(2))?.turnEnded, false);
+  // The lead's process waits for its own background subagent.
+  assert.ok(await exists(waits));
+  await stopHook(job.dir, 2);
+  assert.equal((await at(3))?.turnEnded, true);
+  // The subagent works on; that is not a new round of the lead.
+  await write(subagentText(4, 'agent-1', 'Still on it.'));
+  assert.equal((await at(4))?.turnEnded, true);
+  assert.ok(await exists(waits));
+  // Its end notice starts the lead's next round: the hook must let go.
+  await write({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'a1',
+    tool_use_id: 'agent-1',
+    status: 'completed',
+    summary: 'Segment 1 done',
+  });
+  await at(15);
+  assert.equal(await exists(waits), false);
+  await write(
+    { type: 'system', subtype: 'background_tasks_changed', tasks: [] },
+    {
+      type: 'assistant',
+      timestamp: stamp(15),
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'text', text: 'Merging segment 1.' }] },
+    },
+  );
+  // The lead's own line opens the next round, and an earlier mark is old.
+  assert.equal((await at(15))?.turnEnded, false);
+  assert.equal(await exists(waits), false);
+});
+
+test('only the lead’s own background tasks and a scheduled round keep lead-waits', async () => {
+  const { at, job, write } = await runningJob('lead-waits');
+  const waits = join(job.dir, stopPaths.waits);
+  // A subagent's own background command is not the lead's to wait for.
+  await write({
+    type: 'system',
+    subtype: 'background_tasks_changed',
+    tasks: [
+      {
+        task_id: 'b9',
+        task_type: 'local_bash',
+        description: 'sleep 60',
+        parent_task_id: 'a1',
+      },
+    ],
+  });
+  await at(1);
+  assert.equal(await exists(waits), false);
+  await write(
+    toolUse(2, 'w1', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'x' }),
+    toolResult(2, 'w1'),
+  );
+  await at(3);
+  assert.ok(await exists(waits));
+  // Due: the CLI starts the scheduled round.
+  await at(13);
+  assert.equal(await exists(waits), false);
+});
+
+test('a subagent stopped or killed before it finished is reported with the CLI’s reason; a finished one is not', async () => {
+  const { at, events, job, write } = await runningJob('stopped');
+  await write(
+    toolUse(1, 'agent-1', 'Agent', { description: 'Segment 1', prompt: 'x' }),
+    agentStarted('a1', 'agent-1', 'Segment 1'),
+    toolUse(1, 'agent-2', 'Agent', { description: 'Segment 2', prompt: 'x' }),
+    agentStarted('a2', 'agent-2', 'Segment 2'),
+    toolUse(1, 'agent-3', 'Agent', { description: 'Segment 3', prompt: 'x' }),
+    agentStarted('a3', 'agent-3', 'Segment 3'),
+  );
+  await at(1);
+  await writeFile(
+    join(job.dir, 'agent.err'),
+    'Background tasks still running 10m after the last turn (subagent "Segment 1", subagent "Segment 2"); stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.\n',
+  );
+  // The order the CLI writes them in when it stops them.
+  await write(
+    {
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 'a1',
+      patch: { status: 'killed', end_time: start },
+    },
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'a1',
+      tool_use_id: 'agent-1',
+      status: 'stopped',
+      summary: 'Segment 1',
+    },
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'a3',
+      tool_use_id: 'agent-3',
+      status: 'completed',
+      summary: 'Done',
+    },
+  );
+  await at(12);
+  // Stopped by the lead, with no CLI line naming it.
+  await write({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'a2',
+    tool_use_id: 'agent-2',
+    status: 'stopped',
+    summary: 'Stopped by the lead',
+  });
+  await writeFile(join(job.dir, 'agent.err'), '');
+  await at(13);
+  const stopped = events.filter(({ type }) => type === 'job.subagent_stopped');
+  assert.deepEqual(stopped, [
+    {
+      type: 'job.subagent_stopped',
+      jobId: job.id,
+      task: 'Segment 1',
+      reason:
+        'Background tasks still running 10m after the last turn (subagent "Segment 1", subagent "Segment 2"); stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.',
+    },
+    {
+      type: 'job.subagent_stopped',
+      jobId: job.id,
+      task: 'Segment 2',
+      reason: 'stopped: Stopped by the lead',
+    },
   ]);
 });

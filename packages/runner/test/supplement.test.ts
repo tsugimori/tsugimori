@@ -1,13 +1,15 @@
 import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   access,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  rm,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,7 +24,13 @@ import {
   leadSettings,
   supplementHeader,
 } from '../src/driver-claude.ts';
-import { supplementFile, supplementPaths } from '../src/lead-hook.ts';
+import {
+  leadStopWait,
+  stopLimits,
+  stopPaths,
+  supplementFile,
+  supplementPaths,
+} from '../src/lead-hook.ts';
 import { driverDeps, runnerFixture, uniqueJobId, until } from './helpers.ts';
 
 type Event = Parameters<DriverDeps['emit']>[0];
@@ -131,6 +139,120 @@ test('the supplement hook hands waiting supplements to the lead once, oldest fir
   assert.deepEqual(log, ['first', 'second']);
   // Handed over once: the next call gets nothing.
   assert.equal(runHook(dir, { tool_name: 'Bash' }).stdout, '');
+});
+
+/** Runs the lead's Stop hook command as Claude Code does, without waiting. */
+function startStopHook(dir: string) {
+  const [hook] = leadSettings(dir, hookHelper).hooks.Stop;
+  const child = spawn('sh', ['-c', hook!.hooks[0]!.command], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.end('{"hook_event_name":"Stop"}');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const exited = new Promise<{ code: null | number; stderr: string }>((done) =>
+    child.on('close', (code) => done({ code, stderr })),
+  );
+  return { exited };
+}
+
+/** Fast limits for `leadStopWait` on a clock the test moves. */
+function stopClock() {
+  const clock = { now: 1_000_000 };
+  return {
+    clock,
+    options: {
+      limits: { graceMs: 1_500, intervalMs: 500, staleMs: 30_000 },
+      now: () => clock.now,
+      wait: async (ms: number) => {
+        clock.now += ms;
+        await new Promise((done) => setImmediate(done));
+      },
+    },
+  };
+}
+
+test('the Stop hook of a lead with nothing to wait for marks the round’s end and lets it end within the grace', async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsugimori stop '"));
+  const before = Date.now();
+  const started = performance.now();
+  const { code, stderr } = await startStopHook(dir).exited;
+  assert.equal(code, 0, stderr);
+  assert.equal(stderr, '');
+  const waited = performance.now() - started;
+  assert.ok(waited >= stopLimits.graceMs - 100 && waited < 10_000);
+  const stopped = Number(await readFile(join(dir, stopPaths.stopped), 'utf8'));
+  assert.ok(stopped >= before && stopped <= Date.now());
+});
+
+test('the Stop hook of a lead that waits for background work hands it a supplement that arrives meanwhile, once', async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsugimori stop '"));
+  await writeFile(join(dir, stopPaths.waits), '');
+  const hook = startStopHook(dir);
+  // Past the grace: the hook still waits, since the runner says the lead does.
+  await new Promise((done) => setTimeout(done, stopLimits.graceMs + 500));
+  const pending = join(dir, supplementPaths.pending);
+  await mkdir(pending);
+  await writeFile(
+    join(pending, supplementFile(1, 'late')),
+    `${supplementHeader}
+
+Use blue.`,
+  );
+  const { code, stderr } = await hook.exited;
+  // Code 2: Claude Code hands the message to the lead, which goes on.
+  assert.equal(code, 2);
+  assert.equal(
+    stderr,
+    `${supplementHeader}
+
+Use blue.`,
+  );
+  assert.deepEqual(await readdir(pending), []);
+  const log = await readFile(join(dir, supplementPaths.log), 'utf8');
+  assert.equal((JSON.parse(log.trim()) as { id: string }).id, 'late');
+});
+
+test('the Stop hook lets the round end once the runner removes lead-waits, when it goes stale, or when the job is paused', async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsugimori stop '"));
+  const waits = join(dir, stopPaths.waits);
+  // Removed: a background notice is on its way, so the next round can start.
+  {
+    const { clock, options } = stopClock();
+    await writeFile(waits, '');
+    await utimes(waits, clock.now / 1000, clock.now / 1000);
+    const run = leadStopWait(dir, {
+      ...options,
+      wait: async (ms) => {
+        await options.wait(ms);
+        // Fresh by the hook's clock for 10 s, then the runner removes it.
+        if (clock.now < 1_010_000)
+          await utimes(waits, clock.now / 1000, clock.now / 1000);
+        else await rm(waits, { force: true });
+      },
+    });
+    assert.deepEqual(await run, { code: 0 });
+    assert.ok(clock.now >= 1_010_000 && clock.now < 1_012_000);
+  }
+  // Stale: the runner stopped keeping it, so the hook does not hold the lead.
+  {
+    const { clock, options } = stopClock();
+    await writeFile(waits, '');
+    await utimes(waits, clock.now / 1000, clock.now / 1000);
+    assert.deepEqual(await leadStopWait(dir, options), { code: 0 });
+    assert.ok(clock.now >= 1_030_000 && clock.now < 1_031_000);
+  }
+  // Paused: the lead must end its turn at once.
+  {
+    const { clock, options } = stopClock();
+    await writeFile(waits, '');
+    await utimes(waits, clock.now / 1000, clock.now / 1000);
+    await writeFile(join(dir, 'pause'), 'Wait for the owner.');
+    assert.deepEqual(await leadStopWait(dir, options), { code: 0 });
+    assert.equal(clock.now, 1_000_000);
+  }
 });
 
 test('a running lead gets a supplement after its next own tool call, in the same session, and the job is not cancelled', async () => {

@@ -1080,7 +1080,7 @@
     },
     {
       "name": "job.list",
-      "description": "List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
+      "description": "List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, the lead’s subagents stopped before they finished, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1090,7 +1090,7 @@
     },
     {
       "name": "job.get",
-      "description": "Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity. Jobs belong to the chat that started them.",
+      "description": "Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity; subagents stopped before they finished, with when and why; and supplements and progress requests sent that the lead has not got yet. Jobs belong to the chat that started them.",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1222,7 +1222,7 @@
     },
     {
       "name": "job.reply",
-      "description": "Send text to the lead of unfinished runner jobs (owner only). A job that waits for input gets it as the answer to its open question and resumes. A running or queued job gets it as a supplement without being stopped: its lead gets it at the end of its next own tool call, or with its next turn, and goes on in the same session with the work done so far. Send new answers, corrections, review results and anything else the lead should know while a job runs this way; do not cancel and start the job again for them. Only when a supplement makes the work in progress entirely void, cancel the job and start it again with continue, which keeps the same session and what it wrote. A job that has ended gets nothing: continue it instead. Batch form: replies.",
+      "description": "Send text to the lead of unfinished runner jobs (owner only). A job that waits for input gets it as the answer to its open question and resumes. A running or queued job gets it as a supplement without being stopped: its lead gets it at the end of its next own tool call, right away when it ended its round to wait for its background work, or with its next turn, and goes on in the same session with the work done so far. Send new answers, corrections, review results and anything else the lead should know while a job runs this way; do not cancel and start the job again for them. Only when a supplement makes the work in progress entirely void, cancel the job and start it again with continue, which keeps the same session and what it wrote. A job that has ended gets nothing: continue it instead. Batch form: replies.",
       "schema": {
         "type": "object",
         "additionalProperties": false,

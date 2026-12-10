@@ -80,6 +80,7 @@ export function leadRules({
   repo: null | string;
 }) {
   const shared = `- Plan first. Dispatch your own subagents (the Task tool), in the background so supplements reach you, when parts of the work can run in parallel or need a separate focus, and review everything they return before you rely on it.
+- Background results reach you by themselves, so you may end your turn while they run; cancel any \`ScheduleWakeup\` (\`stop: true\`) before your final message, or the job stays open until it fires.
 - When a decision is missing and you cannot settle it from the requirement, the decisions in the prompt or the project's rules, call the \`ask\` tool of the \`tsugimori\` MCP server, then end your turn; the answer arrives as the next message. Do not ask about, assume or leave unchecked anything bearing on your result or the owner's next step that you can decide or find out with this job's access, without exceeding your permissions or touching production resources; state nothing about the owner's environment, such as accounts, versions or settings, without evidence.
 - Report milestones with its \`progress\` tool, in one short line each.
 - Use \`$PORT_BASE\` to \`$PORT_BASE+99\` for test and dev servers, and stop them before you finish.

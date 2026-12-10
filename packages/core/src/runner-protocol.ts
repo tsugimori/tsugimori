@@ -376,6 +376,11 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
    * `delayMs` runs from when the runner accepted it.
    */
   | { delayMs: number; supplementId: string; type: 'job.supplement' }
+  /**
+   * A subagent of the lead was stopped or killed before it finished, by the
+   * CLI or by the lead: its description and why.
+   */
+  | { reason: string; task: string; type: 'job.subagent_stopped' }
 );
 
 /** One running subagent of a job's lead (`RunnerJobActivity.subagents`). */
@@ -413,7 +418,10 @@ export interface RunnerJobActivity {
    * time since its last line. Ended subagents are left out.
    */
   subagents?: RunnerSubagentActivity[];
-  /** The lead returned its turn's result and its process waits. */
+  /**
+   * The lead ended its round and its process waits, also before the CLI
+   * writes the round's result, which it holds while background tasks run.
+   */
   turnEnded: boolean;
   /** Until the next round the lead scheduled itself, when one is pending. */
   wakeInMs?: number;

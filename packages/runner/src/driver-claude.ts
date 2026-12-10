@@ -46,6 +46,8 @@ import {
   removeWorktree,
 } from './git.ts';
 import {
+  stopLimits,
+  stopPaths,
   supplementFile,
   supplementPaths,
   type SupplementTaken,
@@ -63,8 +65,11 @@ import { leadRules } from './rules.ts';
  * paused lead stops at its next tool call and ends its turn. A
  * `PostToolUse` hook hands the lead the job's waiting supplements at the end
  * of its next own tool call (`lead-hook`); while none waits it only runs the
- * shell's `test`. Passed inline, so a job that was already running picks
- * them up on its next turn.
+ * shell's `test`. A `Stop` hook marks the end of each round and hands a lead
+ * that waits for its own background work a supplement that arrives
+ * meanwhile (`leadStopWait`); its timeout only bounds a hook the runner lost
+ * track of, since the job's own limit ends the job. Passed inline, so a job
+ * that was already running picks them up on its next turn.
  */
 export function leadSettings(dir: string, hook: string) {
   const pause = shellQuote(join(dir, 'pause'));
@@ -90,6 +95,17 @@ export function leadSettings(dir: string, hook: string) {
             {
               type: 'command',
               command: `set -- ${pending}/*.md; test -e "$1" || exit 0; exec node ${shellQuote(hook)} ${shellQuote(dir)}`,
+            },
+          ],
+        },
+      ],
+      Stop: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: `exec node ${shellQuote(hook)} ${shellQuote(dir)} --stop`,
+              timeout: 86_400,
             },
           ],
         },
@@ -133,6 +149,13 @@ export interface LeadActivity {
   calls: { at: number; id: string; name: string; text: string }[];
   /** Counts outputs and turn starts; the current value names the stall. */
   count: number;
+  /** When the lead's own last assistant line came. */
+  leadAt?: number;
+  /**
+   * The lead's own background tasks still running (not those of its
+   * subagents), by task id: their end notice starts its next round.
+   */
+  ownTasks?: string[];
   /**
    * The lead's subagents still running, oldest first: started by a
    * `local_agent` `task_started`, followed by the lines whose
@@ -146,10 +169,19 @@ export interface LeadActivity {
    * before a restart of a runner without this field) the description shows.
    */
   taskCommands?: Record<string, string>;
-  /** The stream had the turn's result and nothing of a new round since. */
+  /**
+   * The lead ended its round, by the turn's result or its `Stop` hook, and
+   * has had no new output since. The CLI holds a round's result back while
+   * background tasks run, so the hook is what shows the end then.
+   */
   turnEnded: boolean;
   /** When the next round the lead scheduled itself (`ScheduleWakeup`) runs. */
   wakeAt?: number;
+  /**
+   * The end notice of one of `ownTasks` came after the lead's last output,
+   * so the CLI starts its next round once its `Stop` hook lets go.
+   */
+  woken?: true;
 }
 
 /** A running subagent of the lead, as `LeadActivity.subagents` follows it. */
@@ -479,6 +511,13 @@ export class ClaudeJob {
   /** The latest `meta.json` write; writes run one after another. */
   #saving: Promise<void> = Promise.resolve();
   #lastOutputAt: number;
+  /**
+   * When this runner last wrote `lead-waits`, null once it removed it, and
+   * undefined before either (a runner before a restart may have left one).
+   */
+  #leadWaitsAt?: null | number;
+  /** Subagents the stream showed stopped before they finished, to report. */
+  #stoppedSubagents: { reason: string; task: string }[] = [];
   #busy = false;
   #starting = false;
 
@@ -723,6 +762,10 @@ export class ClaudeJob {
         TSUGIMORI_BASE_REF: `refs/remotes/origin/${dispatch.base}`,
       }),
       TSUGIMORI_JOB_DIR: this.#dir,
+      // `claude -p` stops background tasks 10 minutes after the lead's last
+      // round by default; the lead waits for its subagents as long as the
+      // job's own limit allows, and their results start its next round.
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0',
       // `claude -p` leaves Claude Design artifacts off unless asked; the lead
       // publishes one only when its job asks for a design.
       CLAUDE_CODE_ARTIFACT: '1',
@@ -787,6 +830,8 @@ export class ClaudeJob {
       [prompt, ...supplements].filter(Boolean).join('\n\n'),
     );
     await rm(join(this.#dir, `exit-${turn}`), { force: true });
+    await this.#leadWaits(false);
+    await rm(join(this.#dir, stopPaths.stopped), { force: true });
     const dir = shellQuote(this.#dir);
     const model = this.meta.dispatch.agent.model ?? this.#deps.model;
     const args = [
@@ -932,6 +977,7 @@ export class ClaudeJob {
       }
     }
     this.meta.offset = agent.offset;
+    await this.#reportStoppedSubagents();
     const mcp = await this.#readNew('mcp.jsonl', this.meta.mcpOffset);
     for (const raw of mcp.lines) {
       let entry: JobMcpRecord;
@@ -1029,8 +1075,14 @@ export class ClaudeJob {
     const clip = (text: string) =>
       firstLine(text, driverLimits.activityTextChars);
     this.#subagentActivity(activity, line, at);
-    if (line.type === 'assistant') {
+    // A subagent's lines are not the lead's: its round stays ended.
+    const own = line.parent_tool_use_id == null;
+    if (line.type === 'assistant' && own) {
       activity.turnEnded = false;
+      activity.leadAt = at;
+      delete activity.woken;
+    }
+    if (line.type === 'assistant') {
       for (const block of contentBlocks(line)) {
         if (block.type !== 'tool_use' || typeof block.id !== 'string') continue;
         const name = typeof block.name === 'string' ? block.name : 'tool';
@@ -1072,23 +1124,28 @@ export class ClaudeJob {
       const before = new Map(
         activity.background.map((task) => [task.id, task]),
       );
-      activity.background = (
+      const tasks = (
         line.tasks as {
           description?: unknown;
+          parent_task_id?: unknown;
           task_id?: unknown;
           task_type?: unknown;
         }[]
-      )
-        .filter((task) => typeof task?.task_id === 'string')
-        .map((task) => {
-          const id = task.task_id as string;
-          const text =
-            activity.taskCommands?.[id] ??
-            (typeof task.description === 'string' && task.description.trim()
-              ? clip(withoutCd(task.description))
-              : String(task.task_type ?? 'task'));
-          return { at: before.get(id)?.at ?? at, id, text };
-        });
+      ).filter((task) => typeof task?.task_id === 'string');
+      const ownTasks = tasks
+        .filter((task) => task.parent_task_id == null)
+        .map((task) => task.task_id as string);
+      if (ownTasks.length) activity.ownTasks = ownTasks;
+      else delete activity.ownTasks;
+      activity.background = tasks.map((task) => {
+        const id = task.task_id as string;
+        const text =
+          activity.taskCommands?.[id] ??
+          (typeof task.description === 'string' && task.description.trim()
+            ? clip(withoutCd(task.description))
+            : String(task.task_type ?? 'task'));
+        return { at: before.get(id)?.at ?? at, id, text };
+      });
     } else if (
       line.type === 'system' &&
       line.subtype === 'task_started' &&
@@ -1112,9 +1169,91 @@ export class ClaudeJob {
         const task = activity.background.find((other) => other.id === id);
         if (task) task.text = command;
       }
+    } else if (
+      line.type === 'system' &&
+      line.subtype === 'task_notification' &&
+      typeof line.task_id === 'string' &&
+      activity.ownTasks?.includes(line.task_id)
+    ) {
+      activity.woken = true;
     } else if (line.type === 'result') {
       activity.calls = [];
       activity.turnEnded = true;
+    }
+  }
+
+  /**
+   * Follows the lead's `Stop` hook: a round whose end it marked after the
+   * lead's last output has ended, also while the CLI holds the result back,
+   * and `lead-waits` tells a waiting hook whether the lead's process waits
+   * for the lead's own background tasks or a scheduled round with no notice
+   * for its next round yet. Refreshed well within `stopLimits.staleMs`.
+   */
+  async #followStop() {
+    const activity = this.meta.activity;
+    if (!activity) return;
+    let stoppedAt = NaN;
+    try {
+      stoppedAt = Number(
+        await readFile(join(this.#dir, stopPaths.stopped), 'utf8'),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (Number.isFinite(stoppedAt) && stoppedAt >= (activity.leadAt ?? 0))
+      activity.turnEnded = true;
+    const now = this.#now();
+    await this.#leadWaits(
+      !activity.woken &&
+        (Boolean(activity.ownTasks?.length) ||
+          (activity.wakeAt !== undefined && activity.wakeAt > now)),
+    );
+  }
+
+  /** Writes or removes `lead-waits` (see `#followStop`). */
+  async #leadWaits(waits: boolean) {
+    const file = join(this.#dir, stopPaths.waits);
+    const now = this.#now();
+    if (!waits) {
+      if (this.#leadWaitsAt !== null) await rm(file, { force: true });
+      this.#leadWaitsAt = null;
+      return;
+    }
+    if (
+      typeof this.#leadWaitsAt === 'number' &&
+      now - this.#leadWaitsAt < stopLimits.staleMs / 3
+    )
+      return;
+    await writeFile(file, String(now));
+    this.#leadWaitsAt = now;
+  }
+
+  /** Reports the subagents the stream showed stopped (`job.subagent_stopped`). */
+  async #reportStoppedSubagents() {
+    if (!this.#stoppedSubagents.length) return;
+    const stopped = this.#stoppedSubagents;
+    this.#stoppedSubagents = [];
+    const err = await this.#stderrTail();
+    for (const { reason, task } of stopped) {
+      // The CLI says on stderr why it stopped background tasks, naming each.
+      const cause = err
+        .split('\n')
+        .findLast(
+          (line) =>
+            line.includes('stopping them') && line.includes(`"${task}"`),
+        );
+      const why = firstLine(cause ?? reason, driverLimits.activityTextChars);
+      this.#deps.log('warn', 'runner.subagent_stopped', {
+        jobId: this.id,
+        task,
+        reason: why,
+      });
+      await this.#deps.emit({
+        type: 'job.subagent_stopped',
+        jobId: this.id,
+        task,
+        reason: why,
+      });
     }
   }
 
@@ -1137,6 +1276,17 @@ export class ClaudeJob {
       const left = subagents.filter((subagent) => !match(subagent));
       if (left.length !== subagents.length) activity.subagents = left;
     };
+    // Stopped or killed rather than finished: by the CLI, or by the lead.
+    const stopped = (subagent: Subagent, status: unknown, summary: string) => {
+      if (status !== 'killed' && status !== 'stopped') return;
+      this.#stoppedSubagents.push({
+        task: subagent.title,
+        reason:
+          summary.trim() && summary.trim() !== subagent.title
+            ? `${status}: ${summary}`
+            : status,
+      });
+    };
     if (line.type === 'system') {
       if (
         line.subtype === 'task_started' &&
@@ -1158,12 +1308,19 @@ export class ClaudeJob {
             title: title || 'subagent',
           },
         ].slice(-driverLimits.activitySubagents);
-      } else if (line.subtype === 'task_notification')
-        end(
+      } else if (line.subtype === 'task_notification') {
+        const subagent = subagents.find(
           ({ id, taskId }) =>
             taskId === line.task_id || id === line.tool_use_id,
         );
-      else if (line.subtype === 'task_updated') {
+        if (!subagent) return;
+        stopped(
+          subagent,
+          line.status,
+          typeof line.summary === 'string' ? line.summary : '',
+        );
+        end((other) => other === subagent);
+      } else if (line.subtype === 'task_updated') {
         const patch = (line.patch ?? {}) as {
           is_backgrounded?: unknown;
           status?: unknown;
@@ -1176,8 +1333,10 @@ export class ClaudeJob {
         if (
           typeof patch.status === 'string' &&
           endedTaskStatuses.has(patch.status)
-        )
+        ) {
+          stopped(subagent, patch.status, '');
           end((other) => other === subagent);
+        }
       } else if (line.subtype === 'task_progress') {
         const subagent = subagents.find(({ id }) => id === line.tool_use_id);
         if (subagent) subagent.at = at;
@@ -1336,6 +1495,7 @@ export class ClaudeJob {
             );
           return;
         }
+        await this.#followStop();
         await this.save();
         return;
       }
