@@ -422,6 +422,11 @@ test('the lead rules describe each delivery mode', () => {
     });
   for (const delivery of ['branch', 'direct', 'pr'] as const) {
     const text = rules(delivery);
+    // Long work runs in the background, so supplements reach the lead.
+    assert.match(
+      text,
+      /Dispatch your own subagents \(the Task tool\), in the background so supplements reach you,/,
+    );
     // Every mode works on the feature branch and reports through `delivery`.
     assert.match(text, /git worktree on the feature branch `tsugimori\/7-a`/);
     assert.match(text, /call the `delivery` tool once/);

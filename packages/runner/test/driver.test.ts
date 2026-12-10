@@ -563,7 +563,7 @@ async function pausedJob(name: string, prompt = 'PAUSE now') {
 
 test('the pause hook blocks a tool call only while the pause file exists', async () => {
   const dir = await mkdtemp(join(tmpdir(), "tsugimori pause '"));
-  const [hook] = leadSettings(dir).hooks.PreToolUse;
+  const [hook] = leadSettings(dir, '/x/lead-hook.ts').hooks.PreToolUse;
   assert.equal(hook!.matcher, '*');
   // Claude Code runs a hook command with `sh -c`; bash runs it the same.
   const run = (shell: string) =>
@@ -596,7 +596,10 @@ test('pausing a running job sets the pause file its turns’ tool hook checks', 
   );
   assert.equal(job.meta.pause, 'Fix the general case, not only this one.');
   const [settings] = await turnSettings(job.dir);
-  assert.deepEqual(settings!.hooks, leadSettings(job.dir).hooks);
+  assert.deepEqual(
+    settings!.hooks,
+    leadSettings(job.dir, '/nonexistent/lead-hook.ts').hooks,
+  );
   await job.cancel('user');
 });
 

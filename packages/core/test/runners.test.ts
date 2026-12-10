@@ -21,9 +21,19 @@ import type { RunnerLimits } from '../src/runners.ts';
 
 // The runner's own outbox numbers the events, as on a real runner.
 import { Outbox } from '../../runner/src/outbox.ts';
-import { jobQuestion, Jobs, shortJobId } from '../src/jobs.ts';
+import {
+  jobQuestion,
+  Jobs,
+  jobWakeText,
+  shortJobId,
+  undeliveredSupplements,
+} from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
-import { runnerCloseCodes, runnerProtocol } from '../src/runner-protocol.ts';
+import {
+  runnerCloseCodes,
+  runnerProtocol,
+  runnerSupplementProtocol,
+} from '../src/runner-protocol.ts';
 import { RunnerRelay } from '../src/runner-relay.ts';
 import { runnerTools } from '../src/runner-tools.ts';
 import { hashRunnerSecret, RunnerHub } from '../src/runners.ts';
@@ -121,6 +131,7 @@ export async function hubFixture(
     cancel: (job, options) => hub.cancel(job, options),
     isOwner: ({ userId }) => userId === 'owner',
     pause: (job, reason) => hub.pause(job, reason),
+    supplement: (job, supplement) => hub.supplement(job, supplement),
     summaries: () => hub.summaries(),
   });
   const port = await freePort();
@@ -1816,7 +1827,7 @@ test('job.reply carries requirements written since the lead got its version, onc
   const answer = await reply('Item 2 is dropped; see v2.');
   assert.match(
     answer,
-    /^Item 2 is dropped; see v2\.\n\n# Ticket #\d+: Export\n[\s\S]*## Requirements v2: Export\n\nSecond version without item 2\./u,
+    /^Item 2 is dropped; see v2\.\n\nRequirements v2 of #\d+ replace v1, which you work from\. Decide what of your work so far to keep, change or undo, and list it in your report\.\n\nChanges from v1:\n```diff\n--- a\/requirements\.md\n\+\+\+ b\/requirements\.md\n@@ -1,1 \+1,1 @@\n-First version\.\n\+Second version without item 2\.\n```\n\n# Ticket #\d+: Export\n[\s\S]*## Requirements v2: Export\n\nSecond version without item 2\./u,
   );
   await ask('q3');
   assert.equal(await reply('Yes.'), 'Yes.');
@@ -1880,7 +1891,7 @@ test('job.escalate sends a question the agent decides back to the lead, logged o
   assert.deepEqual(escalated, []);
 });
 
-test('job.reply answers only open questions; job.escalate and job.diff reach the runner', async (t) => {
+test('job.reply answers an open question as before; job.escalate and job.diff reach the runner', async (t) => {
   const f = await hubFixture(t);
   const { call, escalated } = toolsFixture(f);
   const runner = await f.connect(await f.register());
@@ -1901,10 +1912,6 @@ test('job.reply answers only open questions; job.escalate and job.diff reach the
     sessionId: 's',
   });
   await f.until(() => f.store.getJob(job.id)?.status === 'running');
-  const early = (await call('job.reply', {
-    replies: [{ jobId: job.id, text: 'v2' }],
-  })) as { replies: { error?: string }[] };
-  assert.match(early.replies[0]!.error ?? '', /has no open question/u);
   runner.send({
     type: 'job.question',
     jobId: job.id,
@@ -1948,6 +1955,8 @@ test('job.reply answers only open questions; job.escalate and job.diff reach the
     replies: [{ jobId: job.id, replied: true }],
   });
   assert.equal(f.store.jobEvents(job.id, { kinds: ['reply'] })[0]?.text, 'v2');
+  // An answer is no supplement.
+  assert.ok(!runner.received.some(({ type }) => type === 'job.supplement'));
   const diffing = call('job.diff', { jobId: job.id, offset: 10 });
   const asked = await runner.next('job.diff');
   assert.equal(asked.offset, 10);
@@ -2999,4 +3008,241 @@ test('a paused job waits for an answer with its pause reason as the question and
     await f.hub.pause(f.store.getJob(job.id)!, 'Again'),
     'needs_update',
   );
+});
+
+/** A finished job's result, as a runner reports it. */
+const doneResult = {
+  status: 'done' as const,
+  summary: 'All done',
+  branch: 'tsugimori/x',
+  baseSha: 'base',
+  headSha: 'head',
+  pushed: false,
+  delivery: null,
+  commits: [],
+  diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+  testTail: '',
+};
+
+/** A hub with tools and one job running on a connected runner. */
+async function runningJob(t: TestContext, hello: { protocol?: number } = {}) {
+  const f = await hubFixture(t);
+  const tools = toolsFixture(f);
+  const runner = await f.connect(await f.register(), hello);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  return { ...tools, f, job, runner };
+}
+
+test('job.reply hands a running job a supplement without stopping it, and records when the lead got it', async (t) => {
+  const { call, f, job, runner } = await runningJob(t);
+  const replying = call('job.reply', {
+    replies: [{ jobId: job.id, text: 'The owner answered: use blue.' }],
+  });
+  const sent = await runner.next('job.supplement');
+  assert.equal(sent.jobId, job.id);
+  assert.equal(sent.text, 'The owner answered: use blue.');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  assert.deepEqual(await replying, {
+    replies: [{ jobId: job.id, supplemented: true }],
+  });
+  const [recorded] = f.store.jobEvents(job.id, { kinds: ['supplement'] });
+  assert.equal(recorded?.text, 'The owner answered: use blue.');
+  assert.equal(recorded?.data?.supplementId, sent.supplementId);
+  assert.equal(recorded?.data?.via, 'sent');
+  // Nothing stops, cancels or answers the job.
+  assert.equal(f.store.getJob(job.id)?.status, 'running');
+  assert.ok(
+    !runner.received.some(({ type }) =>
+      ['job.cancel', 'job.pause', 'job.reply'].includes(type),
+    ),
+  );
+  runner.send({
+    type: 'job.supplement',
+    jobId: job.id,
+    seq: 2,
+    supplementId: sent.supplementId,
+    delayMs: 4200,
+  });
+  await f.until(
+    () =>
+      f.store.jobEvents(job.id, { kinds: ['supplement_delivered'] }).length ===
+      1,
+  );
+  assert.deepEqual(
+    f.store.jobEvents(job.id, { kinds: ['supplement_delivered'] })[0]?.data,
+    { supplementId: sent.supplementId, delayMs: 4200 },
+  );
+  assert.deepEqual(undeliveredSupplements(f.store, job.id), []);
+  assert.equal(f.store.getJob(job.id)?.status, 'running');
+});
+
+test('a supplement for a job that has just ended gets a clear answer instead of being dropped', async (t) => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const { f, job, runner } = await runningJob(t);
+    const { call } = toolsFixture(f, locale);
+    // The runner finished the job while the gateway had not heard yet.
+    const replying = call('job.reply', {
+      replies: [{ jobId: job.id, text: 'Late news.' }],
+    });
+    const sent = await runner.next('job.supplement');
+    runner.send({
+      type: 'error',
+      requestId: sent.requestId,
+      code: 'job_finished',
+      message: 'The job has ended',
+    });
+    const raced = (await replying) as { replies: { error?: string }[] };
+    assert.match(
+      raced.replies[0]!.error ?? '',
+      locale === 'en'
+        ? /has ended \(status running\), so the supplement was not delivered\. Start a job with continue/u
+        : /已結束（狀態 running），補充沒有送到。請用 continue/u,
+    );
+    // Once the gateway knows the job ended, nothing goes to the runner.
+    runner.send({
+      type: 'job.result',
+      jobId: job.id,
+      seq: 2,
+      ...doneResult,
+    });
+    await f.until(() => f.store.getJob(job.id)?.status === 'done');
+    const before = runner.received.length;
+    const ended = (await call('job.reply', {
+      replies: [{ jobId: job.id, text: 'Later news.' }],
+    })) as { replies: { error?: string }[] };
+    assert.match(
+      ended.replies[0]!.error ?? '',
+      locale === 'en' ? /has ended \(status done\)/u : /已結束（狀態 done）/u,
+    );
+    assert.equal(runner.received.length, before);
+    assert.deepEqual(f.store.jobEvents(job.id, { kinds: ['supplement'] }), []);
+  }
+});
+
+test('a runner on an older protocol is told to update instead of getting a supplement', async (t) => {
+  const { call, f, job, runner } = await runningJob(t, {
+    protocol: runnerSupplementProtocol - 1,
+  });
+  const before = runner.received.length;
+  const result = (await call('job.reply', {
+    replies: [{ jobId: job.id, text: 'Use blue.' }],
+  })) as { replies: { error?: string }[] };
+  assert.match(
+    result.replies[0]!.error ?? '',
+    /runs an older version that cannot take a supplement for a running job/u,
+  );
+  assert.equal(runner.received.length, before);
+  assert.equal(f.store.getJob(job.id)?.status, 'running');
+});
+
+test('a supplement for a job queued on the gateway goes out with its dispatch; an offline runner is reported', async (t) => {
+  const f = await hubFixture(t);
+  const { call } = toolsFixture(f);
+  const token = await f.register();
+  // The runner is not connected: the job waits on the gateway.
+  const job = f.startJob();
+  await f.until(() => f.store.getJob(job.id)?.status === 'queued');
+  const queued = (await call('job.reply', {
+    replies: [{ jobId: job.id, text: 'Use blue.' }],
+  })) as { replies: unknown[] };
+  assert.deepEqual(queued.replies, [{ jobId: job.id, supplemented: true }]);
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const dispatched = await runner.next('job.dispatch');
+  assert.equal(dispatched.prompt, 'Do it\n\n## Supplement\n\nUse blue.');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  // The runner goes away while the job runs: the supplement is not lost
+  // silently, the agent is told.
+  runner.socket.close();
+  await runner.closed;
+  await f.until(() => !f.hub.connected('box'));
+  const offline = (await call('job.reply', {
+    replies: [{ jobId: job.id, text: 'Use green.' }],
+  })) as { replies: { error?: string }[] };
+  assert.match(offline.replies[0]!.error ?? '', /is not connected/u);
+});
+
+test('a job that ends before its lead got a supplement lists it in its end notice', async (t) => {
+  const { call, f, job, runner } = await runningJob(t);
+  const replying = call('job.reply', {
+    replies: [{ jobId: job.id, text: 'Rename the flag to --fast.' }],
+  });
+  const sent = await runner.next('job.supplement');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await replying;
+  runner.send({
+    type: 'job.result',
+    jobId: job.id,
+    seq: 2,
+    ...doneResult,
+    status: 'failed',
+    error: { code: 'agent_lost', message: 'The agent process ended' },
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'failed');
+  assert.deepEqual(undeliveredSupplements(f.store, job.id), [
+    'Rename the flag to --fast.',
+  ]);
+  const wake = jobWakeText(f.store.getJob(job.id)!, {
+    undelivered: undeliveredSupplements(f.store, job.id),
+  });
+  assert.match(
+    wake.text,
+    /Supplements the lead did not get before the job ended \(1\):\n- Rename the flag to --fast\./u,
+  );
+  assert.match(wake.instructions, /start a job with continue/u);
+});
+
+test('cancelling a job that has a supplement still takes effect at once, and continue keeps its runner, branch and session', async (t) => {
+  const { call, f, job, runner } = await runningJob(t);
+  const replying = call('job.reply', {
+    replies: [{ jobId: job.id, text: 'This changes everything.' }],
+  });
+  const sent = await runner.next('job.supplement');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await replying;
+  const before = runner.received.length;
+  assert.equal(await f.jobs.cancel(job.id), true);
+  assert.equal(f.store.getJob(job.id)?.status, 'cancelled');
+  const cancelled = await runner.next('job.cancel', before);
+  assert.equal(cancelled.jobId, job.id);
+  assert.equal(cancelled.reason, 'user');
+  const more = (await call('job.start', {
+    jobs: [{ label: 'again', prompt: 'Start over', continue: job.id }],
+  })) as { jobs: { jobId?: string }[] };
+  const dispatched = await runner.next('job.dispatch', before);
+  assert.equal(dispatched.jobId, more.jobs[0]!.jobId);
+  assert.deepEqual(dispatched.continue, {
+    branch: 'tsugimori/x',
+    sessionId: 's',
+  });
+  assert.equal(f.store.getJob(dispatched.jobId)?.runnerId, 'box');
 });

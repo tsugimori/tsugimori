@@ -52,7 +52,48 @@ const result = (text, isError = false) =>
     session_id: session,
   });
 
-if (prompt.includes('PAUSE')) {
+if (prompt.includes('SUPPLEMENT')) {
+  // Makes tool calls, each followed by the lead's PostToolUse hook from
+  // --settings as Claude Code runs it, until the hook hands over a
+  // supplement; SUPPLEMENTSUB first makes a subagent's call, whose hook must
+  // leave the supplement for the lead. SUPPLEMENTEND instead ends its turn
+  // once the gate file exists, without another tool call.
+  if (prompt.includes('SUPPLEMENTEND')) {
+    say('Working', true);
+    while (!existsSync(join(dir, 'gate'))) execFileSync('sleep', ['0.05']);
+    result('Done before the supplement arrived.');
+  } else {
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    const hook = settings.hooks.PostToolUse[0].hooks[0].command;
+    const call = (input) =>
+      execFileSync('sh', ['-c', hook], {
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+      });
+    let context;
+    while (!context) {
+      say('Working', true);
+      if (prompt.includes('SUPPLEMENTSUB')) {
+        const sub = call({ tool_name: 'Bash', agent_id: 'a1' });
+        if (sub) appendFileSync(join(dir, 'subagent-got.txt'), sub);
+      }
+      const output = call({ tool_name: 'Bash' });
+      context =
+        output && JSON.parse(output).hookSpecificOutput.additionalContext;
+      if (!context) execFileSync('sleep', ['0.05']);
+    }
+    writeFileSync(join(dir, 'lead-got.txt'), context);
+    appendFileSync(
+      join(dir, 'mcp.jsonl'),
+      JSON.stringify({
+        tool: 'progress',
+        text: 'Got a supplement; adjusting',
+        at: Date.now(),
+      }) + '\n',
+    );
+    result(`Adjusted to the supplement:\n${context}`);
+  }
+} else if (prompt.includes('PAUSE')) {
   // Works until the job's pause file appears, as the tool hook would refuse
   // its next call, and ends the turn; PAUSEASK asks its own question first.
   say('Starting the change', true);

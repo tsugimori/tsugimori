@@ -41,6 +41,7 @@ import {
   runnerPaths,
   runnerPauseProtocol,
   runnerProtocol,
+  runnerSupplementProtocol,
 } from './runner-protocol.ts';
 import { systemMessages } from './system-messages.ts';
 
@@ -1042,6 +1043,14 @@ export class RunnerHub {
           { status: event.status, headSha: event.headSha },
           event.seq,
         );
+      case 'job.supplement':
+        return jobs.event(
+          job.id,
+          'supplement_delivered',
+          '',
+          { supplementId: event.supplementId, delayMs: event.delayMs },
+          event.seq,
+        );
       case 'job.error':
         return jobs.event(
           job.id,
@@ -1624,6 +1633,46 @@ export class RunnerHub {
       reason,
     });
     return 'paused';
+  }
+
+  /**
+   * Hands the lead of an unfinished job a supplement without stopping it
+   * (`job.supplement`). A job still queued on the gateway gets it in the
+   * prompt it is dispatched with. Says why when it could not be handed over:
+   * the job has ended, the runner is offline or too old.
+   */
+  async supplement(
+    job: JobRecord,
+    { supplementId, text }: { supplementId: string; text: string },
+  ): Promise<'finished' | 'needs_update' | 'offline' | 'prompt' | 'sent'> {
+    if (isFinalJobStatus(job.status)) return 'finished';
+    if (gatewayQueuedJob(job) && job.request) {
+      this.#deps.jobs.update(job.id, {
+        request: {
+          ...job.request,
+          prompt: `${job.request.prompt}\n\n## Supplement\n\n${text}`,
+        },
+      });
+      return 'prompt';
+    }
+    const runner = this.#deps.store.getRunner(job.runnerId ?? '');
+    if (runner?.protocol != null && runner.protocol < runnerSupplementProtocol)
+      return 'needs_update';
+    if (!this.#connections.get(job.runnerId ?? '')?.ready) return 'offline';
+    try {
+      await this.request(job.runnerId!, {
+        type: 'job.supplement',
+        requestId: randomUUID(),
+        jobId: job.id,
+        supplementId,
+        text,
+      });
+    } catch (error) {
+      if (error instanceof RunnerRequestError && error.code === 'job_finished')
+        return 'finished';
+      throw error;
+    }
+    return 'sent';
   }
 
   /** Answers a job's open question; the runner resumes the agent with it. */

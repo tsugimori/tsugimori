@@ -16,6 +16,7 @@ import type {
   MessageRecord,
   OriginRef,
   Store,
+  TicketArtifact,
   TicketArtifactKind,
   TicketEvent,
   TicketEventKind,
@@ -46,6 +47,7 @@ import type {
   ReviewMessage,
 } from './decision-review.ts';
 import type { Logger } from './hooks.ts';
+import type { SupplementOutcome } from './jobs.ts';
 import type { BranchMerge } from './merge-update-check.ts';
 import type { Outbound } from './outbound.ts';
 import type { Projects, TicketCommit } from './projects.ts';
@@ -72,6 +74,7 @@ import {
   workChat,
   workOwnerId,
 } from './work-adapter.ts';
+import { unifiedDiff } from './workspace-edit.ts';
 
 export const ticketStatuses = [
   'discussing',
@@ -284,14 +287,50 @@ export function questionId(ticketId: number, n: number) {
   return `#${ticketId}-Q${n}`;
 }
 
+/** What the agent reads about one job a new requirements version reached. */
+function jobSupplementResult({ error, jobId, outcome }: JobSupplement) {
+  const notes: Record<JobSupplement['outcome'], string> = {
+    sent: 'Sent as a supplement: the lead gets it at the end of its next tool call and goes on in the same session.',
+    prompt:
+      'Added to the prompt of the job, which has not reached its runner yet.',
+    with_answer:
+      'The job waits for an answer: your next job.reply carries this version.',
+    held: 'Not sent: review findings that hold up change jobs are open. Once they are handled, send it with job.reply.',
+    current: 'The job already has this version.',
+    offline:
+      'Not sent: its runner is not connected. Send it with job.reply when the runner is back.',
+    needs_update:
+      'Not sent: its runner must update before it takes supplements. Wait for the job to end and continue it, or cancel it and continue it.',
+    finished:
+      'Not sent: the job has ended. Continue it to give it this version.',
+    failed: `Not sent: ${error ?? 'the runner refused it'}. Send it with job.reply.`,
+  };
+  return { jobId, supplement: outcome, note: notes[outcome] };
+}
+
+/**
+ * What became of a new requirements version for one job of the ticket
+ * (`Tickets.artifact`): a `SupplementOutcome`, or `with_answer` for a job
+ * that gets it with its next answer, `held` while review findings hold up
+ * change jobs, `current` for a job that already has it, or `failed`.
+ */
+export interface JobSupplement {
+  error?: string;
+  jobId: string;
+  outcome:
+    | 'current'
+    | 'failed'
+    | 'held'
+    | 'with_answer'
+    | Exclude<SupplementOutcome, 'waiting'>;
+}
+
 export interface TicketDependencies {
   /** A running platform adapter. */
   adapter(id: string): PlatformAdapter | undefined;
   /** Every running platform adapter. */
   adapters(): readonly PlatformAdapter[];
   auth: Auth;
-  /** Cancels a job that new requirements voided, without waking its chat. */
-  cancelJob(id: string): Promise<boolean>;
   config(): Config;
   /** Keeps running turns of a chat from saving a session that missed older messages. */
   invalidateSessions?(chat: ChatRef): void;
@@ -331,6 +370,15 @@ export interface TicketDependencies {
     timeoutMs?: number,
   ): Promise<DecisionReviewResult>;
   store: Store;
+  /**
+   * Hands the lead of an unfinished runner job `text` as a supplement
+   * without stopping it (`Jobs.supplement`), recorded with `data`.
+   */
+  supplementJob(
+    id: string,
+    text: string,
+    data: Record<string, unknown>,
+  ): Promise<SupplementOutcome>;
   trace: Tracer;
 }
 
@@ -2886,23 +2934,19 @@ export class Tickets {
 
   /**
    * Writes a new artifact version from the turn of `taskId`. A new
-   * requirements version voids running jobs. A new version of existing
+   * requirements version goes to the ticket's unfinished change jobs as a
+   * supplement (`supplements`, after the review the call waits for). A new
+   * version of existing
    * requirements is refused, and the latest version returned as `stale`,
    * when the turn's tool results have not given it that version: another
    * turn wrote one since, or the turn never read the ticket's requirements.
-   * A refused write creates no version, voids nothing and is not reviewed.
+   * A refused write creates no version, reaches no job and is not reviewed.
    */
   async artifact(
     ticket: TicketRecord,
     input: {
       approvedBy?: string;
       body: string;
-      /**
-       * A runner job of the ticket that waits for an answer and that this
-       * requirements version answers: it goes on with the new version
-       * instead of being cancelled.
-       */
-      continueJob?: string;
       /** Review findings of this ticket that this requirements version handles. */
       handles?: readonly string[];
       kind: TicketArtifactKind;
@@ -2923,7 +2967,6 @@ export class Tickets {
     const selfDecided = (input.selfDecided ?? [])
       .map((entry) => entry.trim())
       .filter(Boolean);
-    const kept = this.#continuedJob(ticket, input.kind, input.continueJob);
     // Nothing awaits between this check and the write, so no other turn's
     // version comes in between.
     const read = this.#seenRequirements.get(taskId)?.get(ticket.id);
@@ -2982,26 +3025,22 @@ export class Tickets {
         ...(handles && { handles }),
       },
     );
-    let voided: string[] = [];
-    if (input.kind === 'requirements' && previous) {
-      const running = store
-        .listTicketJobs(ticket.id, true)
-        .filter(({ id }) => id !== kept?.id);
-      voided = running.map(({ id }) => id);
-      await Promise.all(voided.map((id) => this.#deps.cancelJob(id)));
-      if (voided.length)
-        this.#event(
-          ticket.id,
-          'jobs_voided',
-          `Requirements v${artifact.version} voided ${voided.length} running job(s)`,
-          { jobs: voided, version: artifact.version },
-        );
-    }
+    // A version that replaces one reaches the jobs working from the old
+    // one, after the review that its own decisions wait for.
+    const supplements =
+      input.kind === 'requirements' && previous
+        ? (selfDecided.length
+            ? (reviewing ?? Promise.resolve())
+            : Promise.resolve()
+          )
+            .catch(() => {})
+            .then(() => this.#supplementJobs(ticket.id, artifact.version))
+        : undefined;
     // Its own decisions that users will see wait for the review; the
     // caller awaits it once every item of its call is written.
     return {
       artifact,
-      voided,
+      supplements,
       reviewed: selfDecided.length
         ? (reviewing ?? Promise.resolve(undefined))
         : undefined,
@@ -3009,27 +3048,62 @@ export class Tickets {
   }
 
   /**
-   * The waiting runner job of `ticket` that a new requirements version
-   * answers, from `continueJob`, a full or short job ID; it is refused for
-   * anything else.
+   * Hands requirements `version` of a ticket, with the changes from the
+   * version each job got, to the ticket's unfinished change jobs as a
+   * supplement, so their leads go on with it in the same session; no job
+   * is cancelled. A job that waits for an answer gets it with that answer
+   * (`job.reply`), and none is sent while review findings that hold up
+   * change jobs are open. Records what became of each in the ticket.
    */
-  #continuedJob(
-    ticket: TicketRecord,
-    kind: TicketArtifactKind,
-    continueJob: string | undefined,
-  ) {
-    if (continueJob === undefined) return;
-    const job =
-      kind === 'requirements'
-        ? this.#deps.store
-            .listTicketJobs(ticket.id, true)
-            .find(({ id }) => id === continueJob || id.startsWith(continueJob))
-        : undefined;
-    if (job?.provider !== 'runner' || job.status !== 'waiting_input')
-      throw new ToolFailure(
-        `continueJob must name a runner job of #${ticket.id} that waits for your answer, for a requirements version that answers its lead; ${continueJob} is not one.`,
-      );
-    return job;
+  async #supplementJobs(
+    ticketId: number,
+    version: number,
+  ): Promise<JobSupplement[]> {
+    const { store } = this.#deps;
+    const jobs = store
+      .listTicketJobs(ticketId, true)
+      .filter((job) => job.provider === 'runner' && !job.request?.query);
+    if (!jobs.length) return [];
+    await this.settleReviews([ticketId]);
+    const blocked = this.blockingFindings(ticketId).length > 0;
+    const outcomes = await Promise.all(
+      jobs.map(async (job): Promise<JobSupplement> => {
+        if (job.status === 'waiting_input')
+          return { jobId: job.id, outcome: 'with_answer' };
+        if (blocked) return { jobId: job.id, outcome: 'held' };
+        const update = requirementsUpdate(store, job);
+        if (!update) return { jobId: job.id, outcome: 'current' };
+        try {
+          const outcome = await this.#deps.supplementJob(job.id, update.text, {
+            requirements: update.version,
+          });
+          return {
+            jobId: job.id,
+            outcome: outcome === 'waiting' ? 'with_answer' : outcome,
+          };
+        } catch (error) {
+          const detail = describeError(error);
+          this.#deps.log({
+            level: 'error',
+            event: 'ticket.job_supplement_failed',
+            target: `#${ticketId}`,
+            jobId: job.id,
+            error: detail,
+          });
+          return { jobId: job.id, outcome: 'failed', error: detail };
+        }
+      }),
+    );
+    const sent = outcomes.filter(
+      ({ outcome }) => outcome === 'sent' || outcome === 'prompt',
+    ).length;
+    this.#event(
+      ticketId,
+      'jobs_supplemented',
+      `Requirements v${version} sent as a supplement to ${sent} job(s)`,
+      { version, sent, jobs: outcomes },
+    );
+    return outcomes;
   }
 
   /** Every merge and deploy recorded on a ticket, oldest first. */
@@ -4067,7 +4141,7 @@ export class Tickets {
       {
         name: 'ticket.artifact',
         description:
-          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered; it cancels the ticket’s running jobs started against the old version, so re-plan afterwards. Write it from the latest version this turn has read (ticket.get, its own last write or a refused write); otherwise the item is refused with written: false and the latest version, to merge your changes into and write again. Requirements need pain, outcome, adds and selfDecided, which the tool writes as the opening section your guidance describes; other artifacts take none of the requirements fields. When selfDecided lists something, the call waits for the review and returns its findings. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
+          'Write a new version of a ticket artifact in Markdown; old versions are kept. A new requirements version is the converged result after the open questions are answered; it does not cancel the ticket’s jobs: each unfinished change job gets it, with the changes from the version it had, as a supplement and goes on in the same session (one that waits for an answer gets it with your next job.reply), and the result lists what became of each. Write it from the latest version this turn has read (ticket.get, its own last write or a refused write); otherwise the item is refused with written: false and the latest version, to merge your changes into and write again. Requirements need pain, outcome, adds and selfDecided, which the tool writes as the opening section your guidance describes; other artifacts take none of the requirements fields. When selfDecided lists something, the call waits for the review and returns its findings. In requirements, list the engineering defaults you decided yourself under a “decided by me” heading instead of asking about them. Batch form: items.',
         schema: batchSchema(
           {
             ticket: ticketRef,
@@ -4104,13 +4178,6 @@ export class Tickets {
               8000,
               'Requirements, when adds lists something: without new settings, commands or mechanisms, can what exists do it? If not, why not?',
             ),
-            continueJob: {
-              type: 'string',
-              minLength: 8,
-              maxLength: 64,
-              description:
-                'Requirements: the waiting runner job whose lead’s findings this version answers. It goes on with this version instead of being cancelled; send it the answer with job.reply.',
-            },
             selfDecided: {
               type: 'array',
               maxItems: 50,
@@ -4126,7 +4193,6 @@ export class Tickets {
           adds?: string[];
           approved?: boolean;
           body: string;
-          continueJob?: string;
           handles?: string[];
           kind: TicketArtifactKind;
           notDoing?: string;
@@ -4148,7 +4214,6 @@ export class Tickets {
               approvedBy: item.approved ? ctx.principal.userId : undefined,
               selfDecided: item.selfDecided,
               handles: item.handles,
-              continueJob: item.continueJob,
             },
             ctx.taskId,
           );
@@ -4159,7 +4224,7 @@ export class Tickets {
                 ticket: ticket.id,
                 kind: latest.kind,
                 written: false,
-                reason: `Not written: ${read === undefined ? 'this turn has not read the requirements of this ticket' : `this turn read v${read}, and v${latest.version} was written since`}. Nothing was voided or reviewed. Merge this turn’s changes into v${latest.version} below and write again.`,
+                reason: `Not written: ${read === undefined ? 'this turn has not read the requirements of this ticket' : `this turn read v${read}, and v${latest.version} was written since`}. Nothing was sent to jobs or reviewed. Merge this turn’s changes into v${latest.version} below and write again.`,
                 latest: {
                   version: latest.version,
                   title: latest.title,
@@ -4167,21 +4232,22 @@ export class Tickets {
                 },
               });
           }
-          const { artifact, voided, reviewed } = written;
+          const { artifact, supplements, reviewed } = written;
           const result = {
             ticket: ticket.id,
             kind: artifact.kind,
             version: artifact.version,
-            ...(voided.length && { voidedJobs: voided }),
           };
           return async () => {
-            if (!reviewed) return result;
-            const outcome = await reviewed;
+            const [outcome, jobs] = await Promise.all([reviewed, supplements]);
             return {
               ...result,
-              review: outcome
-                ? waitedReviewResult(outcome)
-                : { status: 'failed', note: changeJobsGoAhead },
+              ...(jobs?.length && { jobs: jobs.map(jobSupplementResult) }),
+              ...(reviewed && {
+                review: outcome
+                  ? waitedReviewResult(outcome)
+                  : { status: 'failed', note: changeJobsGoAhead },
+              }),
             };
           };
         }),
@@ -4453,7 +4519,6 @@ export class Tickets {
   #artifactBody(item: {
     adds?: string[];
     body: string;
-    continueJob?: string;
     handles?: string[];
     kind: TicketArtifactKind;
     notDoing?: string;
@@ -4471,7 +4536,6 @@ export class Tickets {
       whyNotExisting: item.whyNotExisting,
       selfDecided: item.selfDecided,
       handles: item.handles,
-      continueJob: item.continueJob,
     };
     if (item.kind !== 'requirements') {
       const given = Object.entries(fields)
@@ -4634,9 +4698,110 @@ export function decisionLog(
   }));
 }
 
+/** The ticket context sent to a lead is capped so the dispatch fits in a frame. */
+const ticketContextBytes = 256 * 1024;
+
+/** Cuts text to `bytes` of UTF-8 with a note, keeping the start. */
+function headText(text: string, bytes: number) {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= bytes) return text;
+  return `${buffer
+    .subarray(0, bytes)
+    .toString('utf8')
+    .replace(/\uFFFD+$/u, '')}\n[cut at ${bytes} bytes]`;
+}
+
+/**
+ * The context a ticket's lead needs, kept by the gateway and sent with the
+ * job prompt: the ticket, its current requirements and its decision log.
+ */
+export function ticketJobContext(store: Store, ticket: TicketRecord) {
+  const requirements = store
+    .ticketArtifacts(ticket.id, true)
+    .find(({ kind }) => kind === 'requirements');
+  const decisions = decisionLog(store, ticket.id);
+  const lines = [
+    `# Ticket #${ticket.id}: ${ticket.title}`,
+    `Kind ${ticket.kind}, status ${ticket.status}${ticket.project ? `, project ${ticket.project}` : ''}.`,
+    '',
+    requirements
+      ? `## Requirements v${requirements.version}: ${requirements.title}\n\n${requirements.body ?? '(stored as a file)'}`
+      : '## Requirements\n\nNone written.',
+    '',
+    '## Decision log',
+    '',
+    ...(decisions.length
+      ? decisions.map(({ autonomous, event, overriddenBy }) => {
+          const by = autonomous
+            ? overriddenBy
+              ? `(by the agent, overridden by the owner: ${overriddenBy.reason.replace(/\s+/gu, ' ')}) `
+              : '(by the agent) '
+            : '';
+          return `- ${new Date(event.at).toISOString().slice(0, 16).replace('T', ' ')} ${by}${event.text.replace(/\s+/gu, ' ')}`;
+        })
+      : ['None recorded.']),
+  ];
+  return headText(lines.join('\n'), ticketContextBytes);
+}
+
+/** `text` ending in a newline, so a diff of it has no end-of-file notes. */
+function endLine(text: null | string) {
+  const value = text ?? '';
+  return value.endsWith('\n') ? value : `${value}\n`;
+}
+
+/**
+ * What a job's lead needs when its ticket has a requirements version newer
+ * than the one it got, in its prompt, an answer or a supplement: the
+ * version, the changes from the one it got and the ticket context.
+ */
+export function requirementsUpdate(store: Store, job: JobRecord) {
+  const ticket =
+    job.ticketId === null ? undefined : store.getTicket(job.ticketId);
+  if (!ticket) return;
+  const versions = store
+    .ticketArtifacts(ticket.id)
+    .filter(({ kind }) => kind === 'requirements');
+  const current = versions.reduce<TicketArtifact | undefined>(
+    (latest, artifact) =>
+      latest && latest.version >= artifact.version ? latest : artifact,
+    undefined,
+  );
+  if (!current) return;
+  const given = jobRequirementsVersion(store, job);
+  if (current.version <= given) return;
+  const old = versions.find(({ version }) => version === given);
+  const changes = old
+    ? [
+        `Changes from v${given}:`,
+        '```diff',
+        unifiedDiff(
+          'requirements.md',
+          endLine(old.body),
+          endLine(current.body),
+        ),
+        '```',
+      ]
+    : [];
+  return {
+    version: current.version,
+    text: headText(
+      [
+        `Requirements v${current.version} of #${ticket.id} replace ${given ? `v${given}, which you work from` : 'what you work from'}. Decide what of your work so far to keep, change or undo, and list it in your report.`,
+        '',
+        ...changes,
+        '',
+        ticketJobContext(store, ticket),
+      ].join('\n'),
+      ticketContextBytes,
+    ),
+  };
+}
+
 /**
  * The newest requirements version a job was given: in the prompt it was
- * started with or in a reply that carried a newer one; 0 when none.
+ * started with, or in an answer or a supplement that carried a newer one;
+ * 0 when none.
  */
 export function jobRequirementsVersion(
   store: Pick<Store, 'jobEvents'>,
@@ -4648,7 +4813,7 @@ export function jobRequirementsVersion(
       ...(job.request?.prompt ?? '').matchAll(/^## Requirements v(\d+):/gmu),
     ].map(([, version]) => Number(version)),
     ...store
-      .jobEvents(job.id, { kinds: ['reply'] })
+      .jobEvents(job.id, { kinds: ['reply', 'supplement'] })
       .map(({ data }) => Number(data?.requirements ?? 0)),
   );
 }
@@ -4788,10 +4953,10 @@ const ownerDecisions = [
  */
 const requirementsFormat = [
   'Requirements open with a fixed section of at most four lines, one line each, which ticket.artifact writes from its fields: the pain point (one situation that happened, with the owner’s words and message ID, not your inference; one pain point per ticket, so consider splitting a ticket that has several), after this ships (what the same situation shows when it is run again, which is also the test after release; the acceptance in your body also covers at least one other case of the same mechanism, past or constructed, or says where you looked when you found none), adds (what users see, fill in or learn, such as settings, commands, tool fields and messages, and every mechanism that costs time or tokens on each turn, such as another model call, another hand-off or another background process, also when users do not see it; quote the owner when they said how big this should be, otherwise the list is the limit you set for them) and not doing (only what someone would expect that is deliberately not done; leave it out otherwise). Detail that does not fit a line, such as several situations with their quotes, goes under headings at the start of your body; ticket.artifact places your body after the opening section and the sections it writes from whyNotExisting and selfDecided, and those detail headings count as part of the opening section. Constraints the owner set on the solution are no pain point: put them in a constraints section after the opening section.',
-  'List in selfDecided every decision in a version that you made yourself and that changes what users see. Every version is reviewed against the owner’s messages, the opening section and the project’s principles; when selfDecided lists something, the review also raises the strongest objection from the users’ side, its findings come back in the ticket.artifact result, and change jobs of the ticket wait until each finding is handled. Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; continue each with a new version and continueJob, or cancel it, and say which in the chat.',
+  'List in selfDecided every decision in a version that you made yourself and that changes what users see. Every version is reviewed against the owner’s messages, the opening section and the project’s principles; when selfDecided lists something, the review also raises the strongest objection from the users’ side, its findings come back in the ticket.artifact result, and change jobs of the ticket wait until each finding is handled. Findings of other versions reach you in a later turn and are handled the same way without holding up jobs, except case_specific_fix, a fix that covers only the triggering case: it refuses change jobs until it is handled, and the running change jobs given that version pause with their branch and working tree kept and wait for your answer; write a new version and answer each with job.reply, which carries it, or cancel it, and say which in the chat. Review results for a job that is running go to it with job.reply as a supplement.',
   'When the owner’s words do not give you the pain point, ask the owner (missing_info) and write no requirements and start no jobs until the answer arrives; this is the only case where the opening section stops work. Every later requirement, including what you decided yourself, must trace back to the opening section: drop one that does not, or ask the owner and add the answer to the section. The opening section is the owner’s goal you decide by and the standard the reviewer and the lead check against.',
   `The body also has these fixed headings, in the workspace language: ${requirementsHeadingNames('existing')}, which ticket.artifact writes from whyNotExisting when adds lists something; ${requirementsHeadingNames('untouched')} when the requirements change an existing flow, listing the user-visible behavior that must stay as it is; ${requirementsHeadingNames('premises')}, one entry per premise you did not check against the code, each saying which requirements change if it does not hold; and, right after the opening section, ${requirementsHeadingNames('rootCause')} when the pain point is a correction of you, an error or failure someone reported, or a message saying your approach is wrong, also when the fix adds a feature (not for a new request the owner raised on their own): the mechanism that made it happen and the other situations the same mechanism causes. The approach then changes that mechanism, not the triggering case’s specific action or value, nor an allowlist of chats.`,
-  'The lead of a change job checks new requirements against the code and their opening section before it changes anything, and asks once with what it found. Answer with job.reply. When its findings make you rewrite the requirements, write the new version with continueJob set to that job, so the same lead goes on with it instead of being cancelled, then answer with job.reply, which carries the new version. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
+  'The lead of a change job checks new requirements against the code and their opening section before it changes anything, and asks once with what it found. Answer with job.reply. When its findings make you rewrite the requirements, write the new version, then answer with job.reply, which carries it to the same lead. When the lead needs something beyond what the requirements add, answer one of two ways: drop it and move it to what the requirements do not do, or add it to adds, log it with ticket.decide and list it in your report to the owner.',
   'Confirm without stopping: your first reply after opening a ticket starts with the ticket number and the four lines of the opening section, and the work goes on without waiting for the owner. When a later version changes the opening section, that turn’s reply starts with the new section too. When the owner says it is wrong, rewrite it and the requirements it affects as a new version.',
 ].join('\n');
 
@@ -4803,7 +4968,7 @@ export const ticketWorkGuidance = [
   requirementsFormat,
   'In this chat, ticket.ask is the only way to put a decision to the owner: your reply does not ask the owner a question or for agreement. A next step outside the categories for the owner is your decision: do it and report what you did. When a question falls in one of them, use ticket.ask with one question per point, your proposal and its category; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
-  'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs and decide its questions: answer them with job.reply, and forward one with job.escalate only in a category that holds up the work or for missing_info.',
+  'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs and decide its questions: answer them with job.reply, and forward one with job.escalate only in a category that holds up the work or for missing_info. While a job runs, send the owner’s new answers, corrections and review results to it with job.reply as a supplement instead of cancelling and starting it again; cancel and continue it only when a supplement makes the work in progress entirely void.',
   'When a job’s report gives a Claude Design artifact URL, store the URL as the ticket’s design artifact with ticket.artifact and send it to the owner, who comments on claude.ai and tells you when done; then continue the same job so the lead reads the comments and the latest version itself and revises. When the report says the artifact cannot be published, tell the owner the reason.',
   'If a message covers more than one ticket, handle each ticket separately, one message per ticket. If the latest message does not belong to this ticket, move it with ticket.move and say so in your reply.',
   'Store forwarded messages that belong to this ticket, such as errors or logs, as evidence with ticket.attach_evidence.',

@@ -26,7 +26,9 @@ interface EventTemplates {
   home(chat: string): string;
   jobFinished(label: string, status: string): string;
   jobsPaused(paused: number, total: number, version: number): string;
+  jobsSupplemented(count: number, version: number): string;
   jobStarted(label: string): string;
+  /** Kept for `jobs_voided` events written before new requirements stopped cancelling jobs. */
   jobsVoided(count: number, version: number): string;
   mergedFrom(id: number): string;
   mergedInto(id: number): string;
@@ -121,6 +123,8 @@ const messages = {
         paused === total
           ? `Review of requirements v${version} paused ${total} running ${total === 1 ? 'job' : 'jobs'}: the fix covers only the triggering case`
           : `Review of requirements v${version} paused ${paused} of ${total} running jobs: the fix covers only the triggering case`,
+      jobsSupplemented: (count, version) =>
+        `Requirements v${version} sent as a supplement to ${count} ${count === 1 ? 'job' : 'jobs'}`,
       jobsVoided: (count, version) =>
         `Requirements v${version} cancelled ${count} running ${count === 1 ? 'job' : 'jobs'}`,
       mergedFrom: (id) => `#${id} merged in`,
@@ -323,6 +327,8 @@ const messages = {
         paused === total
           ? `需求 v${version} 的審查暫停了 ${total} 個執行中的背景工作：做法只涵蓋觸發的案例`
           : `需求 v${version} 的審查暫停了 ${total} 個執行中背景工作中的 ${paused} 個：做法只涵蓋觸發的案例`,
+      jobsSupplemented: (count, version) =>
+        `需求 v${version} 已當補充送給 ${count} 個工作`,
       jobsVoided: (count, version) =>
         `需求 v${version} 取消了 ${count} 個執行中的背景工作`,
       mergedFrom: (id) => `#${id} 已併入`,
@@ -613,6 +619,8 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
         number(data.version),
       );
     }
+    case 'jobs_supplemented':
+      return e.jobsSupplemented(number(data.sent), number(data.version));
     case 'jobs_voided':
       return e.jobsVoided(
         Array.isArray(data.jobs) ? data.jobs.length : 0,

@@ -180,7 +180,9 @@ export type TicketEventKind =
   | 'job_started'
   | 'job_finished'
   | 'jobs_paused'
+  /** Written before requirements versions stopped cancelling jobs. */
   | 'jobs_voided'
+  | 'jobs_supplemented'
   | 'delivery'
   | 'home'
   | 'review';
