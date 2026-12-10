@@ -2,18 +2,25 @@ import type { Config } from '@tsugimori/config';
 import type {
   AdminAgentRun,
   AdminChat,
+  AdminChatDetails,
   AdminEvent,
   AdminOverview,
+  AdminPerson,
   AdminPlatform,
   AdminReader,
+  AdminSchedule,
+  AdminStandingGrant,
   AdminTask,
   AdminToolCall,
   ChatRef,
+  PrincipalRef,
   TaskEvent,
 } from '@tsugimori/plugin-sdk';
 import type {
+  ApprovalRecord,
   ChatRecord,
   ScheduleRecord,
+  StandingGrantRecord,
   Store,
   TaskRecord,
   ToolCallRecord,
@@ -21,6 +28,7 @@ import type {
 } from '@tsugimori/storage';
 
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
+import { pathId } from '@tsugimori/plugin-sdk';
 import { scheduleRecordTime } from '@tsugimori/scheduler';
 import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
 
@@ -32,6 +40,34 @@ import { reconstructContext } from './record-context.ts';
 import { capToolDetail } from './tool-details.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
 
+/** The standing grants and memory a chat's details column reads from workspace files. */
+export interface ChatDetailSources {
+  egress(chat: ChatRef): { chat: readonly string[]; global: readonly string[] };
+  memory(
+    chat: ChatRef,
+    people: readonly string[],
+  ): Promise<{
+    chat: readonly string[];
+    global: readonly string[];
+    people: ReadonlyMap<string, readonly string[]>;
+  }>;
+  operators(chat: ChatRef): {
+    chat: readonly OperatorGrantView[];
+    global: readonly OperatorGrantView[];
+  };
+  packages(chat: ChatRef): {
+    base: { apt: readonly string[]; pip: readonly string[] };
+    chat: { apt: readonly string[]; pip: readonly string[] };
+  };
+}
+
+/** An /operator grant: its holder (`chat` or a user key), items and whether it is a system grant. */
+export interface OperatorGrantView {
+  items: readonly string[];
+  system?: boolean;
+  target: string;
+}
+
 interface Dependencies {
   agentInfo(id: string): {
     failure?: string;
@@ -42,8 +78,10 @@ interface Dependencies {
     state: 'ready' | 'disabled' | 'error';
   };
   config(): Config;
+  details: ChatDetailSources;
   globalMemory(): Promise<readonly string[]>;
   ingress(): AdminOverview['ingress'];
+  isOwner(principal: PrincipalRef): boolean;
   platforms(): readonly AdminPlatform[];
   redact?(text: string): string;
   reloadListeners: Set<(event: AdminEvent) => void>;
@@ -301,7 +339,9 @@ function taskTickets(
 export function adminReader({
   agentInfo,
   config,
+  details,
   globalMemory,
+  isOwner,
   reloadListeners,
   platforms,
   redact,
@@ -394,7 +434,16 @@ export function adminReader({
     const chat = store.getChat(ref);
     return chat && chatDetails(chat, now);
   };
-  const scheduleDetails = (schedule: ScheduleRecord) => ({
+  const person = ({ adapterId, userId }: PrincipalRef): AdminPerson => ({
+    adapterId,
+    userId,
+    display: store.getUserDisplay({ adapterId, userId }) ?? null,
+    owner: isOwner({ adapterId, userId }),
+  });
+  const scheduleDetails = (
+    schedule: ScheduleRecord,
+    approvedAt: ReadonlyMap<string, number>,
+  ): AdminSchedule => ({
     id: schedule.id,
     adapterId: schedule.adapterId,
     chatId: schedule.chatId,
@@ -402,13 +451,191 @@ export function adminReader({
       schedule.action.kind === 'message'
         ? schedule.action.text
         : schedule.action.prompt,
+    kind: schedule.trigger.kind,
     nextDueAt: schedule.nextDueAt,
     when: scheduleRecordTime(schedule, config().locale, Date.now()),
     lastRun: store.adminLastScheduleRun(schedule.id),
     status: schedule.status,
+    failureReason: schedule.failureReason ?? null,
+    createdBy: person({
+      adapterId: schedule.adapterId,
+      userId: schedule.createdBy,
+    }),
+    deliveryApproval: schedule.deliveryApprovedBy
+      ? {
+          by: person({
+            adapterId: schedule.adapterId,
+            userId: schedule.deliveryApprovedBy,
+          }),
+          at: approvedAt.get(schedule.id) ?? null,
+          revoked: schedule.operatorDeliveryApproval === 'revoked',
+        }
+      : null,
+    target: {
+      chatId: schedule.target.chatId,
+      threadId: schedule.target.threadId ?? null,
+      title:
+        store.getChat({
+          adapterId: schedule.adapterId,
+          chatId: schedule.target.chatId,
+        })?.title ?? null,
+    },
   });
+  const schedulesDetails = (records: readonly ScheduleRecord[]) => {
+    const approvedAt = store.adminScheduleApprovals(
+      records.flatMap(({ deliveryApprovedBy, id }) =>
+        deliveryApprovedBy ? [id] : [],
+      ),
+    );
+    return records.map((record) => scheduleDetails(record, approvedAt));
+  };
+  /** Matches a user key, such as `telegram:123`, to a configured platform. */
+  const keyPerson = (key: string) => {
+    for (const { id } of config().platforms) {
+      const prefix = pathId(id) + ':';
+      if (key.startsWith(prefix))
+        return person({ adapterId: id, userId: key.slice(prefix.length) });
+    }
+  };
+  const standingGrants = (chat: ChatRef) => {
+    const grants: AdminStandingGrant[] = [];
+    const unreadable: AdminChatDetails['unreadable'][number][] = [];
+    const records = new Map<string, StandingGrantRecord>();
+    for (const record of store.listStandingGrantRecords([null, chat]))
+      records.set(
+        JSON.stringify([
+          record.kind,
+          record.scope ? 'chat' : 'global',
+          record.subject,
+        ]),
+        record,
+      );
+    const granted = (
+      kind: AdminStandingGrant['kind'],
+      scope: AdminStandingGrant['scope'],
+      subject: string,
+    ) => {
+      const record = records.get(JSON.stringify([kind, scope, subject]));
+      return record
+        ? { at: record.grantedAt, by: person(record.grantedBy) }
+        : null;
+    };
+    const read = <T>(
+      source: AdminChatDetails['unreadable'][number],
+      load: () => T,
+    ) => {
+      try {
+        return load();
+      } catch {
+        unreadable.push(source);
+      }
+    };
+    const domains = read('egress', () => details.egress(chat));
+    const packages = read('packages', () => details.packages(chat));
+    const operators = read('operators', () => details.operators(chat));
+    for (const scope of ['global', 'chat'] as const) {
+      for (const name of domains?.[scope] ?? [])
+        grants.push({
+          kind: 'egress',
+          scope,
+          name,
+          granted: granted('egress', scope, name),
+        });
+      const manifest = packages?.[scope === 'global' ? 'base' : 'chat'];
+      for (const manager of ['apt', 'pip'] as const)
+        for (const name of manifest?.[manager] ?? [])
+          grants.push({
+            kind: 'package',
+            scope,
+            manager,
+            name,
+            granted: granted('package', scope, `${manager}:${name}`),
+          });
+      for (const grant of operators?.[scope] ?? []) {
+        const holder =
+          grant.target === 'chat' ? undefined : keyPerson(grant.target);
+        grants.push({
+          kind: 'operator',
+          scope,
+          name: holder?.userId ?? grant.target,
+          ...(holder && { person: holder }),
+          items: [...grant.items].sort(),
+          ...(grant.system && { system: true }),
+          granted: granted(
+            'operator',
+            scope,
+            (grant.system ? 'system:' : '') + grant.target,
+          ),
+        });
+      }
+    }
+    return { grants, unreadable };
+  };
+  /** A chat's current approvals with their expiry, arguments and task. */
+  const approvalDetails = (records: readonly ApprovalRecord[]) => {
+    const calls = store.taskToolCalls([
+      ...new Set(records.map(({ taskId }) => taskId)),
+    ]);
+    const byApproval = new Map(
+      calls
+        .filter(({ approvalId }) => approvalId !== null)
+        .map((call) => [call.approvalId, call]),
+    );
+    return records.map((approval) => {
+      const call = byApproval.get(approval.id);
+      return {
+        adapterId: approval.adapterId,
+        chatId: approval.chatId,
+        id: approval.id,
+        action: approval.action,
+        status: approval.status,
+        requestedAt: approval.requestedAt,
+        requester: approval.requester,
+        requesterDisplay:
+          store.getUserDisplay({
+            adapterId: approval.adapterId,
+            userId: approval.requester,
+          }) ?? null,
+        resource: approval.resource,
+        decidedAt: approval.decidedAt,
+        decidedBy: approval.decidedBy,
+        expiresAt: approval.expiresAt,
+        taskId: approval.taskId,
+        args: call ? showTool(call).args : null,
+      };
+    });
+  };
   return {
     globalMemory,
+    chatDetails: async (ref) => {
+      ref = store.resolveChat(ref);
+      const chat = store.getChat(ref);
+      if (!chat) return;
+      const members = store.adminChatMembers(ref);
+      const { grants, unreadable } = standingGrants(ref);
+      let memory: Awaited<ReturnType<ChatDetailSources['memory']>> | undefined;
+      try {
+        memory = await details.memory(
+          ref,
+          members.map(({ userId }) => userId),
+        );
+      } catch {
+        unreadable.push('memory');
+      }
+      return {
+        allowlisted: chat.allowlisted,
+        grants,
+        members: members.map((member) => ({
+          ...person({ adapterId: ref.adapterId, userId: member.userId }),
+          display: member.display,
+          lastSeen: member.lastSeen,
+          messages: member.messages,
+          memory: memory?.people.get(member.userId) ?? [],
+        })),
+        memory: { chat: memory?.chat ?? [], global: memory?.global ?? [] },
+        unreadable,
+      };
+    },
     subscribe: (listener) => {
       const unsubscribe = store.subscribeAdmin?.(listener);
       reloadListeners.add(listener);
@@ -521,34 +748,8 @@ export function adminReader({
           trigger: decisions.get(message.seq),
         })),
         older: oldest?.seq,
-        approvals: store
-          .adminChatApprovals(ref, now)
-          .map(
-            ({
-              adapterId,
-              chatId,
-              id,
-              action,
-              status,
-              requestedAt,
-              requester,
-              resource,
-              decidedAt,
-              decidedBy,
-            }) => ({
-              adapterId,
-              chatId,
-              id,
-              action,
-              status,
-              requestedAt,
-              requester,
-              resource,
-              decidedAt,
-              decidedBy,
-            }),
-          ),
-        schedules: store.adminChatSchedules(ref).map(scheduleDetails),
+        approvals: approvalDetails(store.adminChatApprovals(ref, now)),
+        schedules: schedulesDetails(store.adminChatSchedules(ref, 20)),
         tasks: page.map((task) => ({
           ...taskDetails(
             store,
@@ -705,10 +906,9 @@ export function adminReader({
     schedules: () => {
       const now = Date.now();
       return {
-        schedules: store.listAdminSchedules().map((schedule) => ({
-          ...scheduleDetails(schedule),
-          chat: getChat(schedule, now),
-        })),
+        schedules: schedulesDetails(store.listAdminSchedules()).map(
+          (schedule) => ({ ...schedule, chat: getChat(schedule, now) }),
+        ),
       };
     },
   };

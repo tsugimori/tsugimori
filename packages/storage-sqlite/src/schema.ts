@@ -19,6 +19,7 @@ import type {
   ScheduleRecord,
   ScheduleRun,
   SetupRun,
+  StandingGrantRecord,
   StoredGrant,
   StoredPreview,
   TaskRecord,
@@ -351,6 +352,32 @@ export const grants = sqliteTable(
       table.chatId,
       table.grantedTo,
       table.action,
+    ),
+  ],
+);
+
+/**
+ * Who added each standing grant kept in a workspace file, and when. Global
+ * grants use an empty adapter and chat ID.
+ */
+export const standingGrantRecords = sqliteTable(
+  'standing_grant_records',
+  {
+    ...chatScope(),
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    kind: text('kind').$type<StandingGrantRecord['kind']>().notNull(),
+    subject: text('subject').notNull(),
+    grantedByAdapterId: text('granted_by_adapter_id').notNull(),
+    grantedByUserId: text('granted_by_user_id').notNull(),
+    grantedAt: integer('granted_at').notNull(),
+  },
+  (table) => [
+    index('standing_grant_records_scope').on(
+      table.adapterId,
+      table.chatId,
+      table.kind,
+      table.subject,
+      table.grantedAt,
     ),
   ],
 );

@@ -220,6 +220,31 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
           }
         : undefined,
     chats: () => [chat],
+    chatDetails: async (requested) =>
+      requested.chatId === ref.chatId
+        ? {
+            allowlisted: false,
+            grants: [
+              {
+                kind: 'egress',
+                scope: 'global',
+                name: 'api.github.com',
+                granted: {
+                  at: 5,
+                  by: {
+                    adapterId: 'telegram-main',
+                    userId: 'owner',
+                    display: payload,
+                    owner: true,
+                  },
+                },
+              },
+            ],
+            members: [],
+            memory: { chat: [payload], global: [] },
+            unreadable: [],
+          }
+        : undefined,
     tasks: demo.tasks,
     trace: () => undefined,
     toolCall: (task, seq) =>
@@ -1090,4 +1115,59 @@ test('owners and viewers read the job and runner APIs; the job list validates it
     assert.equal(write.status, 405, path);
     assert.equal(write.headers.get('allow'), 'GET');
   }
+});
+
+test('owners and viewers read chat details, which stay GET only', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const identity of ['trusted', 'viewer']) {
+    const response = await fetch(
+      f.url + '/api/chat/details?adapter=telegram-main&id=room',
+      { headers: { 'X-Fixture-Identity': identity } },
+    );
+    assert.equal(response.status, 200);
+    const details = await response.json();
+    assert.equal(details.allowlisted, false);
+    assert.equal(details.grants[0].granted.by.display, payload);
+    assert.deepEqual(details.memory.chat, [payload]);
+  }
+  const missing = await fetch(
+    f.url + '/api/chat/details?adapter=telegram-main&id=other',
+    { headers },
+  );
+  assert.equal(missing.status, 404);
+  await missing.text();
+  const invalid = await fetch(f.url + '/api/chat/details?adapter=x', {
+    headers,
+  });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: 'invalidChat' });
+  const denied = await fetch(
+    f.url + '/api/chat/details?adapter=telegram-main&id=room',
+  );
+  assert.equal(denied.status, 403);
+  await denied.text();
+  const post = await fetch(
+    f.url + '/api/chat/details?adapter=telegram-main&id=room',
+    { headers, method: 'POST' },
+  );
+  assert.equal(post.status, 405);
+  await post.text();
+});
+
+test('the fixture chats cover every chat page state', async () => {
+  const { reader } = createFixtureReader();
+  const chats = reader.chats();
+  const family = chats.find(({ title }) => title === '家庭群組')!;
+  const conversation = reader.chat(family)!;
+  assert.ok(conversation.approvals?.[0]?.expiresAt);
+  assert.ok(conversation.approvals?.[0]?.args);
+  assert.ok(conversation.schedules?.some(({ status }) => status === 'failed'));
+  const details = await reader.chatDetails(family);
+  assert.ok(details?.grants.some(({ scope }) => scope === 'global'));
+  assert.ok(details?.members.some(({ memory }) => memory.length));
+  assert.equal(
+    await createFixtureReader(true).reader.chatDetails(family),
+    undefined,
+  );
 });

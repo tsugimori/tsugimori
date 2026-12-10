@@ -693,6 +693,21 @@ test(
     await f.gateway.idle();
     assert.equal(f.runs.length, 5);
     assert.equal(cards().length, 3);
+    // The console shows who approved each standing domain; "once" adds none.
+    assert.deepEqual(
+      f.store
+        .listStandingGrantRecords([null, chat])
+        .map(({ scope, subject, grantedBy }) => [
+          scope ? 'chat' : 'global',
+          subject,
+          grantedBy.userId,
+        ])
+        .sort(),
+      [
+        ['chat', 'b.example', 'owner'],
+        ['global', 'c.example', 'owner'],
+      ],
+    );
   },
 );
 
@@ -705,6 +720,18 @@ test(
     await f.platform.emit(inbound('allow', '/allowlist add', group));
     await f.platform.emit(
       inbound('grant', '/operator chat add helper sandbox', group),
+    );
+    await f.gateway.idle();
+    // The console shows who added the /operator grant.
+    assert.deepEqual(
+      f.store
+        .listStandingGrantRecords([chat])
+        .map(({ kind, subject, grantedBy }) => [
+          kind,
+          subject,
+          grantedBy.userId,
+        ]),
+      [['operator', `${chat.adapterId}:helper`, 'owner']],
     );
     const card = await f.open('member', {
       ...group,

@@ -47,6 +47,7 @@ import type {
   SessionMetric,
   SetupRun,
   SpeedTurnRecord,
+  StandingGrantRecord,
   StickerDescription,
   Store,
   StoredGrant,
@@ -151,6 +152,7 @@ import {
   sessionScope,
   setupRuns,
   setupSecrets,
+  standingGrantRecords,
   stickerDescriptions,
   stickerFiles,
   stickerSets,
@@ -343,6 +345,7 @@ const platformTables = [
   owners,
   adapterCursors,
   pairingCodes,
+  standingGrantRecords,
   chats,
 ] as const;
 
@@ -2068,8 +2071,8 @@ export class SqliteStore implements Store {
     return { active, tasksToday, failedToday, lastActivity, recent };
   }
 
-  adminChatSchedules(ref: ChatRef) {
-    return this.#db
+  adminChatSchedules(ref: ChatRef, ended = 0) {
+    const current = this.#db
       .select()
       .from(schedules)
       .where(
@@ -2080,6 +2083,73 @@ export class SqliteStore implements Store {
       )
       .orderBy(asc(schedules.nextDueAt), schedules.id)
       .all();
+    if (!ended) return current;
+    const lastRun = sql<
+      number | null
+    >`(select max(${scheduleRuns.startedAt}) from ${scheduleRuns} where ${scheduleRuns.scheduleId} = ${schedules.id})`;
+    const closed = this.#db
+      .select()
+      .from(schedules)
+      .where(
+        and(
+          chatScope(schedules, ref),
+          inArray(schedules.status, ['done', 'failed', 'cancelled']),
+        ),
+      )
+      .orderBy(sql`${lastRun} desc nulls last`, desc(schedules.id))
+      .limit(ended)
+      .all();
+    return [...current, ...closed];
+  }
+
+  adminChatMembers(ref: ChatRef) {
+    ref = this.resolveChat(ref);
+    return this.#db
+      .select({
+        userId: sql<string>`${messages.userId}`,
+        display: users.display,
+        lastSeen: max(messages.recordedAt),
+        messages: count(),
+      })
+      .from(messages)
+      .leftJoin(
+        users,
+        and(
+          eq(users.adapterId, messages.adapterId),
+          eq(users.userId, messages.userId),
+        ),
+      )
+      .where(
+        and(
+          chatScope(messages, ref),
+          eq(messages.direction, 'inbound'),
+          isNotNull(messages.userId),
+        ),
+      )
+      .groupBy(messages.userId)
+      .orderBy(sql`max(${messages.seq}) desc`)
+      .limit(200)
+      .all();
+  }
+
+  adminScheduleApprovals(ids: readonly string[]) {
+    if (!ids.length) return new Map<string, number>();
+    const id = sql<string>`json_extract(${approvals.resource}, '$.id')`;
+    return new Map(
+      this.#db
+        .select({ id, at: max(approvals.decidedAt) })
+        .from(approvals)
+        .where(
+          and(
+            eq(approvals.status, 'approved'),
+            sql`json_extract(${approvals.resource}, '$.type') = 'schedule'`,
+            inArray(id, [...ids]),
+          ),
+        )
+        .groupBy(id)
+        .all()
+        .flatMap(({ id, at }) => (at === null ? [] : [[id, at] as const])),
+    );
   }
 
   adminChatApprovals(ref: ChatRef, now: number) {
@@ -2441,6 +2511,67 @@ export class SqliteStore implements Store {
       .limit(1)
       .get();
     return { ...pending, latest };
+  }
+
+  recordStandingGrant({
+    grantedAt,
+    grantedBy,
+    kind,
+    scope,
+    subject,
+  }: StandingGrantRecord) {
+    this.#db
+      .insert(standingGrantRecords)
+      .values({
+        adapterId: scope?.adapterId ?? '',
+        chatId: scope?.chatId ?? '',
+        kind,
+        subject,
+        grantedByAdapterId: grantedBy.adapterId,
+        grantedByUserId: grantedBy.userId,
+        grantedAt,
+      })
+      .run();
+  }
+
+  listStandingGrantRecords(scopes: readonly (ChatRef | null)[]) {
+    if (!scopes.length) return [];
+    const latest = this.#db
+      .select({ id: max(standingGrantRecords.id) })
+      .from(standingGrantRecords)
+      .where(
+        or(
+          ...scopes.map((scope) =>
+            and(
+              eq(standingGrantRecords.adapterId, scope?.adapterId ?? ''),
+              eq(standingGrantRecords.chatId, scope?.chatId ?? ''),
+            ),
+          ),
+        ),
+      )
+      .groupBy(
+        standingGrantRecords.adapterId,
+        standingGrantRecords.chatId,
+        standingGrantRecords.kind,
+        standingGrantRecords.subject,
+      );
+    return this.#db
+      .select()
+      .from(standingGrantRecords)
+      .where(inArray(standingGrantRecords.id, latest))
+      .all()
+      .map((row): StandingGrantRecord => ({
+        kind: row.kind,
+        subject: row.subject,
+        scope: row.adapterId
+          ? { adapterId: row.adapterId, chatId: row.chatId }
+          : null,
+        grantedBy: {
+          adapterId: row.grantedByAdapterId,
+          userId: row.grantedByUserId,
+        },
+        grantedAt: row.grantedAt,
+      }));
   }
 
   listGrants() {
