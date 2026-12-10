@@ -298,6 +298,21 @@ body{margin:0}
             <div style="display:{{side.noPendD}};padding:10px 14px 12px;color:var(--mut)">沒有待核准</div>
           </section>
 
+          <section class="pn" id="ch-done" aria-labelledby="ch-done-h">
+            <h2 id="ch-done-h" style="margin:0;font:inherit"><button type="button" class="xp" onClick="{{side.toggleDone}}" aria-expanded="{{side.doneOpen}}" aria-controls="ch-done-list" style="min-height:{{xpH}};font:600 14px/20px var(--sans)"><span>最近已處理（{{side.doneN}}）</span><span style="flex:1"></span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--mut)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="transform:{{side.doneRot}}"><path d="m6 9 6 6 6-6"></path></svg></button></h2>
+            <div id="ch-done-list" style="display:{{side.doneD}};flex-direction:column;border-top:1px solid var(--line)">
+              <sc-for list="{{side.done}}" as="d" hint-placeholder-count="5">
+                <div style="display:flex;flex-direction:column;gap:2px;padding:8px 14px;border-top:{{d.bt}};background:{{d.bg}}">
+                  <span style="display:flex;align-items:flex-start;gap:8px"><span style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 6px"><code class="mono" style="font-size:12px;color:var(--fg)">{{d.action}}</code><span style="font:400 12px/18px var(--sans);color:var(--mut)">{{d.actionZh}}</span></span><span class="tg t-pri" style="display:{{d.hotD}}">剛剛</span><span class="tg {{d.cls}}" title="status: {{d.status}}">{{d.label}}</span></span>
+                  <span style="font:400 12px/18px var(--sans);color:var(--mut)">申請人 <span style="color:var(--fg)">{{d.requester}}</span> · 處理 <span style="color:var(--fg)">{{d.by}}</span> · {{d.at}}</span>
+                  <span class="nd" style="display:{{d.ndD}};align-self:flex-start">{{d.nd}}</span>
+                </div>
+              </sc-for>
+              <div class="emp" style="display:{{side.noDoneD}};padding:16px 14px;font-size:12px;line-height:18px">還沒有處理過的核准</div>
+              <span class="src" style="padding:6px 14px 10px;border-top:1px solid var(--line)">只列這個聊天室最近 20 筆 · 來源 /api/approvals（依聊天室篩選與 20 筆上限需 #103 新增；目前 API 回最近 50 或 500 筆、不分聊天室）</span>
+            </div>
+          </section>
+
           <section class="pn" id="ch-sched" aria-labelledby="ch-sched-h">
             <div class="ph"><h2 id="ch-sched-h">排程</h2><span style="font:400 12px/16px var(--sans);color:var(--mut)">{{side.schedN}}</span></div>
             <sc-for list="{{side.sched}}" as="s" hint-placeholder-count="3">
@@ -447,18 +462,18 @@ body{margin:0}
 </main>
 </dc-import>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","noRooms","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"room":{"editor":"boolean","default":true},"details":{"editor":"boolean","default":false},"tab":{"editor":"enum","options":["msgs","tasks"],"default":"msgs"},"crop":{"editor":"boolean","default":false},"newPill":{"editor":"boolean","default":false},"role":{"editor":"enum","options":["owner","viewer"],"default":"owner"},"fb":{"editor":"enum","options":["none","approveOk","approveFail","rejectConfirm","rejectOk","rejectFail","schedPauseOk","schedPauseFail","schedResumeOk","schedResumeFail","schedCancelConfirm","schedCancelOk","schedCancelFail","revokeConfirmGlobal","revokeConfirmOperator","revokeOk","revokeFail","allowRemoveOk","allowAddOk","allowFail","retriggerRunning","retriggerOk","retriggerFail","retriggerNeedsApproval","retriggerApproveOk","retriggerApproveFail"],"default":"none"},"focus":{"editor":"enum","options":["all","details","msgs"],"default":"all"},"drawerAt":{"editor":"enum","options":["none","pending","sched","grants","allow"],"default":"none"},"allow":{"editor":"boolean","default":true},"$preview":{"width":1440,"height":3000}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","noRooms","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"room":{"editor":"boolean","default":true},"details":{"editor":"boolean","default":false},"tab":{"editor":"enum","options":["msgs","tasks"],"default":"msgs"},"crop":{"editor":"boolean","default":false},"newPill":{"editor":"boolean","default":false},"role":{"editor":"enum","options":["owner","viewer"],"default":"owner"},"fb":{"editor":"enum","options":["none","approveOk","approveFail","rejectConfirm","rejectOk","rejectFail","schedPauseOk","schedPauseFail","schedResumeOk","schedResumeFail","schedCancelConfirm","schedCancelOk","schedCancelFail","revokeConfirmGlobal","revokeConfirmOperator","revokeOk","revokeFail","allowRemoveOk","allowAddOk","allowFail","retriggerRunning","retriggerOk","retriggerFail","retriggerNeedsApproval","retriggerApproveOk","retriggerApproveFail"],"default":"none"},"focus":{"editor":"enum","options":["all","details","msgs"],"default":"all"},"drawerAt":{"editor":"enum","options":["none","pending","recent","sched","grants","allow"],"default":"none"},"recentOpen":{"editor":"boolean","default":false},"allow":{"editor":"boolean","default":true},"$preview":{"width":1440,"height":3000}}'>
 class Component extends DCLogic {
-  constructor(p) { super(p); this.state = { room: null, tab: null, details: null, raw: null, exp: null, long: {}, errDetail: true, phase: null, draft: null, sent: null, toast: undefined, as: undefined, pop: undefined, memOpen: undefined, fb: undefined, tgt: undefined, args: undefined, ended: undefined, log: undefined, toastOff: false }; this.setPanel = (el) => { this.panelEl = el; }; }
+  constructor(p) { super(p); this.state = { room: null, tab: null, details: null, raw: null, exp: null, long: {}, errDetail: true, phase: null, draft: null, sent: null, toast: undefined, as: undefined, pop: undefined, memOpen: undefined, fb: undefined, tgt: undefined, args: undefined, ended: undefined, log: undefined, done: undefined, toastOff: false }; this.setPanel = (el) => { this.panelEl = el; }; }
   componentWillUnmount() { clearTimeout(this.tm); clearTimeout(this.tm2); clearTimeout(this.tm3); clearTimeout(this.tm4); }
   // ---------- 手機詳情抽屜：drawerAt 把抽屜捲到指定段落，行內回饋出現在第一屏 ----------
   componentDidMount() { this.syncDrawer(); }
   componentDidUpdate() { this.syncDrawer(); }
   syncDrawer() {
     const at = this.props.drawerAt || 'none';
-    const ids = { pending: 'ch-pend', sched: 'ch-sched', grants: 'ch-grant', allow: 'ch-room' };
+    const ids = { pending: 'ch-pend', recent: 'ch-done', sched: 'ch-sched', grants: 'ch-grant', allow: 'ch-room' };
     if (!this.props.mobile || !ids[at] || typeof document === 'undefined') return;
-    const key = at + '|' + String(this.state.details) + '|' + String(this.state.fb) + '|' + (this.props.fb || '');
+    const key = at + '|' + String(this.state.details) + '|' + String(this.state.fb) + '|' + (this.props.fb || '') + '|' + String(this.state.done);
     if (this._drawerKey === key) return;
     this._drawerKey = key; this._lastTop = null;
     const run = () => {
@@ -787,6 +802,30 @@ class Component extends DCLogic {
     side.noPendD = side.pend.length ? 'none' : 'block';
     side.pendHint = owner ? '可以在這裡同意或拒絕，也可以在聊天室回覆卡片。' : '只有 owner 能同意或拒絕。';
 
+    // ---------- 最近已處理（待核准下方，預設收起）：/api/approvals 的 status、decidedBy、decidedAt、requesterDisplay ----------
+    // status 只有 approved／denied／expired／cancelled 會出現在這裡（packages/storage/src/index.ts:481）；標籤照聊天卡片（packages/core/src/approval-messages.ts）
+    const DST = { approved: ['✅ 已同意', 't-ok'], denied: ['❌ 已拒絕', 't-bad'], expired: ['⌛ 已逾時', 't-neu'], cancelled: ['🚫 已撤回', 't-neu'] };
+    const ND_BY = '處理人名稱需 #103 新增', ND_ADMIN = '後台處理來源需 #103 新增';
+    let DONE = (empty) ? [] : lineRoom ? [
+      { action:'workspace.write', zh:'寫入聊天室工作區的內容檔案', req:'Amy', status:'denied', by:'你', at:'12/09 10:05', nd:ND_ADMIN },
+      { action:'exec.request', zh:'沙箱執行指令', req:'小林', status:'expired', by:'—', at:'12/08 16:22 逾時' } ] : [
+      { action:'rules.write', zh:'變更聊天室規則或技能', req:'媽媽', status:'approved', by:'你', at:'13:48', nd:ND_ADMIN },
+      { action:'schedule.create', zh:'排程提醒', req:'阿姨', status:'denied', by:'爸爸', at:'12:15（在聊天室）', nd:ND_BY },
+      { action:'web.act.consequential', zh:'操作瀏覽器控制項', req:'小晴', status:'expired', by:'—', at:'11:00 逾時' },
+      { action:'schedule.create', zh:'排程提醒', req:'媽媽', status:'approved', by:'爸爸', at:'12/09 19:12（在聊天室）', nd:ND_BY },
+      { action:'schedule.update', zh:'修改排程提醒', req:'爸爸', status:'cancelled', by:'—', at:'11/28 10:02 撤回' } ];
+    const doneNew = famResolved ? { action:'schedule.create', zh:'排程提醒', req:'爸爸', status: fb === 'approveOk' ? 'approved' : 'denied', by:'你', at:'15:03', nd:ND_ADMIN, hot:true }
+                  : (q11 && fb === 'retriggerApproveOk') ? { action:'exec.request', zh:'沙箱執行指令', req:'小林', status:'approved', by:'你', at:'15:05', nd:ND_ADMIN, hot:true } : null;
+    if (doneNew) DONE = [doneNew].concat(DONE);
+    DONE = DONE.slice(0, 20);
+    const doneOpen = s.done ?? (!!doneNew || this.props.recentOpen === true || this.props.recentOpen === 'true');
+    side.done = DONE.map((x, i) => ({ action:x.action, actionZh:x.zh, requester:x.req, status:x.status, label:DST[x.status][0], cls:DST[x.status][1], by:x.by, at:x.at,
+      nd:x.nd || '', ndD: x.nd ? 'inline-flex' : 'none', bt: i ? '1px solid var(--line)' : '0',
+      bg: x.hot ? 'var(--hl)' : 'transparent', hotD: x.hot ? 'inline-flex' : 'none' }));
+    side.doneN = String(DONE.length); side.noDoneD = DONE.length ? 'none' : 'flex';
+    side.doneOpen = doneOpen ? 'true' : 'false'; side.doneD = doneOpen ? 'flex' : 'none'; side.doneRot = doneOpen ? 'rotate(180deg)' : 'none';
+    side.toggleDone = () => this.setState({ done: !doneOpen });
+
     // ---------- 排程（/api/chat 有內容、狀態、下次、上次；其他需 #103 新增） ----------
     const FAMT = '本聊天室 · 主題 412（晚餐）';
     let SCH = (empty || lineRoom) ? [] : [
@@ -964,7 +1003,7 @@ class Component extends DCLogic {
       panelBg: m ? 'var(--bg)' : 'transparent', panelPad: m ? '12px' : '0', panelShadow: m ? '-4px 0 12px rgba(0,0,0,0.18)' : 'none',
       drawerHdD: m ? 'flex' : 'none', panelRef: this.setPanel,
       sideLoading: loading, sideData: !loading, skSide: [{ w:'70%' },{ w:'60%' },{ w:'76%' },{ w:'52%' }],
-      side, btH: m ? '36px' : '28px',
+      side, btH: m ? '36px' : '28px', xpH: m ? '44px' : '36px',
       toasts, toastsD: toasts.length ? 'flex' : 'none', closeToast: () => this.setState({ toastOff: true }),
       toastTop: m ? 'auto' : '64px', toastR: m ? '12px' : '16px', toastBot: m ? 'calc(16px + env(safe-area-inset-bottom))' : 'auto', toastL: m ? '12px' : 'auto', toastW: m ? '100%' : '360px',
       modal: modal || { title:'', ok:'', cancel:'', confirm: undefined, body:[] }, modalD: modal ? 'flex' : 'none', closeModal: () => this.setState({ fb: 'none', tgt: {} }),

@@ -1852,13 +1852,19 @@ export class Tasks {
     if (activity) this.#startAvailable(chat);
   }
 
-  cancelApprovals(chat: ChatRef, messageId?: string, sourceChatId?: string) {
+  cancelApprovals(
+    chat: ChatRef,
+    messageId?: string,
+    sourceChatId?: string,
+    withdrawnBy?: Parameters<Store['cancelChatApprovals']>[4],
+  ) {
     const { store } = this.#deps;
     const withdrawn = store.cancelChatApprovals(
       chat,
       Date.now(),
       messageId,
       sourceChatId,
+      withdrawnBy,
     );
     for (const approval of this.#approvals.values()) {
       if (

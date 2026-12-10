@@ -957,4 +957,46 @@
       flex-direction: column;
     }
   }
+
+  /* Recently decided approvals, below the pending ones. */
+  .chat-done-h {
+    margin: 0;
+    font: inherit;
+  }
+  .chat-done-xp {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .chat-done-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+  }
+  .chat-done {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 14px;
+  }
+  .chat-done + .chat-done {
+    border-top: 1px solid var(--line);
+  }
+  .chat-done.hot {
+    background: var(--highlight);
+  }
+  .chat-done-what {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    min-width: 0;
+  }
+  .chat-done-what code {
+    font-size: 12px;
+  }
+  @media (max-width: 720px) {
+    .chat-done-xp {
+      min-height: 44px;
+    }
+  }
 }

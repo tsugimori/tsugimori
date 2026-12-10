@@ -461,12 +461,17 @@ export interface TaskRecord extends ChatRef {
   status: TaskStatus;
 }
 
+/** Where a person decided or withdrew an approval: the chat or the admin console. */
+export type ApprovalDecidedVia = 'chat' | 'console';
+
 export interface ApprovalRecord extends ChatRef {
   action: string;
   approverId: string | null;
   continuation: ApprovalContinuation | null;
   decidedAt: number | null;
   decidedBy: string | null;
+  /** Where the decision or withdrawal was made; null when the gateway made it, such as an expiry. */
+  decidedVia?: ApprovalDecidedVia | null;
   expiresAt: number | null;
   failureReason?: string | null;
   id: string;
@@ -954,7 +959,15 @@ export interface Store {
     preview: { sender: string | null; text: string } | null;
     threadId: string | null;
   };
-  adminChatApprovals(ref: ChatRef, now: number): readonly ApprovalRecord[];
+  /**
+   * The chat's current approvals, then its `recent` latest decided, expired
+   * or withdrawn ones, newest first.
+   */
+  adminChatApprovals(
+    ref: ChatRef,
+    now: number,
+    recent?: number,
+  ): readonly ApprovalRecord[];
   /** People who sent messages in the chat, the most recent first. */
   adminChatMembers(ref: ChatRef): readonly ChatMember[];
   /** Active and paused schedules, then the latest `ended` that ended. */
@@ -1008,6 +1021,8 @@ export interface Store {
     now: number,
     sourceMessageId?: string,
     sourceChatId?: string,
+    /** The person who withdrew them, such as by removing the chat from the allowlist. */
+    withdrawnBy?: { userId: string; via: ApprovalDecidedVia },
   ): string[];
   /**
    * Tickets with messages in this conversation, opened in it, or with it as
@@ -1115,6 +1130,7 @@ export interface Store {
     decision: {
       decidedAt: number;
       decidedBy: string;
+      decidedVia?: ApprovalDecidedVia;
       failureReason?: string;
       status: 'approved' | 'denied';
     },

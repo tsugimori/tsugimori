@@ -14,6 +14,8 @@ import type {
  */
 const minute = 60_000;
 
+type Approval = NonNullable<AdminConversation['recentApprovals']>[number];
+
 export function chatFixtures(now: number) {
   const person = (
     userId: string,
@@ -41,6 +43,32 @@ export function chatFixtures(now: number) {
   const kob = line('U4b1e9c07d2a35f8e6b0c1d2e3f4a5b6c', '小林');
   const amy = line('U9d0c3b2a1f8e7d6c5b4a39281706f5e4', 'Amy');
   const joyce = line('U2a7f6e5d4c3b2a1908f7e6d5c4b3a291', 'Joyce');
+
+  /** A decided, expired or withdrawn approval of a chat. */
+  const decided = (
+    room: Pick<AdminChat, 'adapterId' | 'chatId'>,
+    action: string,
+    actionLabel: string,
+    requester: AdminPerson,
+    fields: Partial<Approval> & Pick<Approval, 'status'>,
+  ): Approval => ({
+    adapterId: room.adapterId,
+    chatId: room.chatId,
+    id: `apr_done_${++decidedCount}`,
+    action,
+    actionLabel,
+    requester: requester.userId,
+    requesterDisplay: requester.display,
+    requestedAt: (fields.decidedAt ?? now) - 3 * minute,
+    expiresAt: null,
+    decidedAt: null,
+    decidedBy: null,
+    decidedVia: null,
+    taskId: `t_done_${decidedCount}`,
+    resource: { type: 'chat', adapterId: room.adapterId, chatId: room.chatId },
+    ...fields,
+  });
+  let decidedCount = 0;
 
   const base = {
     activeTasks: [],
@@ -570,6 +598,7 @@ export function chatFixtures(now: number) {
         chatId: family.chatId,
         id: 'apr_family_1',
         action: 'schedule.create',
+        actionLabel: '排程提醒',
         status: 'pending',
         requester: people.dad.userId,
         requesterDisplay: '爸爸',
@@ -593,6 +622,36 @@ export function chatFixtures(now: number) {
       },
     ],
     schedules: familySchedules,
+    recentApprovals: [
+      decided(family, 'rules.write', '變更聊天室規則或技能', people.mom, {
+        status: 'approved',
+        decidedVia: 'console',
+        decidedBy: people.me.userId,
+        decidedAt: now - 74 * minute,
+      }),
+      decided(family, 'schedule.create', '排程提醒', people.aunt, {
+        status: 'denied',
+        decidedVia: 'chat',
+        decidedBy: people.dad.userId,
+        decidedByDisplay: '爸爸',
+        decidedAt: now - 167 * minute,
+      }),
+      decided(family, 'web.act.consequential', '操作瀏覽器控制項', people.sis, {
+        status: 'expired',
+        decidedAt: now - 242 * minute,
+      }),
+      decided(family, 'schedule.create', '排程提醒', people.mom, {
+        status: 'approved',
+        decidedVia: 'chat',
+        decidedBy: people.dad.userId,
+        decidedByDisplay: '爸爸',
+        decidedAt: now - 20 * 60 * minute,
+      }),
+      decided(family, 'schedule.update', '修改排程提醒', people.dad, {
+        status: 'cancelled',
+        decidedAt: now - 12 * 86_400_000,
+      }),
+    ],
   };
   const recorded = (by: AdminPerson, ago: number) => ({
     by,
@@ -756,6 +815,24 @@ export function chatFixtures(now: number) {
       tasks: [],
       approvals: [],
       schedules: [],
+      recentApprovals: [
+        decided(
+          newcomers,
+          'workspace.write',
+          '寫入聊天室工作區的內容檔案',
+          amy,
+          {
+            status: 'denied',
+            decidedVia: 'console',
+            decidedBy: people.me.userId,
+            decidedAt: now - 38 * 60 * minute,
+          },
+        ),
+        decided(newcomers, 'exec.request', '沙箱執行指令', kob, {
+          status: 'expired',
+          decidedAt: now - 2 * 86_400_000,
+        }),
+      ],
     },
     [quiet.chatId]: {
       chat: quiet,

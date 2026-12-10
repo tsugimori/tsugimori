@@ -35,6 +35,7 @@ import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
 import type { Tasks } from './tasks.ts';
 
 import { agentTiming } from './agent-timing.ts';
+import { approvalActionLabel } from './approval-messages.ts';
 import { cliAdditionsView } from './cli-additions.ts';
 import { isConsoleMessage } from './console-adapter.ts';
 import { reconstructContext } from './record-context.ts';
@@ -593,7 +594,7 @@ export function adminReader({
     return { grants, unreadable };
   };
   /** A chat's current approvals with their expiry, arguments and task. */
-  const approvalDetails = (records: readonly ApprovalRecord[]) => {
+  const approvalDetails = (records: readonly ApprovalRecord[], now: number) => {
     const calls = store.taskToolCalls([
       ...new Set(records.map(({ taskId }) => taskId)),
     ]);
@@ -609,7 +610,13 @@ export function adminReader({
         chatId: approval.chatId,
         id: approval.id,
         action: approval.action,
-        status: approval.status,
+        actionLabel: approvalActionLabel(approval, config().locale),
+        status:
+          approval.status === 'pending' &&
+          approval.expiresAt !== null &&
+          approval.expiresAt <= now
+            ? 'expired'
+            : approval.status,
         requestedAt: approval.requestedAt,
         requester: approval.requester,
         requesterDisplay:
@@ -620,6 +627,13 @@ export function adminReader({
         resource: approval.resource,
         decidedAt: approval.decidedAt,
         decidedBy: approval.decidedBy,
+        decidedByDisplay: approval.decidedBy
+          ? (store.getUserDisplay({
+              adapterId: approval.adapterId,
+              userId: approval.decidedBy,
+            }) ?? null)
+          : null,
+        decidedVia: approval.decidedVia ?? null,
         expiresAt: approval.expiresAt,
         failureReason: approval.failureReason ?? null,
         imagePath: approval.imagePath ?? null,
@@ -773,6 +787,10 @@ export function adminReader({
           'args',
         ),
       );
+      const approvals = approvalDetails(
+        store.adminChatApprovals(ref, now, 20),
+        now,
+      );
       return {
         chat,
         messages: window.map((message) => ({
@@ -781,7 +799,8 @@ export function adminReader({
           trigger: decisions.get(message.seq),
         })),
         older: oldest?.seq,
-        approvals: approvalDetails(store.adminChatApprovals(ref, now)),
+        approvals: approvals.filter(({ status }) => status === 'pending'),
+        recentApprovals: approvals.filter(({ status }) => status !== 'pending'),
         schedules: schedulesDetails(store.adminChatSchedules(ref, 20)),
         tasks: page.map((task) => ({
           ...taskDetails(

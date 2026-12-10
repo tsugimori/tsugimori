@@ -4434,7 +4434,10 @@ export class Gateway {
     let cancelled = 0;
     if (add) this.#backgroundMemory.observe(chat);
     else {
-      cancelled = this.#tasks.cancelApprovals(chat);
+      cancelled = this.#tasks.cancelApprovals(chat, undefined, undefined, {
+        userId: by.userId,
+        via: source,
+      });
       this.#backgroundMemory.cancel(chat);
     }
     try {
