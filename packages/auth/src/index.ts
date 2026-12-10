@@ -348,6 +348,7 @@ export class Auth {
       {
         status: approved ? 'approved' : 'denied',
         decidedBy: input.userId,
+        decidedVia: 'approvalId' in input ? 'console' : 'chat',
         decidedAt: now,
         failureReason,
       },

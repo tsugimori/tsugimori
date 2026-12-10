@@ -91,10 +91,13 @@ function approve(approval: Approval) {
     'a:' + approval.id,
     '/api/chat/approval',
     { id: approval.id, decision: 'approve' },
-    () => ({
-      title: w.value.pending.approved(approval.action),
-      sub: `${requesterName(approval)} · ${chat.value.title ?? chat.value.chatId}`,
-    }),
+    () => {
+      decided(approval.id);
+      return {
+        title: w.value.pending.approved(approval.action),
+        sub: `${requesterName(approval)} · ${chat.value.title ?? chat.value.chatId}`,
+      };
+    },
     () => ({ title: w.value.pending.approveFailed }),
   );
 }
@@ -122,10 +125,13 @@ function reject(approval: Approval) {
         'a:' + approval.id,
         '/api/chat/approval',
         { id: approval.id, decision: 'deny' },
-        () => ({
-          title: p.rejected(approval.action),
-          sub: p.rejectedSub(requesterName(approval)),
-        }),
+        () => {
+          decided(approval.id);
+          return {
+            title: p.rejected(approval.action),
+            sub: p.rejectedSub(requesterName(approval)),
+          };
+        },
         () => ({ title: p.rejectFailed }),
       ),
   });
@@ -135,6 +141,43 @@ const pending = computed(() =>
     ({ status }) => status === 'pending',
   ),
 );
+
+/*
+ * Recently decided approvals, collapsed until opened. An approval the owner
+ * just decided here opens the list and is marked at its top.
+ */
+const recentOpen = ref(false);
+const justDecided = ref<string>();
+function decided(id: string) {
+  justDecided.value = id;
+  recentOpen.value = true;
+}
+const decidedList = computed(() => {
+  const list = props.conversation.recentApprovals ?? [];
+  const hot = list.find(({ id }) => id === justDecided.value);
+  return hot ? [hot, ...list.filter((item) => item !== hot)] : list;
+});
+/** Who decided it: you in the console, a person in the chat, or nobody. */
+function decider(approval: Approval) {
+  const r = t.value.decided;
+  if (approval.decidedVia === 'console')
+    return owner.value ? r.you : r.ownerInConsole;
+  if (!approval.decidedBy) return '—';
+  return approval.decidedByDisplay || approval.decidedBy;
+}
+/** When it ended, with where or how it ended. */
+function decidedAt(approval: Approval) {
+  const r = t.value.decided;
+  const time = approval.decidedAt ?? approval.expiresAt;
+  const when = time ? at(time) : '—';
+  if (approval.decidedVia === 'chat') return r.inChat(when);
+  if (approval.decidedVia === 'console') return when;
+  if (approval.status === 'expired') return r.expiredAt(when);
+  if (approval.status === 'cancelled') return r.withdrawnAt(when);
+  return when;
+}
+const recentTone = (status: string) =>
+  status === 'approved' ? 'ok' : status === 'denied' ? 'bad' : 'neutral';
 
 /* Schedules */
 const live = computed(() =>
@@ -546,6 +589,63 @@ const unreadable = computed(() =>
         </div>
       </div>
       <p v-if="!pending.length" class="chat-side-empty">{{ t.pending.none }}</p>
+    </section>
+
+    <section id="ch-done" class="card" aria-labelledby="ch-done-h">
+      <h2 id="ch-done-h" class="chat-done-h">
+        <button
+          type="button"
+          class="chat-xp chat-done-xp"
+          :aria-expanded="recentOpen"
+          aria-controls="ch-done-list"
+          @click="recentOpen = !recentOpen"
+        >
+          <span>{{ t.decided.title(decidedList.length) }}</span>
+          <span class="grow" />
+          <ChevronDown
+            :size="12"
+            aria-hidden="true"
+            :class="{ 'chat-rot': recentOpen }"
+          />
+        </button>
+      </h2>
+      <div v-if="recentOpen" id="ch-done-list" class="chat-done-list">
+        <div
+          v-for="approval in decidedList"
+          :key="approval.id"
+          class="chat-done"
+          :class="{ hot: approval.id === justDecided }"
+        >
+          <span class="row chat-top">
+            <span class="grow chat-done-what">
+              <code class="mono">{{ approval.action }}</code>
+              <span v-if="approval.actionLabel" class="small muted">{{
+                approval.actionLabel
+              }}</span>
+            </span>
+            <StatusBadge
+              v-if="approval.id === justDecided"
+              :text="t.decided.justNow"
+              tone="primary"
+            />
+            <StatusBadge
+              :text="t.decided.result[approval.status] ?? approval.status"
+              :tone="recentTone(approval.status)"
+              :title="'status: ' + approval.status"
+            />
+          </span>
+          <span class="small muted"
+            >{{ t.decided.requester }}
+            <span class="fg">{{ requesterName(approval) }}</span> ·
+            {{ t.decided.by }}
+            <span class="fg">{{ decider(approval) }}</span> ·
+            {{ decidedAt(approval) }}</span
+          >
+        </div>
+        <p v-if="!decidedList.length" class="chat-side-empty">
+          {{ t.decided.none }}
+        </p>
+      </div>
     </section>
 
     <section id="ch-sched" class="card" aria-labelledby="ch-sched-h">

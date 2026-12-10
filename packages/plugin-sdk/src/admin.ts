@@ -450,6 +450,7 @@ export interface AdminTaskRecord extends Partial<TaskExecution> {
 }
 
 export interface AdminConversation {
+  /** The chat's current approvals. */
   approvals?: AdminApprovals['approvals'];
   chat: AdminChat;
   messages: readonly {
@@ -474,6 +475,11 @@ export interface AdminConversation {
     userId: string | null;
   }[];
   older?: number;
+  /**
+   * The chat's 20 latest decided, expired or withdrawn approvals, newest
+   * first. A pending approval past its expiry is listed as `expired`.
+   */
+  recentApprovals?: AdminApprovals['approvals'];
   schedules?: AdminSchedules['schedules'];
   tasks: readonly AdminTask[];
 }
@@ -495,10 +501,16 @@ export interface AdminTrace {
 export interface AdminApprovals {
   approvals: readonly (ChatRef & {
     action: string;
+    /** What the approval asks for in the workspace language, as its card titles it; null without a label. */
+    actionLabel?: string | null;
     args?: string | null;
     chat?: AdminChat;
     decidedAt: number | null;
     decidedBy: string | null;
+    /** The display name of `decidedBy` in the chat's platform, when known. */
+    decidedByDisplay?: string | null;
+    /** Where a person decided or withdrew it; null when the gateway did, such as an expiry. */
+    decidedVia?: 'chat' | 'console' | null;
     /** When a pending approval expires; `null` when it does not. */
     expiresAt: number | null;
     failureReason?: string | null;

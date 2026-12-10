@@ -43,6 +43,16 @@ export function createFixtureChatWrites(
       conversation.approvals = conversation.approvals!.filter(
         (item) => item.id !== id,
       );
+      conversation.recentApprovals = [
+        {
+          ...approval,
+          status: decision === 'approve' ? 'approved' : 'denied',
+          decidedAt: Date.now(),
+          decidedBy: 'owner',
+          decidedVia: 'console' as const,
+        },
+        ...(conversation.recentApprovals ?? []),
+      ].slice(0, 20);
       const task = conversation.tasks.find(
         (item) => item.id === approval.taskId,
       );
@@ -110,7 +120,19 @@ export function createFixtureChatWrites(
         : (conversation.approvals ?? []).filter(
             ({ status }) => status === 'pending',
           ).length;
-      if (!allowlisted) conversation.approvals = [];
+      if (!allowlisted) {
+        conversation.recentApprovals = [
+          ...(conversation.approvals ?? []).map((item) => ({
+            ...item,
+            status: 'cancelled',
+            decidedAt: Date.now(),
+            decidedBy: 'owner',
+            decidedVia: 'console' as const,
+          })),
+          ...(conversation.recentApprovals ?? []),
+        ].slice(0, 20);
+        conversation.approvals = [];
+      }
       (details as { allowlisted: boolean }).allowlisted = allowlisted;
       (conversation.chat as { allowlisted: boolean }).allowlisted = allowlisted;
       (details.allowlistLog as unknown[]).unshift({

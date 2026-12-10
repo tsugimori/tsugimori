@@ -1216,6 +1216,14 @@ test('the fixture chats cover every chat page state', async () => {
   assert.ok(conversation.approvals?.[0]?.expiresAt);
   assert.ok(conversation.approvals?.[0]?.args);
   assert.ok(conversation.schedules?.some(({ status }) => status === 'failed'));
+  assert.deepEqual(
+    new Set(conversation.recentApprovals?.map(({ status }) => status)),
+    new Set(['approved', 'denied', 'expired', 'cancelled']),
+  );
+  assert.deepEqual(
+    new Set(conversation.recentApprovals?.map(({ decidedVia }) => decidedVia)),
+    new Set(['console', 'chat', null]),
+  );
   const details = await reader.chatDetails(family);
   assert.ok(details?.grants.some(({ scope }) => scope === 'global'));
   assert.ok(details?.members.some(({ memory }) => memory.length));

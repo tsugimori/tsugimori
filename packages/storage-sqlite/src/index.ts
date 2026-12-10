@@ -2163,13 +2163,28 @@ export class SqliteStore implements Store {
     );
   }
 
-  adminChatApprovals(ref: ChatRef, now: number) {
-    return this.#db
+  adminChatApprovals(ref: ChatRef, now: number, recent = 0) {
+    const current = this.#db
       .select()
       .from(approvals)
       .where(and(chatScope(approvals, ref), currentApproval(now)))
       .orderBy(desc(approvals.requestedAt))
       .all();
+    if (!recent) return current;
+    // A pending approval past its expiry counts as expired until the sweep marks it.
+    const ended = sql`coalesce(${approvals.decidedAt}, ${approvals.expiresAt}, ${approvals.requestedAt})`;
+    return [
+      ...current,
+      ...this.#db
+        .select()
+        .from(approvals)
+        .where(
+          and(chatScope(approvals, ref), sql`not (${currentApproval(now)})`),
+        )
+        .orderBy(sql`${ended} desc`, approvals.id)
+        .limit(recent)
+        .all(),
+    ];
   }
 
   adminLastScheduleRun(id: string) {
@@ -6515,6 +6530,7 @@ export class SqliteStore implements Store {
     now: number,
     sourceMessageId?: string,
     sourceChatId?: string,
+    withdrawnBy?: Parameters<Store['cancelChatApprovals']>[4],
   ) {
     const sources = this.#db
       .select({ id: tasks.id })
@@ -6534,7 +6550,14 @@ export class SqliteStore implements Store {
       );
     const changed = this.#db
       .update(approvals)
-      .set({ status: 'cancelled', decidedAt: now })
+      .set({
+        status: 'cancelled',
+        decidedAt: now,
+        ...(withdrawnBy && {
+          decidedBy: withdrawnBy.userId,
+          decidedVia: withdrawnBy.via,
+        }),
+      })
       .where(
         and(
           inArray(approvals.taskId, sources),

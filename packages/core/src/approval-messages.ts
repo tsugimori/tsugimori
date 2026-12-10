@@ -127,6 +127,7 @@ const catalogs = {
       'rules.write': 'Change chat rules or skills',
       'workspace.configure': 'Change chat workspace settings',
       'system.configure': 'Change gateway settings',
+      'exec.request': 'Run a sandbox command',
     },
     chat: 'Location',
     mentions: 'Mentions',
@@ -283,6 +284,7 @@ const catalogs = {
       'rules.write': '變更聊天室規則或技能',
       'workspace.configure': '變更聊天室工作區設定',
       'system.configure': '變更系統設定',
+      'exec.request': '沙箱執行指令',
     },
     chat: '位置',
     mentions: '對象',
@@ -365,6 +367,25 @@ export type FullContentLocation = 'file' | 'messages';
 
 export function approvalMessages(locale: Config['locale']) {
   return catalogs[locale];
+}
+
+/**
+ * What an approval asks for in a few words, as the card titles it: the
+ * schedule operation of a schedule approval, else the action's label; null
+ * for an action without one.
+ */
+export function approvalActionLabel(
+  { action, continuation }: Pick<ApprovalRecord, 'action' | 'continuation'>,
+  locale: Config['locale'],
+) {
+  const m = approvalMessages(locale);
+  if (continuation?.kind === 'schedule') {
+    const { previous, schedule } = continuation.change;
+    return m[previous ? 'update' : 'create'][schedule.action.kind];
+  }
+  return Object.hasOwn(m.actions, action)
+    ? m.actions[action as keyof typeof m.actions]
+    : null;
 }
 
 export function approvalDecisionText(

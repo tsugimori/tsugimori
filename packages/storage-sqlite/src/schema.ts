@@ -10,6 +10,7 @@ import type {
   TriggerReason,
 } from '@tsugimori/plugin-sdk';
 import type {
+  ApprovalDecidedVia,
   ApprovalRecord,
   ChatRecord,
   IndexedSticker,
@@ -312,6 +313,7 @@ export const approvals = sqliteTable(
     >(),
     status: text('status').$type<ApprovalRecord['status']>().notNull(),
     decidedBy: text('decided_by'),
+    decidedVia: text('decided_via').$type<ApprovalDecidedVia>(),
     decidedAt: integer('decided_at'),
   },
   (table) => [
