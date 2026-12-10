@@ -453,6 +453,104 @@ test(
   },
 );
 
+test(
+  'skips the first reload when the config still matches the applied one',
+  { timeout: 5_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-config-'));
+    const config = join(root, 'tsugimori.json');
+    await writeFile(config, '{}');
+    const current = await loadConfig(root, noPluginKinds);
+
+    const accepted: number[] = [];
+    const close = watch(root, noPluginKinds, {
+      current,
+      debounceMs: 20,
+      onConfig: ({ config }) => {
+        accepted.push(config.context.recentMessages);
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    t.after(async () => {
+      await close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await delay(100, undefined, { signal: t.signal });
+
+    // Later edits still reload, including a save of the same content.
+    const edited = '{"context":{"recentMessages":12}}';
+    await writeFile(config, edited);
+    while (!accepted.length) await delay(10, undefined, { signal: t.signal });
+    assert.deepEqual(accepted, [12]);
+    await writeFile(config, edited);
+    while (accepted.length < 2)
+      await delay(10, undefined, { signal: t.signal });
+    assert.deepEqual(accepted, [12, 12]);
+  },
+);
+
+test(
+  'reloads a save of the applied content made before the first check',
+  { timeout: 5_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-config-'));
+    const config = join(root, 'tsugimori.json');
+    await writeFile(config, '{"context":{"recentMessages":12}}');
+    const current = await loadConfig(root, noPluginKinds);
+
+    const accepted: number[] = [];
+    const close = watch(root, noPluginKinds, {
+      current,
+      debounceMs: 200,
+      onConfig: ({ config }) => {
+        accepted.push(config.context.recentMessages);
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    t.after(async () => {
+      await close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await writeFile(config, '{"context":{"recentMessages":12}}');
+    while (!accepted.length) await delay(10, undefined, { signal: t.signal });
+    assert.deepEqual(accepted, [12]);
+  },
+);
+
+test(
+  'reloads an edit made between the applied load and the watcher start',
+  { timeout: 5_000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'tsugimori-config-'));
+    const config = join(root, 'tsugimori.json');
+    await writeFile(config, '{}');
+    const current = await loadConfig(root, noPluginKinds);
+    await writeFile(config, '{"context":{"recentMessages":12}}');
+
+    const accepted: number[] = [];
+    const close = watch(root, noPluginKinds, {
+      current,
+      debounceMs: 20,
+      onConfig: ({ config }) => {
+        accepted.push(config.context.recentMessages);
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    t.after(async () => {
+      await close();
+      await rm(root, { recursive: true, force: true });
+    });
+    while (!accepted.length) await delay(10, undefined, { signal: t.signal });
+    assert.deepEqual(accepted, [12]);
+  },
+);
+
 test('defaults rich messages to off and validates the setting for Telegram only', () => {
   const parse = (entry: object) =>
     parseConfig(

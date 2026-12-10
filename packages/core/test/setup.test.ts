@@ -619,9 +619,6 @@ test('reloading a configured platform owner removes the pending pairing code', a
 
   const reloads = () =>
     logs.filter(({ event }) => event === 'config.reloaded').length;
-  // The config watcher also reloads once at startup and logs `config.reloaded`,
-  // so count reloads only after that run and wait for the one this write causes.
-  await until(() => (reloads() > 0 ? true : undefined));
   const loaded = reloads();
   await writeFile(
     join(workspace, 'tsugimori.json'),

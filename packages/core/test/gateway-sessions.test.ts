@@ -4195,7 +4195,6 @@ test('status caches agent defaults and refreshes them on hot reload', async (t) 
   );
   const reloads = () =>
     f.logs.filter(({ event }) => event === 'config.reloaded').length;
-  await until(t, () => reloads() > 0);
   const status = async (id: string) => {
     await f.platform.emit(inbound(id, '/status'));
     return f.platform.sent.at(-1)!.text;

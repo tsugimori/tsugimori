@@ -1685,6 +1685,7 @@ export class Gateway {
     }
     if (this.#isStopping()) return;
     this.#closeWatch = watch(workspace, this.#registry, {
+      current: snapshot,
       onConfig: async () => {
         if (this.#state !== 'running') return;
         if (await this.#reload()) {

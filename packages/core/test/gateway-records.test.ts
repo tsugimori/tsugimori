@@ -2718,11 +2718,6 @@ test(
         Infinity,
       ),
     );
-    // The config watcher's first reload also ticks the scheduler; let it
-    // pass before the schedules are due, so only the ticks below fire them.
-    await until(t, () =>
-      trace.recent.some(({ name }) => name === 'config.reload'),
-    );
     now = at;
     t.mock.timers.tick(1_000);
     // The scheduler runs two schedules at once, so the third waits for a
