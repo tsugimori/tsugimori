@@ -1,5 +1,8 @@
 import type {
   AdminReader,
+  DevelopReader,
+  DevelopWriter,
+  DevelopWriteResult,
   Ingress,
   Publication,
   PublicationRequest,
@@ -12,12 +15,14 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 import { Assets } from './assets.ts';
-import { addHistoryLink, chatHistory } from './chat-history.ts';
+import { readJson } from './body.ts';
 import { AdminEvents } from './events.ts';
 import { webMessages } from './messages.ts';
 import { taskFilter, taskPage } from './tasks.ts';
 
 interface WebDependencies {
+  /** The development pages' data and the owner's writes from them. */
+  develop?: DevelopReader & DevelopWriter;
   ingress?: Ingress;
   /** Logs a failed request with its full error; the caller redacts it. */
   logError?(error: unknown): void;
@@ -30,7 +35,25 @@ interface WebDependencies {
 interface WebOptions {
   allowLocalWithoutAccess?: boolean;
   listen?: string;
+  /** Preview only: treat direct loopback requests as a viewer, not the owner. */
+  localViewer?: boolean;
 }
+
+/** Owner-only JSON endpoints of the development pages; every other route is GET only. */
+const writeRoutes = new Set([
+  '/api/develop/answer',
+  '/api/develop/job-reply',
+  '/api/develop/message',
+]);
+
+const writeStatus: Record<string, number> = {
+  invalid: 400,
+  notFound: 404,
+  notOpen: 409,
+  notWaiting: 409,
+  offline: 503,
+  unavailable: 503,
+};
 
 const html = 'text/html; charset=utf-8';
 const jsonType = 'application/json; charset=utf-8';
@@ -82,10 +105,17 @@ export function webRole(
   request: IncomingMessage,
   publication?: Pick<Publication, 'identity'>,
   allowLocalWithoutAccess = false,
+  localRole: 'owner' | 'viewer' = 'owner',
 ) {
   const identity = publication?.identity(request);
   if (identity) return identity.id === 'owner' ? 'owner' : 'viewer';
-  if (allowLocalWithoutAccess && isLocal(request)) return 'owner';
+  if (allowLocalWithoutAccess && isLocal(request)) return localRole;
+}
+
+function text(value: unknown, max: number) {
+  return typeof value === 'string' && value.trim() && value.length <= max
+    ? value
+    : undefined;
 }
 
 function positiveInt(value: string | null) {
@@ -212,7 +242,12 @@ export class AdminServer {
         this.#publishRequest,
       );
     const m = this.#messages();
-    const role = webRole(request, this.#publication, allowLocalWithoutAccess);
+    const role = webRole(
+      request,
+      this.#publication,
+      allowLocalWithoutAccess,
+      this.#options.localViewer ? 'viewer' : 'owner',
+    );
     if (!role) {
       if (api) apiError(response, 403, 'forbidden');
       else respond(response, 403, m.forbidden);
@@ -222,96 +257,32 @@ export class AdminServer {
       response.destroy();
       return;
     }
-    if (request.method !== 'GET') {
-      response.setHeader('Allow', 'GET');
+    const write = writeRoutes.has(path);
+    const method = write ? 'POST' : 'GET';
+    if (request.method !== method) {
+      response.setHeader('Allow', method);
       if (api) apiError(response, 405, 'method');
       else respond(response, 405, m.method);
       return;
     }
+    if (write) return await this.#write(path, role, request, response);
     // Inspect the path before URL normalizes dot segments and backslashes.
-    if (
-      /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)|%(?:2f|5c)|\\/i.test(path) &&
-      !/^\/(?:chat|trace|task)\//.test(path)
-    ) {
+    if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)|%(?:2f|5c)|\\/i.test(path)) {
       respond(response, 404, m.notFound);
       return;
     }
     const url = new URL(raw, 'http://127.0.0.1');
-    if (api) return await this.#api(url, request, response);
-    if (
-      /^\/(?:_nuxt|assets)(?:\/|$)|\.[a-z0-9]+$/i.test(path) &&
-      !/^\/(?:chat|trace|task)\//.test(path)
-    ) {
+    if (api) return await this.#api(url, role, request, response);
+    if (/^\/(?:_nuxt|assets)(?:\/|$)|\.[a-z0-9]+$/i.test(path)) {
       const asset = await this.#assets.get(path.slice(1));
       if (!asset) return respond(response, 404, m.notFound);
       return respond(response, 200, asset.body, asset.type, asset.cache);
     }
-    const query = url.searchParams;
-    const adapter = query.get('adapter');
-    const id = query.get('id');
-    const topic = query.get('topic');
-    const task = query.get('task');
-    let redirect: string | undefined;
-    if (path === '/chat' && adapter && id) {
-      redirect = [
-        '/chat',
-        encodeURIComponent(adapter),
-        encodeURIComponent(id),
-        ...(topic ? [encodeURIComponent(topic)] : []),
-      ].join('/');
-      const before = positiveInt(query.get('before'));
-      if (before !== undefined) redirect += `?before=${before}`;
-    }
-    if ((path === '/trace' || path === '/task') && task)
-      redirect = '/task/' + encodeURIComponent(task);
-    if (path.startsWith('/trace/')) {
-      redirect = '/task/' + path.slice('/trace/'.length) + url.search;
-    }
-    if (path === '/agents') redirect = '/#agents';
-    if (path === '/approvals') redirect = '/ops';
-    if (path === '/schedules') redirect = '/ops';
-    if (path === '/chats') redirect = '/chat' + url.search;
-    if (redirect) {
-      response.setHeader('Location', redirect);
+    if (path === '/') {
+      response.setHeader('Location', '/develop');
       return respond(response, 302, '');
     }
-    const page = await this.#assets.page(path);
-    const index = page?.body;
-    if (index && path.startsWith('/chat/')) {
-      const cursor = query.get('before');
-      const before = positiveInt(cursor);
-      const source = index.toString('utf8');
-      if (query.get('view') === 'history') {
-        const [adapterId, chatId] = path
-          .split('/')
-          .slice(2, 4)
-          .map((part) => {
-            try {
-              return decodeURIComponent(part);
-            } catch {
-              return '';
-            }
-          });
-        if (!adapterId || !chatId || (cursor !== null && before === undefined))
-          return respond(response, 400, m.invalidChat);
-        const { reader } = this.#deps;
-        const data = reader.chat({ adapterId, chatId }, before);
-        return data
-          ? respond(
-              response,
-              200,
-              chatHistory(source, path, data, reader.workspace()),
-              html,
-            )
-          : respond(response, 404, m.chatNotFound);
-      }
-      return respond(
-        response,
-        200,
-        addHistoryLink(source, path, m.viewHistory, before),
-        html,
-      );
-    }
+    const index = (await this.#assets.page(path))?.body;
     return index
       ? respond(response, 200, index, html)
       : respond(
@@ -322,8 +293,13 @@ export class AdminServer {
         );
   }
 
-  async #api(url: URL, request: IncomingMessage, response: ServerResponse) {
-    const { reader } = this.#deps;
+  async #api(
+    url: URL,
+    role: 'owner' | 'viewer',
+    request: IncomingMessage,
+    response: ServerResponse,
+  ) {
+    const { develop, reader } = this.#deps;
     const query = url.searchParams;
     const now = this.#deps.now?.() ?? Date.now();
     const task = query.get('task');
@@ -338,6 +314,7 @@ export class AdminServer {
       case '/api/workspace':
         return json({
           ...reader.workspace(),
+          role,
           schedules: Boolean(reader.schedules),
           pendingApprovals: reader.pendingApprovals(now),
         });
@@ -394,6 +371,27 @@ export class AdminServer {
         if (trace) return json(trace);
         break;
       }
+      case '/api/runners':
+        if (develop) return json(develop.runners());
+        break;
+      case '/api/develop':
+        if (develop) return json(develop.overview(now));
+        break;
+      case '/api/develop/activity':
+        if (develop) return json(develop.activity(now));
+        break;
+      case '/api/develop/ticket': {
+        const id = positiveInt(query.get('id'));
+        if (!develop || id === undefined) break;
+        const result = develop.ticket(id, now);
+        if ('ticket' in result) return json(result);
+        return respond(
+          response,
+          404,
+          JSON.stringify({ error: 'notFound', ...result }),
+          jsonType,
+        );
+      }
       case '/api/tool-call': {
         const seq = positiveInt(query.get('seq'));
         const call = task && seq ? reader.toolCall(task, seq) : undefined;
@@ -402,5 +400,64 @@ export class AdminServer {
       }
     }
     return apiError(response, 404, 'notFound');
+  }
+
+  /**
+   * Runs an owner write from the development pages. Only the owner may write,
+   * and only with a JSON body; viewers get 403 before the body is read.
+   */
+  async #write(
+    path: string,
+    role: 'owner' | 'viewer',
+    request: IncomingMessage,
+    response: ServerResponse,
+  ) {
+    const { develop } = this.#deps;
+    if (role !== 'owner') return apiError(response, 403, 'forbidden');
+    if (!develop) return apiError(response, 404, 'notFound');
+    const body = await readJson(request);
+    if (!body.ok) return apiError(response, body.status, body.error);
+    const input = body.value as Record<string, unknown>;
+    const ticketId = Number.isSafeInteger(input.ticketId)
+      ? (input.ticketId as number)
+      : undefined;
+    let result: DevelopWriteResult | undefined;
+    if (path === '/api/develop/answer') {
+      const n = Number.isSafeInteger(input.n) ? (input.n as number) : undefined;
+      const answer = text(input.text, 2000);
+      if (
+        ticketId !== undefined &&
+        n !== undefined &&
+        (input.action === 'accept' ||
+          (input.action === 'change' && answer !== undefined))
+      )
+        result = await develop.answerQuestion({
+          ticketId,
+          n,
+          action: input.action,
+          ...(input.action === 'change' && { text: answer }),
+        });
+    } else if (path === '/api/develop/job-reply') {
+      const jobId = text(input.jobId, 200);
+      const reply = text(input.text, 4000);
+      if (jobId && reply)
+        result = await develop.replyJob({ jobId, text: reply });
+    } else {
+      const message = text(input.text, 4000);
+      if (ticketId !== undefined && message)
+        result = await develop.sendMessage({ ticketId, text: message });
+    }
+    if (!result) return apiError(response, 400, 'invalid');
+    if (result.ok)
+      return respond(response, 200, JSON.stringify({ ok: true }), jsonType);
+    respond(
+      response,
+      writeStatus[result.error] ?? 500,
+      JSON.stringify({
+        error: result.error,
+        ...(result.detail && { detail: result.detail }),
+      }),
+      jsonType,
+    );
   }
 }

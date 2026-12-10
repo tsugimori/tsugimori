@@ -1,4 +1,9 @@
-import type { AdminEvent, AdminReader } from '@tsugimori/plugin-sdk';
+import type {
+  AdminEvent,
+  AdminReader,
+  DevelopReader,
+  DevelopWriter,
+} from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -24,6 +29,54 @@ const tool = {
   startedAt: 1,
   status: 'error' as const,
 };
+
+/** A development data fake that records the writes it receives. */
+function developFake() {
+  const writes: unknown[] = [];
+  const develop: DevelopReader & DevelopWriter = {
+    runners: () => [
+      {
+        id: 'runner-a',
+        connected: true,
+        used: 1,
+        max: 2,
+        offlineSince: null,
+        revision: 'abc',
+      },
+    ],
+    overview: () => ({
+      tickets: [],
+      projects: [],
+      chats: [],
+      unticketedJobs: [],
+    }),
+    activity: () => ({ questions: [], jobs: [], deliveries: [], runners: [] }),
+    ticket: (id) =>
+      id === 60
+        ? {
+            ticket: {
+              id,
+              title: payload,
+            } as unknown as import('@tsugimori/plugin-sdk').DevelopTicketDetail,
+          }
+        : { missing: { latestId: 61 } },
+    async answerQuestion(input) {
+      writes.push(['answer', input]);
+      return input.n === 9 ? { ok: false, error: 'notOpen' } : { ok: true };
+    },
+    async replyJob(input) {
+      writes.push(['job', input]);
+      return input.jobId === 'gone'
+        ? { ok: false, error: 'offline', detail: 'runner-a' }
+        : { ok: true };
+    },
+    async sendMessage(input) {
+      writes.push(['message', input]);
+      return { ok: true };
+    },
+  };
+  return { develop, writes };
+}
 
 async function fixture(overrides: Partial<AdminReader> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tsugimori-web-'));
@@ -147,9 +200,11 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     },
     ...overrides,
   };
+  const { develop, writes } = developFake();
   const server = new AdminServer(
     {
       reader,
+      develop,
       uiDirectory: directory,
       pingMs: 25,
       ingress: {
@@ -180,6 +235,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
   return {
     url: `http://127.0.0.1:${port}`,
     port,
+    writes,
     directory,
     emit: (event: AdminEvent) => {
       for (const listener of listeners) listener(event);
@@ -335,10 +391,10 @@ test('error pages still render when the workspace locale cannot be read', async 
   assert.match(await page.text(), /An internal server error occurred\./);
 });
 
-test('offers the APIs before the UI is built and redirects bookmarked routes', async (t) => {
+test('offers the APIs before the UI is built', async (t) => {
   const f = await fixture();
   t.after(f.stop);
-  const index = await fetch(f.url + '/', { headers });
+  const index = await fetch(f.url + '/develop', { headers });
   assert.equal(index.status, 503);
   assert.match(
     await index.text(),
@@ -398,56 +454,12 @@ test('offers the APIs before the UI is built and redirects bookmarked routes', a
       .status,
     404,
   );
-  for (const [previous, next] of [
-    [
-      '/chat?adapter=telegram-main&id=room&before=12',
-      '/chat/telegram-main/room?before=12',
-    ],
-    ['/trace?task=task', '/task/task'],
-    ['/trace/t%2F1?before=12', '/task/t%2F1?before=12'],
-    ['/agents', '/#agents'],
-    ['/chats', '/chat'],
-    ['/approvals', '/ops'],
-    ['/schedules', '/ops'],
-  ]) {
-    const response = await fetch(f.url + previous, {
-      headers,
-      redirect: 'manual',
-    });
-    assert.equal(response.status, 302);
-    assert.equal(response.headers.get('location'), next);
-  }
-});
-
-test('chat history works through authorized links without JavaScript', async (t) => {
-  const f = await fixture();
-  t.after(f.stop);
-  await writeFile(
-    join(f.directory, 'index.html'),
-    '<!doctype html><html><body></body></html>',
-  );
-  await writeFile(
-    join(f.directory, 'files.json'),
-    JSON.stringify(['index.html']),
-  );
-  const url = f.url + '/chat/telegram-main/room/66';
-  const app = await fetch(url, { headers });
-  assert.match(await app.text(), /<noscript>.*view=history#newest/);
-  assert.equal((await fetch(url + '?view=history')).status, 403);
-
-  const newest = await fetch(url + '?view=history', { headers });
-  assert.equal(newest.status, 200);
-  assert.equal(newest.headers.get('cache-control'), 'no-store');
-  const html = await newest.text();
-  assert.doesNotMatch(html, /<(?:script|img)\b/i);
-  assert.match(html, /&lt;img/);
-  assert.match(html, /id="m-2"/);
-  assert.match(html, /view=history&amp;before=2#newest/);
-
-  const earlier = await fetch(url + '?view=history&before=2', { headers });
-  const earlierHtml = await earlier.text();
-  assert.match(earlierHtml, /id="m-1"/);
-  assert.match(earlierHtml, /已到最早的訊息/);
+  // Old console routes have no redirects; the new console shows its not-found page.
+  for (const path of ['/trace?task=task', '/agents', '/approvals'])
+    assert.equal(
+      (await fetch(f.url + path, { headers, redirect: 'manual' })).status,
+      503,
+    );
 });
 
 async function open(url: string, last?: string) {
@@ -715,4 +727,203 @@ test('a failed request passes its error to logError', async (t) => {
   );
   assert.equal(status, 500);
   assert.deepEqual(logged, [failure]);
+});
+
+const viewerHeaders = { 'X-Fixture-Identity': 'viewer' };
+
+test('the console root opens the development list and old pages get the console', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  await writeFile(join(f.directory, '200.html'), '<title>Admin SPA</title>');
+  await writeFile(
+    join(f.directory, 'files.json'),
+    JSON.stringify(['200.html']),
+  );
+  const root = await fetch(f.url + '/', { headers, redirect: 'manual' });
+  assert.equal(root.status, 302);
+  assert.equal(root.headers.get('location'), '/develop');
+  for (const path of [
+    '/develop',
+    '/develop/60',
+    '/tasks',
+    '/task/task',
+    '/chat/telegram-main/room',
+    '/ops',
+  ]) {
+    const page = await fetch(f.url + path, { headers: viewerHeaders });
+    assert.equal(page.status, 200, path);
+    assert.match(await page.text(), /Admin SPA/);
+  }
+});
+
+test('owners and viewers read the development APIs and the requester role', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const [who, role] of [
+    [headers, 'owner'],
+    [viewerHeaders, 'viewer'],
+  ] as const) {
+    const workspace = await (
+      await fetch(f.url + '/api/workspace', { headers: who })
+    ).json();
+    assert.equal(workspace.role, role);
+    assert.equal(workspace.timezone, 'Asia/Taipei');
+    for (const path of [
+      '/api/develop',
+      '/api/develop/activity',
+      '/api/runners',
+    ])
+      assert.equal((await fetch(f.url + path, { headers: who })).status, 200);
+    const ticket = await fetch(f.url + '/api/develop/ticket?id=60', {
+      headers: who,
+    });
+    assert.equal((await ticket.json()).ticket.title, payload);
+  }
+  const missing = await fetch(f.url + '/api/develop/ticket?id=7', { headers });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), {
+    error: 'notFound',
+    missing: { latestId: 61 },
+  });
+  assert.equal(
+    (await fetch(f.url + '/api/develop/ticket?id=x', { headers })).status,
+    404,
+  );
+  assert.equal((await fetch(f.url + '/api/develop')).status, 403);
+});
+
+function post(
+  url: string,
+  body: unknown,
+  who = headers,
+  type = 'application/json',
+) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { ...who, 'Content-Type': type },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+test('the owner writes from the development pages with JSON', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  const answer = await post(f.url + '/api/develop/answer', {
+    ticketId: 60,
+    n: 2,
+    action: 'change',
+    text: 'Use B',
+  });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), { ok: true });
+  const accept = await post(f.url + '/api/develop/answer', {
+    ticketId: 60,
+    n: 1,
+    action: 'accept',
+    text: 'ignored',
+  });
+  assert.equal(accept.status, 200);
+  const job = await post(f.url + '/api/develop/job-reply', {
+    jobId: 'job-1',
+    text: 'Option A',
+  });
+  assert.equal(job.status, 200);
+  const message = await post(f.url + '/api/develop/message', {
+    ticketId: 60,
+    text: 'Keep going',
+  });
+  assert.equal(message.status, 200);
+  assert.deepEqual(f.writes, [
+    ['answer', { ticketId: 60, n: 2, action: 'change', text: 'Use B' }],
+    ['answer', { ticketId: 60, n: 1, action: 'accept' }],
+    ['job', { jobId: 'job-1', text: 'Option A' }],
+    ['message', { ticketId: 60, text: 'Keep going' }],
+  ]);
+  const closed = await post(f.url + '/api/develop/answer', {
+    ticketId: 60,
+    n: 9,
+    action: 'accept',
+  });
+  assert.equal(closed.status, 409);
+  assert.deepEqual(await closed.json(), { error: 'notOpen' });
+  const offline = await post(f.url + '/api/develop/job-reply', {
+    jobId: 'gone',
+    text: 'x',
+  });
+  assert.equal(offline.status, 503);
+  assert.deepEqual(await offline.json(), {
+    error: 'offline',
+    detail: 'runner-a',
+  });
+});
+
+test('viewers cannot write, and writes take only JSON', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  const body = { ticketId: 60, text: 'hello' };
+  for (const path of [
+    '/api/develop/answer',
+    '/api/develop/job-reply',
+    '/api/develop/message',
+  ]) {
+    const viewer = await post(f.url + path, body, viewerHeaders);
+    assert.equal(viewer.status, 403, path);
+    assert.deepEqual(await viewer.json(), { error: 'forbidden' });
+    const anonymous = await post(f.url + path, body, {});
+    assert.equal(anonymous.status, 403, path);
+    const form = await post(
+      f.url + path,
+      'ticketId=60&text=hello',
+      headers,
+      'application/x-www-form-urlencoded',
+    );
+    assert.equal(form.status, 415, path);
+    const text = await post(f.url + path, 'hello', headers, 'text/plain');
+    assert.equal(text.status, 415, path);
+    const broken = await post(f.url + path, '{"ticketId":', headers);
+    assert.equal(broken.status, 400, path);
+    const list = await post(f.url + path, '[]', headers);
+    assert.equal(list.status, 400, path);
+    const read = await fetch(f.url + path, { headers });
+    assert.equal(read.status, 405, path);
+    assert.equal(read.headers.get('allow'), 'POST');
+  }
+  for (const invalid of [
+    { ticketId: 60, n: 1, action: 'change' },
+    { ticketId: 60, n: 1, action: 'reject' },
+    { ticketId: '60', n: 1, action: 'accept' },
+  ])
+    assert.equal(
+      (await post(f.url + '/api/develop/answer', invalid)).status,
+      400,
+    );
+  assert.equal(
+    (await post(f.url + '/api/develop/message', { ticketId: 60, text: ' ' }))
+      .status,
+    400,
+  );
+  const large = await post(f.url + '/api/develop/message', {
+    ticketId: 60,
+    text: 'x'.repeat(70_000),
+  });
+  assert.equal(large.status, 413);
+  assert.deepEqual(f.writes, []);
+});
+
+test('every route other than the development writes stays GET only', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const path of [
+    '/api/workspace',
+    '/api/develop',
+    '/api/develop/ticket?id=60',
+    '/api/tasks',
+    '/api/task?id=task',
+    '/api/chat?adapter=telegram-main&id=room',
+    '/develop',
+  ]) {
+    const response = await post(f.url + path, {});
+    assert.equal(response.status, 405, path);
+    assert.equal(response.headers.get('allow'), 'GET');
+  }
 });
