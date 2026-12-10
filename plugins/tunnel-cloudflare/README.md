@@ -112,6 +112,8 @@ If `objects.json` is lost, the provider creates a new marker. Rules that point a
 
 Stopping or updating the gateway only stops serving locally. Tunnel rules, DNS records, and Access applications stay in Cloudflare, so while the gateway is down its hostnames answer with a Cloudflare 502 error, still behind Access for restricted endpoints, and after the restart the same objects are claimed again without changes.
 
+If a restricted endpoint's Access application disappears and the provider cannot recreate it, the provider removes that hostname's own tunnel rule and DNS record so the hostname never reaches the tunnel without Access; the next retry rebuilds Access, then the rule, then the DNS record. When an Access application still covers the hostname, for example when only updating its policies failed or a create timed out after Cloudflare applied it, the rule and DNS record stay.
+
 Closing a publication, such as ending a handoff or closing a preview, removes its tunnel rule and DNS record. The Access application stays until its endpoint hostname is removed from configuration. At startup the provider removes its own rules, DNS records, and Access applications for hostnames that are no longer configured; this also removes named preview hostnames left from before a restart, and a preview opened again is published again.
 
 ## Check and retry
