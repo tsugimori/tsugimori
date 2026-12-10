@@ -277,6 +277,23 @@ fails still fails the commit or push.
 The gateway's `runner.git` message (from `/runner git`) changes `git` in `runner.json` and the identity of jobs that
 start afterwards.
 
+### Design artifacts
+
+Jobs run with `CLAUDE_CODE_ARTIFACT=1`, because `claude -p` leaves Claude Design artifacts off by default, so the lead
+has the `Artifact`, `ArtifactComments` and `ArtifactData` tools and the `/design` command. It publishes an artifact
+only when the request asks for a design:
+
+1. The design job publishes it with `/design` and reports its URL; the gateway agent stores the URL as the ticket's
+   `design` artifact and sends it to the owner.
+2. The owner comments on claude.ai and says when done. The gateway agent continues the job: the lead reads the
+   comments and the latest version itself, revises, and publishes to the same URL. Comments are not polled.
+3. When the design is final, the implementation job saves the artifact's source in the repository where its docs say
+   designs live, otherwise at `docs/design/<ticket>.html`, and builds from it.
+
+Artifacts need a claude.ai account login. With a setup token or API key the lead publishes nothing and its report says
+"Artifact cannot be published: the runner is not logged in with a claude.ai account"; the runner logs
+`runner.artifact_unavailable` when such a job starts. Any other failure to publish is reported with its error.
+
 ## Claude login
 
 On the gateway host the runner shares the gateway's own Claude login. Elsewhere a job needs a stored setup token, API

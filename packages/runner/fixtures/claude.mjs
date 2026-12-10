@@ -19,7 +19,13 @@ const prompt = readFileSync(0, 'utf8');
 const dir = process.env.TSUGIMORI_JOB_DIR;
 appendFileSync(
   join(dir, 'calls.jsonl'),
-  JSON.stringify({ args, prompt, tmpdir: process.env.TMPDIR }) + '\n',
+  JSON.stringify({
+    args,
+    artifact: process.env.CLAUDE_CODE_ARTIFACT,
+    token: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+    prompt,
+    tmpdir: process.env.TMPDIR,
+  }) + '\n',
 );
 const resume = args.indexOf('--resume');
 const session = resume >= 0 ? args[resume + 1] : 'session-1';

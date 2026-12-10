@@ -775,6 +775,67 @@ test('the change rules describe the lead role', async () => {
   );
 });
 
+test('the lead can publish design artifacts on a claude.ai login', async () => {
+  const logged: string[] = [];
+  const { job } = await started('PROGRESS design', 'job-artifacts', 'branch', {
+    log: (_level, event) => logged.push(event),
+  });
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const call = JSON.parse(
+    (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
+  ) as { artifact?: string };
+  assert.equal(call.artifact, '1');
+  const rules = await readFile(join(job.dir, 'rules.md'), 'utf8');
+  assert.match(rules, /only when the request asks for a design/);
+  assert.doesNotMatch(rules, /not logged in with a claude\.ai account/);
+  assert.ok(!logged.includes('runner.artifact_unavailable'));
+});
+
+test('a token login keeps its token and the lead reports that artifacts cannot be published', async () => {
+  const logged: { event: string; fields: Record<string, unknown> }[] = [];
+  const fixture = await runnerFixture();
+  const events: Event[] = [];
+  const deps = driverDeps(fixture, events, {
+    log: (_level, event, fields) => logged.push({ event, fields }),
+  });
+  const job = new ClaudeJob(
+    { ...deps, env: { ...deps.env, CLAUDE_CODE_OAUTH_TOKEN: 'tok-1' } },
+    ClaudeJob.newMeta(
+      dispatch(fixture.repo, 'job-token', 'PROGRESS design', 'branch'),
+      0,
+    ),
+  );
+  await job.save();
+  await job.start();
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const call = JSON.parse(
+    (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
+  ) as { token?: string };
+  // The login stays as it is: the token still reaches Claude Code.
+  assert.equal(call.token, 'tok-1');
+  const rules = await readFile(join(job.dir, 'rules.md'), 'utf8');
+  assert.match(
+    rules,
+    /Artifact cannot be published: the runner is not logged in with a claude\.ai account/,
+  );
+  assert.doesNotMatch(rules, /use `\/design`/);
+  assert.deepEqual(
+    logged.filter(({ event }) => event === 'runner.artifact_unavailable'),
+    [
+      {
+        event: 'runner.artifact_unavailable',
+        fields: { jobId: job.id, reason: 'not_claude_ai_login' },
+      },
+    ],
+  );
+});
+
 test('the test tail comes from the Tests heading', () => {
   assert.equal(
     testTail('Done.\n\n## Tests\nok 1\nok 2\n\n## Left\nnothing'),
