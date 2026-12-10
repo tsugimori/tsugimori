@@ -126,7 +126,9 @@ test('agent files changed by two parallel tasks are recorded as overlaps', async
   await writeFile(join(workdir, 'notes.txt'), 'start');
   writes.start('a', chat, Promise.resolve(workdir), []);
   writes.start('b', chat, Promise.resolve(workdir), ['a']);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Both tasks share the record taken when task b started next to task a.
+  await writes.baseline('b');
+  await writes.baseline('a');
   await writeFile(join(workdir, 'notes.txt'), 'changed by a and b, longer');
   await writeFile(join(workdir, 'rules', 'style.md'), 'guarded, not compared');
   assert.deepEqual(await writes.finish('a'), []);
@@ -149,6 +151,30 @@ test('agent files changed by two parallel tasks are recorded as overlaps', async
         paths: 'notes.txt',
       },
     },
+  ]);
+});
+
+test('a parallel task waits for the record of the chat files, a lone task does not', async (t) => {
+  const { workdir, writes } = await setup(t);
+  const opened = Promise.withResolvers<string>();
+  writes.start('a', chat, Promise.resolve(workdir), []);
+  writes.start('b', chat, opened.promise, ['a']);
+  // A lone task records nothing, so it does not wait even for its directory.
+  const never = new Promise<string>(() => {});
+  writes.start('c', { ...chat, chatId: 'other' }, never, []);
+  await writes.baseline('c');
+  await writes.baseline('untracked');
+  let recorded = false;
+  const waiting = writes.baseline('b').then(() => (recorded = true));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(recorded, false);
+  opened.resolve(workdir);
+  await waiting;
+  // An edit made once the record exists counts as the task's own.
+  await writeFile(join(workdir, 'notes.txt'), 'by b');
+  assert.deepEqual(await writes.finish('a'), []);
+  assert.deepEqual(await writes.finish('b'), [
+    { otherTaskId: 'a', count: 1, paths: ['notes.txt'] },
   ]);
 });
 

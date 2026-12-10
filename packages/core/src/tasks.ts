@@ -234,7 +234,7 @@ interface TaskDependencies {
         address: { chatId: string; threadId?: string };
       }
     | undefined;
-  parallelWrites: Pick<ParallelWrites, 'finish' | 'saw' | 'start'>;
+  parallelWrites: Pick<ParallelWrites, 'baseline' | 'finish' | 'saw' | 'start'>;
   /**
    * For a ticket work chat: its origin platform chat, if any, whose rules,
    * skills and agent settings apply, and the platform a turn on `adapter`
@@ -4679,6 +4679,9 @@ export class Tasks {
         contextSession === undefined,
         seenImages,
       );
+      // The overlap check's record of the chat files must precede the
+      // agent's edits; it is usually done while the context was built.
+      await this.#deps.parallelWrites.baseline(work.id);
       const endAgent = recorder.timing('agentMs');
       // Resuming at a checkpoint continues in a copy and leaves the session as it was.
       const resumeAt =

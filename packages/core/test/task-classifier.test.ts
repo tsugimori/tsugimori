@@ -351,17 +351,17 @@ test(
     await f.platform.emit(inbound('first', 'first'));
     await started.promise;
     await f.platform.emit(inbound('second', 'second, a longer request'));
-    await until(t, () =>
-      f.platform.sent.some(({ text }) => text?.startsWith('Reply second')),
-    );
-    release.resolve();
-    await f.gateway.idle();
     const task = (messageId: string) =>
       f.store
         .listChatTasks(chat)
         .find(({ sourceMessageId }) => sourceMessageId === messageId)!;
     const outcome = (messageId: string) =>
       f.store.getTaskExecution(task(messageId).id)?.outcome;
+    // The reply is sent before the task ends, so wait for its recorded
+    // outcome to make the first task the later one to end.
+    await until(t, () => outcome('second') !== undefined);
+    release.resolve();
+    await f.gateway.idle();
     assert.deepEqual(outcome('first')?.fileOverlaps, [
       { otherTaskId: task('second').id, count: 1, paths: ['notes.txt'] },
     ]);
