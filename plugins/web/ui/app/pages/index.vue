@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The server redirects / to /develop; this covers client-side navigation.
-onMounted(() => void navigateTo('/develop', { replace: true }));
+// The server redirects / to /overview; this covers client-side navigation.
+onMounted(() => void navigateTo('/overview', { replace: true }));
 </script>
 
 <template>

@@ -179,7 +179,7 @@ The `/review` instructions and the `rules.write` and `workspace.edit` tool descr
 4. Make it readable to someone who has not seen the conversation.
 5. Name other situations it also covers and replies it could make worse.
 
-A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, is recorded like any other task, and `/api/task` returns it (the admin console has no task pages until #103 rebuilds them).
+A review does not read another person's personal memory. When you review a task someone else triggered, that person's and other people's personal memory entries, and memory tool calls about them, are withheld from the record, and memory tools in the review return only chat-level notes, global notes and your own entries. The review's own task, with its full input, tool calls, trace and any error, is recorded like any other task, and `/api/task` returns it; the [admin console](../plugins/web/README.md) shows it on the task page `/task/<id>`.
 
 ## Use incognito mode
 

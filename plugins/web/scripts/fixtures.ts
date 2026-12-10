@@ -342,9 +342,54 @@ const overview: AdminOverview = {
         state: 'published',
         url: 'https://console.example.test',
       },
+      {
+        name: 'docs',
+        audience: 'public',
+        allow: [],
+        state: 'failed',
+        url: 'https://docs.example.test/',
+        reason: 'Cloudflare Tunnel 沒有正常運作，訪客暫時連不到',
+        reasonCode: 'tunnel_unhealthy',
+      },
+      { name: 'feed', allow: [], state: 'unconfigured' },
     ],
-    probe: { state: 'ok', baseUrl: 'https://hooks.example.test' },
+    probe: {
+      state: 'ok',
+      baseUrl: 'https://hooks.example.test',
+      checkedAt: new Date(now - 12_000).toISOString(),
+    },
+    checks: Array.from({ length: 14 }, (_, index) => ({
+      id: 'check-' + index,
+      title: 'Check ' + index,
+      detail: index === 3 ? 'Podman is not installed.' : 'OK',
+      status: index === 3 ? ('fail' as const) : ('ok' as const),
+      localized:
+        index === 3
+          ? {
+              'zh-TW': {
+                title: '沙箱',
+                detail: '沒有安裝 Podman。',
+                hint: '安裝 Podman 後重新啟動閘道器。',
+              },
+            }
+          : undefined,
+      fix:
+        index === 3
+          ? { command: ['apt', 'install', 'podman'], sudo: true }
+          : undefined,
+    })),
   },
+  platforms: [
+    { id: 'telegram', kind: 'telegram', state: 'running', login: 'signed-in' },
+    {
+      id: 'line',
+      kind: 'line',
+      state: 'unavailable',
+      login: 'required',
+      failure:
+        'LINE 存取權杖無效或已過期，請重新設定 channel access token。\n    at verifyToken (line.ts:88)',
+    },
+  ],
   records: {
     bytes: 432_223_400,
     maxBytes: 1_073_741_824,
@@ -352,6 +397,7 @@ const overview: AdminOverview = {
   },
   chats: [chat, dm],
   totals: { chats: 2, failedToday: 1, pendingApprovals: 1, tasksToday: 42 },
+  jobs: { running: 2, queued: 1 },
 };
 const trace: AdminTrace = {
   chat,
@@ -544,12 +590,81 @@ const mainConversation: AdminConversation = {
     },
   ].sort((a, b) => b.seq - a.seq),
 };
-const allTasks = [...mainConversation.tasks, ...moreTasks];
+const silentTask: AdminTask = {
+  ...complete,
+  adapterId: dm.adapterId,
+  chatId: dm.chatId,
+  id: 'fixture-sticker',
+  status: 'completed',
+  silent: true,
+  sourceSeq: 52,
+  createdAt: now - 16 * minute,
+  startedAt: now - 16 * minute + 200,
+  finishedAt: now - 16 * minute + 3900,
+  inputTokens: 24_310,
+  outputTokens: 96,
+  cachedInputTokens: 22_365,
+  cacheWriteTokens: 1945,
+  contextTokens: 24_310,
+  agentRuns: undefined,
+  tools: [],
+};
+const prunedTask: AdminTask = {
+  ...complete,
+  id: 'fixture-pruned',
+  status: 'sent',
+  createdAt: now - 9 * 86_400_000,
+  startedAt: now - 9 * 86_400_000 + 300,
+  finishedAt: now - 9 * 86_400_000 + 18_000,
+  tools: complete.tools.map((tool) => ({
+    ...tool,
+    startedAt: tool.startedAt - 9 * 86_400_000 + 4 * minute + 42_000,
+    endedAt:
+      tool.endedAt === null
+        ? null
+        : tool.endedAt - 9 * 86_400_000 + 4 * minute + 42_000,
+    args: null,
+    result: null,
+    argsPreview: undefined,
+  })),
+};
+const queuedTask: AdminTask = {
+  ...task,
+  id: 'fixture-queued',
+  status: 'queued',
+  createdAt: now - 14_000,
+  startedAt: null,
+  finishedAt: null,
+  inputTokens: undefined,
+  outputTokens: undefined,
+  tools: [],
+};
+const memoryTask: AdminTask = {
+  ...complete,
+  id: 'fixture-memory',
+  purpose: 'memory',
+  sourceSeq: null,
+  createdAt: now - 70 * minute,
+  startedAt: now - 70 * minute + 100,
+  finishedAt: now - 70 * minute + 64_000,
+  status: 'completed',
+  tools: [],
+};
+const allTasks = [
+  ...mainConversation.tasks,
+  queuedTask,
+  ...moreTasks,
+  silentTask,
+  memoryTask,
+  prunedTask,
+];
 function record(current: AdminTask): AdminTaskRecord {
   const start = current.startedAt ?? current.createdAt;
   const isComplete = current.id === complete.id;
   return {
     task: current,
+    tickets: isComplete ? [{ id: 60, title: '時間軸改用事件表儲存' }] : [],
+    pruned: current.id === 'fixture-pruned',
     trigger: {
       adapterId: current.adapterId,
       chatId: current.chatId,
@@ -675,6 +790,39 @@ function record(current: AdminTask): AdminTaskRecord {
               },
             },
             {
+              kind: 'progress' as const,
+              at: start + 20_000,
+              seq: 13,
+              data: { messageId: '88413', text: '正在整理健康檢查紀錄…' },
+            },
+            ...(
+              [
+                ['GET', 'status.example.test/health', 200, 48_200, 'none'],
+                [
+                  'GET',
+                  'status.example.test/assets/app.js',
+                  200,
+                  212_400,
+                  'none',
+                ],
+                ['GET', 'fonts.example.net/inter.woff2', 200, 22_100, 'yellow'],
+                ['POST', 'collector.example.net/v1/events', null, 0, 'red'],
+              ] as const
+            ).map(([method, destination, status, bytes, flag], index) => ({
+              kind: 'browser-egress' as const,
+              at: start + 9000 + index * 400,
+              seq: 20 + index,
+              data: {
+                method,
+                destination,
+                status,
+                responseBytes: bytes,
+                origin: index ? 'https://status.example.test' : null,
+                route: 'direct',
+                flag,
+              },
+            })),
+            {
               kind: 'text' as const,
               at: start + 40_250,
               seq: 12,
@@ -682,24 +830,73 @@ function record(current: AdminTask): AdminTaskRecord {
             },
           ]
         : []),
+      ...(current.id === 'fixture-failed'
+        ? [
+            {
+              kind: 'retry' as const,
+              at: start + 1500,
+              seq: 30,
+              data: {
+                attempt: 1,
+                code: 'rate_limit',
+                delayMs: 2000,
+                message: '代理服務達到速率上限',
+                detail:
+                  'RateLimitError: 429 Too Many Requests\n    at send (client.ts:41)',
+              },
+            },
+            {
+              kind: 'rerun' as const,
+              at: start + 3600,
+              seq: 31,
+              data: {
+                attempt: 2,
+                reason: 'source_edited' as const,
+                summary: '先前的嘗試已讀取設定檔，沒有改動任何檔案。',
+              },
+            },
+            {
+              kind: 'error' as const,
+              at: start + 5900,
+              seq: 32,
+              data: {
+                stage: 'delivery' as const,
+                code: 'rate_limit',
+                message: 'retry after 31 s',
+                detail:
+                  'DeliveryError: rate limit\n    at deliver (delivery.ts:120)\nCaused by: HTTP 429',
+              },
+            },
+          ]
+        : []),
     ],
     output: isComplete ? output : null,
-    outcome: isComplete
-      ? {
-          kind: 'delivered',
-          delivery: {
-            adapterId: current.adapterId,
-            parts: [{ messageId: '88415', ok: true }],
+    outcome:
+      isComplete || current.id === 'fixture-pruned'
+        ? {
+            kind: 'delivered',
+            delivery: {
+              adapterId: current.adapterId,
+              parts: [{ messageId: '88415', ok: true }],
+            },
+          }
+        : {
+            kind: current.silent
+              ? 'silent'
+              : current.error
+                ? 'failed'
+                : 'cancelled',
+            ...(current.error && {
+              error: {
+                stage: 'delivery' as const,
+                code: 'rate_limit',
+                message: current.error,
+                detail:
+                  'DeliveryError: rate limit\n    at deliver (delivery.ts:120)\nCaused by: HTTP 429',
+              },
+            }),
+            silentReason: current.silent ? '只是貼圖，沒有問題' : undefined,
           },
-        }
-      : {
-          kind: current.silent
-            ? 'silent'
-            : current.error
-              ? 'failed'
-              : 'cancelled',
-          silentReason: current.silent ? 'NO_REPLY' : undefined,
-        },
     supplements: isComplete
       ? [{ at: start + 27_000, afterEventSeq: 3, messageId: '88412' }]
       : [],
@@ -742,14 +939,20 @@ const summaries = allTasks.map((current, index): AdminTaskSummary => {
     inputTokens: current.inputTokens ?? null,
     outputTokens: current.outputTokens ?? null,
     silent: current.silent ?? false,
+    purpose: current.purpose ?? null,
     toolCount: current.tools.length,
     triggerReason:
-      index % 3 === 0
-        ? ('mention' as const)
-        : index % 3 === 1
-          ? ('reply-to-bot' as const)
-          : ('dm-owner' as const),
-    triggerText: source?.text ?? room.preview?.text ?? null,
+      current.purpose === 'memory'
+        ? null
+        : index % 3 === 0
+          ? ('mention' as const)
+          : index % 3 === 1
+            ? ('reply-to-bot' as const)
+            : ('dm-owner' as const),
+    triggerText:
+      current.purpose === 'memory'
+        ? null
+        : (source?.text ?? room.preview?.text ?? null),
   };
 });
 
@@ -829,7 +1032,9 @@ export function createFixtureReader(empty = false) {
         chats,
         totals: empty
           ? { chats: 0, failedToday: 0, pendingApprovals: 0, tasksToday: 0 }
-          : { ...overview.totals, chats: chats.length },
+          : // The overview lists at most 200 chats; the total counts all of them.
+            { ...overview.totals, chats: chats.length + (agent ? 0 : 214) },
+        jobs: empty ? { running: 0, queued: 0 } : overview.jobs,
       };
     },
     pendingApprovals: () => (empty ? 0 : 1),
@@ -844,7 +1049,21 @@ export function createFixtureReader(empty = false) {
       const current = empty
         ? undefined
         : allTasks.find((item) => item.id === id);
-      return current ? record(current) : undefined;
+      if (!current) return;
+      const full = record(current);
+      // Record retention removed the input, output, log and tool details.
+      return current.id === prunedTask.id
+        ? {
+            ...full,
+            events: [],
+            output: null,
+            cliAdditions: undefined,
+            context: full.context.map((block) => ({
+              ...block,
+              text: undefined,
+            })),
+          }
+        : full;
     },
     tasks: (filter) =>
       empty

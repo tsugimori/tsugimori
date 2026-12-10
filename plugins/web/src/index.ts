@@ -279,7 +279,7 @@ export class AdminServer {
       return respond(response, 200, asset.body, asset.type, asset.cache);
     }
     if (path === '/') {
-      response.setHeader('Location', '/develop');
+      response.setHeader('Location', '/overview');
       return respond(response, 302, '');
     }
     const index = (await this.#assets.page(path))?.body;
