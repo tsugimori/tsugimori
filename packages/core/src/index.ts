@@ -867,6 +867,7 @@ export class Gateway {
         }),
       auth: this.#auth,
       supplementJob: (id, text, data) => this.#jobs.supplement(id, text, data),
+      jobStep: (job) => this.#jobs.latestStep(job),
       pauseJob: (id, reason) => this.#jobs.pause(id, reason),
       invalidateSessions: (chat) => this.#tasks.invalidateSession(chat),
       config: () => this.#runtime.config,

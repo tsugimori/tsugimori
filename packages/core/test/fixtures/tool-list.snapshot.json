@@ -1014,7 +1014,7 @@
     },
     {
       "name": "job.list",
-      "description": "List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
+      "description": "List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
       "schema": {
         "type": "object",
         "additionalProperties": false,

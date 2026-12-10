@@ -216,8 +216,11 @@ The owner's agent can say what a running job is doing without another call:
 
 - `job.list` gives each unfinished runner job its last progress line as `lastProgress`: `text`, on one line and cut to
   120 characters, and `minutesAgo`, whole minutes since the gateway received it. A job without progress yet, or a
-  finished one, has none. The [ticket state](tickets.md#ticket-state)'s `runningJobs` carry the same `lastProgress`,
-  one short entry per job.
+  finished one, has none. While the lead waits on its subagents, that is, a running subagent had a line after the
+  lead's last progress line, `lastProgress` shows the subagent with the newest line instead, with `by: subagent`: its
+  task, then its open tool, else its latest output line (`Review the chat page: corepack pnpm test:related`), cut to
+  120 characters, and the minutes since its last line. The [ticket state](tickets.md#ticket-state)'s `runningJobs`
+  carry the same `lastProgress`, one short entry per job.
 - `job.get` adds `subagents` while the lead has subagents running: for each, `task` (the description the lead gave
   it), `tool` (its open tool call: a shell command's first line, else the tool's name), `output` (the last line of its
   latest text or tool result) and `noActivityFor` (time since its last line). A subagent that ended is not listed.
