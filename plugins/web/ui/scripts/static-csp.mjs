@@ -40,14 +40,7 @@ export async function assertStaticCsp(directory) {
       );
     }
   }
-  for (const route of [
-    'index.html',
-    '200.html',
-    'tasks/index.html',
-    'task/index.html',
-    'chat/index.html',
-    'ops/index.html',
-  ]) {
+  for (const route of ['index.html', '200.html', 'develop/index.html']) {
     assert.ok(allowed.has(route), 'Missing console page ' + route);
     const html = await readFile(join(directory, route), 'utf8');
     assert.match(html, /<head>[^]*<script src="\/theme\.js"><\/script>/, route);

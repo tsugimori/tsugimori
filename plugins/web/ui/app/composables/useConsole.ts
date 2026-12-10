@@ -1,111 +1,48 @@
-import type { AdminEvent, AdminWorkspace } from '@tsugimori/plugin-sdk';
+import type { AdminWorkspace } from '@tsugimori/plugin-sdk';
 
-import { ApiError, fetchData } from '../lib/api.ts';
-import { i18n } from '../lib/i18n.ts';
+import { getJson } from '../lib/api.ts';
+import { messages } from '../lib/i18n.ts';
 
-export type ConsoleEvent =
-  Exclude<AdminEvent, { kind: 'reload' }> | { kind: 'reset' };
+export type Workspace = AdminWorkspace & { role?: 'owner' | 'viewer' };
 
+/**
+ * Shared console state: the workspace (locale, time zone, the requester's
+ * role), its message catalog, a clock, and a counter that rises with each
+ * task event so pages can reload their data.
+ */
 export function useConsole() {
-  const workspace = useState<AdminWorkspace>('workspace', () => ({
+  const workspace = useState<Workspace>('workspace', () => ({
     locale: 'en',
     timezone: 'UTC',
   }));
-  const connection = useState<'live' | 'reconnecting' | 'offline'>(
-    'connection',
-    () => 'reconnecting',
-  );
-  const updated = useState<number | null>('updated', () => null);
-  const event = useState<{ signal: ConsoleEvent } | null>('event', () => null);
   const now = useState<number>('clock', () => 0);
+  const taskEvents = useState<number>('task-events', () => 0);
+  const m = computed(() => messages(workspace.value.locale));
+  const owner = computed(() => workspace.value.role === 'owner');
   const locale = computed(() => workspace.value.locale);
-  const m = computed(() => i18n(locale.value));
-  const t = (en: string, zh: string) => (locale.value === 'zh-TW' ? zh : en);
-  return { connection, event, locale, m, now, t, updated, workspace };
+  const zone = computed(() => workspace.value.timezone);
+  /** A chat platform's name for display; "the chat" when unknown. */
+  const platform = (name: string | null | undefined) =>
+    name || m.value.chatFallback;
+  return { locale, m, now, owner, platform, taskEvents, workspace, zone };
 }
 
-export function useConsoleQuery<T>(
-  path: () => string | undefined,
-  live?: (event: ConsoleEvent) => boolean,
-) {
-  const data = shallowRef<T>();
-  const error = ref<string>();
-  const pending = ref(true);
-  const { event } = useConsole();
-  let request: AbortController | undefined;
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+let started = false;
 
-  async function refresh(reset = false) {
-    request?.abort();
-    const resource = path();
-    if (reset) data.value = undefined;
-    error.value = undefined;
-    if (resource === undefined) {
-      pending.value = false;
-      return;
-    }
-    const controller = new AbortController();
-    request = controller;
-    pending.value = true;
-    try {
-      const result = await fetchData<T>(resource, controller.signal);
-      if (!controller.signal.aborted) data.value = result;
-    } catch (cause) {
-      if (!controller.signal.aborted)
-        error.value = cause instanceof ApiError ? cause.key : 'internal';
-    } finally {
-      if (!controller.signal.aborted) pending.value = false;
-    }
-  }
-
-  onMounted(() => void refresh(true));
-  watch(path, () => void refresh(true));
-  if (live) {
-    watch(event, (change) => {
-      if (!change || (change.signal.kind !== 'reset' && !live(change.signal)))
-        return;
-      refreshTimer ??= setTimeout(() => {
-        refreshTimer = undefined;
-        void refresh();
-      }, 200);
-    });
-  }
-  onBeforeUnmount(() => {
-    request?.abort();
-    clearTimeout(refreshTimer);
-  });
-  return { data, error, pending, refresh };
-}
-
-export function useFragment(ready: () => boolean) {
-  const route = useRoute();
-  watch(
-    [() => route.hash, ready],
-    async ([hash, available], _, cleanup) => {
-      if (!hash || !available) return;
-      let stale = false;
-      let target: HTMLElement | null = null;
-      cleanup(() => {
-        stale = true;
-        target?.classList.remove('fragment-target');
-      });
-      await nextTick();
-      if (stale) return;
-      try {
-        target = document.getElementById(decodeURIComponent(hash.slice(1)));
-        if (!target) return;
-        for (
-          let node: HTMLElement | null = target;
-          node;
-          node = node.parentElement
-        )
-          if (node instanceof HTMLDetailsElement) node.open = true;
-        target.classList.add('fragment-target');
-        target.scrollIntoView({ block: 'start' });
-      } catch (error) {
-        if (!(error instanceof URIError)) throw error;
-      }
-    },
-    { flush: 'post', immediate: true },
-  );
+/** Starts the clock, loads the workspace and listens for task events, once. */
+export function startConsole() {
+  const { now, taskEvents, workspace } = useConsole();
+  if (started || import.meta.server) return;
+  started = true;
+  now.value = Date.now();
+  setInterval(() => (now.value = Date.now()), 15_000);
+  void getJson<Workspace>('/api/workspace')
+    .then((value) => (workspace.value = value))
+    .catch((error: unknown) =>
+      console.warn('Console workspace request failed', error),
+    );
+  const source = new EventSource('/api/events');
+  // A reconnect may have missed events, so it counts as one.
+  for (const kind of ['task', 'reset'])
+    source.addEventListener(kind, () => taskEvents.value++);
 }

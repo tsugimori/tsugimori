@@ -1,10 +1,16 @@
 <script setup lang="ts">
 const { m } = useConsole();
+useHead({ title: () => m.value.notFoundPage.title });
 </script>
 
 <template>
-  <div class="page-head">
-    <h1>{{ m.notFound }}</h1>
-    <NuxtLink class="section-link" to="/">{{ m.overview }}</NuxtLink>
+  <div class="card">
+    <div class="empty">
+      <strong>{{ m.notFoundPage.title }}</strong>
+      <p>{{ m.notFoundPage.body }}</p>
+      <div class="actions">
+        <NuxtLink to="/develop">{{ m.notFoundPage.back }}</NuxtLink>
+      </div>
+    </div>
   </div>
 </template>
