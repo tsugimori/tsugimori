@@ -795,7 +795,7 @@ test('owners and viewers read the development APIs and the requester role', asyn
 function post(
   url: string,
   body: unknown,
-  who = headers,
+  who: Record<string, string> = headers,
   type = 'application/json',
 ) {
   return fetch(url, {
