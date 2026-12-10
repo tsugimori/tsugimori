@@ -52,7 +52,23 @@ const result = (text, isError = false) =>
     session_id: session,
   });
 
-if (prompt.includes('ASK')) {
+if (prompt.includes('PAUSE')) {
+  // Works until the job's pause file appears, as the tool hook would refuse
+  // its next call, and ends the turn; PAUSEASK asks its own question first.
+  say('Starting the change', true);
+  writeFileSync('wip.txt', 'work in progress\n');
+  while (!existsSync(join(dir, 'pause'))) execFileSync('sleep', ['0.05']);
+  if (prompt.includes('PAUSEASK'))
+    appendFileSync(
+      join(dir, 'mcp.jsonl'),
+      JSON.stringify({
+        tool: 'ask',
+        question: 'Which colour?',
+        at: Date.now(),
+      }) + '\n',
+    );
+  result('Stopped where the pause found me.');
+} else if (prompt.includes('ASK')) {
   say('Need a decision', true);
   appendFileSync(
     join(dir, 'mcp.jsonl'),

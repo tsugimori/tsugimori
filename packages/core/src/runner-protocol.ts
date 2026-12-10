@@ -6,11 +6,14 @@
 
 /**
  * Bumped whenever a message changes incompatibly or a new request is added.
- * 2 added `runner.exec`; the gateway refuses it on an older runner.
+ * 2 added `runner.exec`; the gateway refuses it on an older runner. 3 added
+ * `job.pause`.
  */
-export const runnerProtocol = 2;
+export const runnerProtocol = 3;
 /** The first protocol whose runners answer `runner.exec`. */
 export const runnerExecProtocol = 2;
+/** The first protocol whose runners answer `job.pause`. */
+export const runnerPauseProtocol = 3;
 /** The oldest runner protocol the gateway still accepts. */
 export const minRunnerProtocol = 1;
 
@@ -523,6 +526,19 @@ export type GatewayMessage =
       reason: 'runner_removed' | 'superseded' | 'timeout' | 'user';
       requestId: string;
       type: 'job.cancel';
+    }
+  /**
+   * Pauses a running job at its lead's next safe point: the lead's next tool
+   * call is refused with `reason`, and when its turn ends the job waits for
+   * an answer (`job.question` with `reason` as the question, unless the lead
+   * asked one itself), keeping its branch and working tree. Answered with
+   * `done` once the pause is set; a job that is not running ignores it.
+   */
+  | {
+      jobId: string;
+      reason: string;
+      requestId: string;
+      type: 'job.pause';
     }
   | {
       jobId: string;

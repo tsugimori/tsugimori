@@ -652,6 +652,12 @@ export class RunnerLoop {
           this.#send({ type: 'done', requestId: message.requestId });
           if (job) await job.cancel(message.reason);
         });
+      case 'job.pause':
+        // A job this runner does not have is not running here: ignored too.
+        return this.#command(message, async () => {
+          await this.#jobs.get(message.jobId)?.pause(message.reason);
+          this.#send({ type: 'done', requestId: message.requestId });
+        });
       case 'job.diff':
         return this.#command(message, () => this.#diff(message));
       case 'runner.exec':

@@ -1,8 +1,16 @@
 import type { RunnerDispatch } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { access, appendFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  access,
+  appendFile,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 
@@ -13,6 +21,8 @@ import {
   driverLimits,
   isFinalState,
   jobReport,
+  leadSettings,
+  pauseInstruction,
   testTail,
 } from '../src/driver-claude.ts';
 import { mirrorPath, salvageRef } from '../src/git.ts';
@@ -521,6 +531,149 @@ test('cancelling a job that waits for an answer finishes it as cancelled', async
   const result = events.at(-1);
   assert.equal(result?.type === 'job.result' && result.status, 'cancelled');
   await assert.rejects(job.reply('any', 'blue'), /not waiting/);
+});
+
+/** Settings and hook command of the lead's turns, from the fake's calls. */
+async function turnSettings(dir: string) {
+  return (await readFile(join(dir, 'calls.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const { args } = JSON.parse(line) as { args: string[] };
+      return JSON.parse(args[args.indexOf('--settings') + 1]!) as {
+        hooks: {
+          PreToolUse: { hooks: { command: string }[]; matcher: string }[];
+        };
+      };
+    });
+}
+
+/** A job whose lead works until it is paused with `reason`. */
+async function pausedJob(name: string, prompt = 'PAUSE now') {
+  const run = await started(prompt, name);
+  await until(() =>
+    access(join(run.job.meta.tree!, 'wip.txt')).then(
+      () => true,
+      () => false,
+    ),
+  );
+  await run.job.pause('Fix the general case, not only this one.');
+  return run;
+}
+
+test('the pause hook blocks a tool call only while the pause file exists', async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsugimori pause '"));
+  const [hook] = leadSettings(dir).hooks.PreToolUse;
+  assert.equal(hook!.matcher, '*');
+  // Claude Code runs a hook command with `sh -c`; bash runs it the same.
+  const run = (shell: string) =>
+    spawnSync(shell, ['-c', hook!.hooks[0]!.command], {
+      input: '{"tool_name":"Bash"}',
+      encoding: 'utf8',
+    });
+  for (const shell of ['sh', 'bash']) {
+    const free = run(shell);
+    assert.equal(free.status, 0);
+    assert.equal(free.stderr, '');
+  }
+  await writeFile(join(dir, 'pause'), 'Fix the general case.');
+  for (const shell of ['sh', 'bash']) {
+    const blocked = run(shell);
+    assert.equal(blocked.status, 2);
+    assert.equal(blocked.stdout, '');
+    assert.equal(
+      blocked.stderr,
+      `Fix the general case.\n${pauseInstruction}\n`,
+    );
+  }
+});
+
+test('pausing a running job sets the pause file its turns’ tool hook checks', async () => {
+  const { job } = await pausedJob('job-pause-hook');
+  assert.equal(
+    await readFile(join(job.dir, 'pause'), 'utf8'),
+    'Fix the general case, not only this one.',
+  );
+  assert.equal(job.meta.pause, 'Fix the general case, not only this one.');
+  const [settings] = await turnSettings(job.dir);
+  assert.deepEqual(settings!.hooks, leadSettings(job.dir).hooks);
+  await job.cancel('user');
+});
+
+test('a paused turn waits for input with the reason, keeping the tree and pushing nothing, also after a restart', async () => {
+  const { fixture, events, job } = await pausedJob('job-pause-end');
+  // The runner restarts while the pause is pending.
+  const loaded = await ClaudeJob.load(driverDeps(fixture, events), job.id);
+  assert.equal(loaded.meta.pause, 'Fix the general case, not only this one.');
+  await until(
+    () => loaded.meta.state === 'waiting_input',
+    () => loaded.poll(),
+  );
+  const question = events.find((event) => event.type === 'job.question');
+  assert.ok(question?.type === 'job.question');
+  assert.equal(question.text, 'Fix the general case, not only this one.');
+  assert.equal(question.questionId, 'pause-1');
+  assert.ok(!types(events).includes('job.result'));
+  assert.equal(
+    await readFile(join(loaded.meta.tree!, 'wip.txt'), 'utf8'),
+    'work in progress\n',
+  );
+  assert.throws(() => originHead(fixture.origin, loaded.meta.dispatch.branch!));
+  await loaded.cancel('user');
+});
+
+test('a question the paused lead asked itself wins over the pause reason', async () => {
+  const { events, job } = await pausedJob('job-pause-ask', 'PAUSEASK now');
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  const question = events.find((event) => event.type === 'job.question');
+  assert.ok(question?.type === 'job.question');
+  assert.equal(question.text, 'Which colour?');
+  assert.notEqual(question.questionId, 'pause-1');
+  await job.cancel('user');
+});
+
+test('the reply to a paused job lifts the pause and starts the next turn', async () => {
+  const { events, job } = await pausedJob('job-pause-reply');
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  await job.reply('pause-1', 'Go on with the general fix');
+  assert.equal(job.meta.pause, undefined);
+  await assert.rejects(access(join(job.dir, 'pause')));
+  assert.equal(job.meta.turn, 2);
+  await until(
+    () => job.meta.state === 'done',
+    () => job.poll(),
+  );
+  const result = events.at(-1);
+  assert.equal(result?.type === 'job.result' && result.status, 'done');
+  const calls = (await readFile(join(job.dir, 'calls.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { args: string[]; prompt: string });
+  assert.equal(calls[1]!.prompt, 'Go on with the general fix');
+  assert.ok(calls[1]!.args.includes('--resume'));
+});
+
+test('pausing a job that is not running is ignored', async () => {
+  const { events, job } = await started('ASK first', 'job-pause-waiting');
+  await until(
+    () => job.meta.state === 'waiting_input',
+    () => job.poll(),
+  );
+  await job.pause('Too late');
+  assert.equal(job.meta.pause, undefined);
+  await assert.rejects(access(join(job.dir, 'pause')));
+  assert.equal(job.meta.state, 'waiting_input');
+  assert.equal(
+    types(events).filter((type) => type === 'job.question').length,
+    1,
+  );
+  await job.cancel('user');
 });
 
 test('a usage limit waits for the reset and resumes', async () => {
