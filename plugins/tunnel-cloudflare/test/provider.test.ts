@@ -210,6 +210,9 @@ async function fixture(
     loseDns: () => {
       records = [];
     },
+    setApps: (next: Record<string, unknown>[]) => {
+      applications = next;
+    },
     setRules: (next: Record<string, unknown>[]) => {
       rules = next;
     },
@@ -433,6 +436,128 @@ test('Cloudflare keeps what it wrote when a later write fails', async (t) => {
   f.fail(undefined);
   await f.provider.ensure(f.endpoint);
   assert.equal(f.dns().length, 1);
+  assert.deepEqual(
+    f.mutations.filter(({ method }) => method === 'DELETE'),
+    [],
+  );
+});
+
+const rejectedByCloudflare = () =>
+  Response.json(
+    { success: false, errors: [{ code: 12130, message: 'Invalid request' }] },
+    { status: 400 },
+  );
+const accessCreate = (method: string, path: string) =>
+  method === 'POST' && path === apps;
+
+test('Cloudflare writes no rule or DNS when a new publication cannot create Access', async (t) => {
+  const f = await fixture(t);
+  f.fail((method, path) =>
+    accessCreate(method, path) ? rejectedByCloudflare() : undefined,
+  );
+  await assert.rejects(f.provider.ensure(f.endpoint), IngressProviderError);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
+  assert.deepEqual(
+    f.mutations.filter(({ path }) => !path.startsWith(apps)),
+    [],
+  );
+});
+
+test('Cloudflare withdraws its rule and DNS while no Access application covers them and rebuilds after Access recovers', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  f.setApps([]);
+  f.fail((method, path) =>
+    accessCreate(method, path) ? rejectedByCloudflare() : undefined,
+  );
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) => error instanceof IngressProviderError && error.apiCode === 12130,
+  );
+  assert.deepEqual(f.rules(), [f.unrelatedRule, f.fallback]);
+  assert.deepEqual(f.dns(), []);
+  f.fail(undefined);
+  const offset = f.mutations.length;
+  assert.deepEqual(await f.provider.ensure(f.endpoint), {
+    url: 'https://' + host,
+  });
+  assert.deepEqual(f.mutations.slice(offset), [
+    { method: 'POST', path: apps },
+    { method: 'PUT', path: tunnel + '/configurations' },
+    { method: 'POST', path: dns },
+  ]);
+  assert.deepEqual(f.rules(), [f.unrelatedRule, ownRule, f.fallback]);
+  assert.equal(f.dns().length, 1);
+});
+
+test('Cloudflare logs a failed withdrawal and still reports the Access error', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const logged: string[] = [];
+  f.context.logError = (event) => logged.push(event);
+  f.setApps([]);
+  f.fail((method, path) =>
+    accessCreate(method, path)
+      ? rejectedByCloudflare()
+      : method === 'PUT' && path === tunnel + '/configurations'
+        ? Response.json(
+            { success: false, errors: [{ code: 1000, message: 'Busy' }] },
+            { status: 500 },
+          )
+        : undefined,
+  );
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) => error instanceof IngressProviderError && error.apiCode === 12130,
+  );
+  assert.deepEqual(logged, ['cloudflare.unprotected_route_cleanup_failed']);
+});
+
+test('Cloudflare keeps its rule and DNS when updating a covering Access application fails', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const rules = structuredClone(f.rules());
+  const records = structuredClone(f.dns());
+  f.fail((method, path) =>
+    method === 'PUT' && path === apps + '/' + appId
+      ? rejectedByCloudflare()
+      : undefined,
+  );
+  await assert.rejects(
+    f.provider.ensure({ ...f.endpoint, allow: ['invite@example.test'] }),
+    IngressProviderError,
+  );
+  assert.deepEqual(f.rules(), rules);
+  assert.deepEqual(f.dns(), records);
+  assert.deepEqual(
+    f.mutations.filter(({ method }) => method === 'DELETE'),
+    [],
+  );
+});
+
+test('Cloudflare keeps its rule and DNS when an Access create times out but applied, then claims it', async (t) => {
+  const f = await fixture(t);
+  await f.provider.ensure(f.endpoint);
+  const rules = structuredClone(f.rules());
+  const records = structuredClone(f.dns());
+  f.setApps([]);
+  f.drop(accessCreate);
+  await assert.rejects(
+    f.provider.ensure(f.endpoint),
+    (error) =>
+      error instanceof IngressProviderError &&
+      error.code === 'cloudflare_unreachable',
+  );
+  assert.equal(f.apps().length, 1);
+  assert.deepEqual(f.rules(), rules);
+  assert.deepEqual(f.dns(), records);
+  f.drop(undefined);
+  const offset = f.mutations.length;
+  assert.deepEqual(await f.provider.ensure(f.endpoint), {
+    url: 'https://' + host,
+  });
+  assert.deepEqual(f.mutations.slice(offset), []);
   assert.deepEqual(
     f.mutations.filter(({ method }) => method === 'DELETE'),
     [],

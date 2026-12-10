@@ -505,6 +505,38 @@ export function cloudflareProvider(): IngressProvider {
           );
   }
 
+  /**
+   * After Access could not be ensured, withdraws the hostname's own rule and DNS record
+   * when no Access application covers it, so the hostname never routes to the tunnel unprotected.
+   * A covering application, even one whose update failed, keeps the route; the next ensure rebuilds Access first.
+   */
+  async function withdrawUnprotected(
+    settings: CloudflareSettings,
+    api: Api,
+    hostname: string,
+    domain: string,
+  ) {
+    // The endpoint's signal may already be aborted by the failure being handled.
+    const signal = AbortSignal.timeout(30_000);
+    try {
+      const apps = await list(
+        api,
+        applicationPath(settings.accountId),
+        new URLSearchParams(),
+        signal,
+      );
+      if (apps.some((app) => covers(app, domain, hostname))) return;
+      await removeRoutes(
+        new Set([hostname.toLowerCase()]),
+        settings,
+        api,
+        signal,
+      );
+    } catch (error) {
+      ctx?.logError?.('cloudflare.unprotected_route_cleanup_failed', error);
+    }
+  }
+
   async function removeApp(
     domain: string,
     settings: CloudflareSettings,
@@ -689,13 +721,14 @@ export function cloudflareProvider(): IngressProvider {
           );
         const preview =
           name.startsWith('preview.') && ctx.config.cloudflare?.previewDomain;
-        aud = await ensureAccess(
-          settings,
-          api,
-          endpoint,
-          hostname,
-          preview ? `pv-*.${preview}` : hostname,
-        );
+        const domain = preview ? `pv-*.${preview}` : hostname;
+        try {
+          aud = await ensureAccess(settings, api, endpoint, hostname, domain);
+        } catch (error) {
+          if (existing.length || dns)
+            await withdrawUnprotected(settings, api, hostname, domain);
+          throw error;
+        }
       } else {
         const apps = await list(
           api,
