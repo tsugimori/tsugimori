@@ -14,7 +14,10 @@ import type {
   AdminEvent,
   AdminReader,
   ApprovalFeedback,
+  ChatGrantRevocation,
   ChatRef,
+  ChatWriter,
+  ChatWriteResult,
   DevelopReader,
   DevelopWriter,
   DevelopWriteResult,
@@ -23,6 +26,7 @@ import type {
   OutboundMessage,
   PlatformAdapter,
   PlatformInboundEvent,
+  PrincipalRef,
   PromptChoice,
   ScheduledInboundEvent,
   SetupDependencies,
@@ -78,6 +82,7 @@ import {
 import {
   prepareReminder,
   reminderEntities,
+  ScheduleError,
   Scheduler,
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
@@ -100,6 +105,7 @@ import type { Command } from './chat-commands.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Logger } from './hooks.ts';
 import type { JobWake, JobWakeText, RunningJobWake } from './jobs.ts';
+import type { OperatorTarget } from './operators.ts';
 import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
 import type { PlatformNotice } from './runtime.ts';
@@ -129,6 +135,16 @@ import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
 import { CommandMenus } from './command-menus.ts';
 import { ConditionWakes, conditionWakeText } from './condition-wakes.ts';
+import {
+  ConsoleAdapter,
+  consoleMessageId,
+  isConsoleMessage,
+} from './console-adapter.ts';
+import {
+  platformChatId,
+  retriggerRefusal,
+  storedInbound,
+} from './console-writes.ts';
 import {
   contentWriteApproval,
   contentWriteTool,
@@ -180,7 +196,7 @@ import {
   jobMerge,
   mergesIntoUpdateSource,
 } from './merge-update-check.ts';
-import { operatorCommand } from './operator-command.ts';
+import { forgetOperatorGrant, operatorCommand } from './operator-command.ts';
 import { Operators } from './operators.ts';
 import { ForgottenMessages } from './outbound-record.ts';
 import {
@@ -335,12 +351,6 @@ function commandChoices(values: Iterable<string>): PromptChoice[] {
 }
 
 /** Thread conversations are stored per thread; the platform addresses the parent chat. */
-function platformChatId(chat: ChatRef, threadId: string | undefined) {
-  return threadId !== undefined && chat.chatId.endsWith(`_${threadId}`)
-    ? chat.chatId.slice(0, -(threadId.length + 1))
-    : chat.chatId;
-}
-
 function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
   const m = systemMessages(locale).ingress;
   const age = status.checkedAt
@@ -488,6 +498,8 @@ export class Gateway {
   readonly admin: AdminReader;
   /** The admin console's development pages: reads, and the owner's writes. */
   readonly develop: DevelopReader & DevelopWriter;
+  /** The owner's writes from the console chat page. */
+  readonly chatWrites: ChatWriter;
   readonly #adminReload = new Set<(event: AdminEvent) => void>();
   #state: 'new' | 'starting' | 'running' | 'stopping' = 'new';
 
@@ -985,6 +997,14 @@ export class Gateway {
       replyJob: (input) => this.#webJobReply(input),
       sendMessage: (input) => this.#webMessage(input),
     };
+    this.chatWrites = {
+      decideApproval: (input) => this.#consoleApproval(input),
+      changeSchedule: (input) => this.#consoleSchedule(input),
+      revokeGrant: (input) => this.#consoleRevoke(input),
+      setAllowlisted: (input) => this.#consoleAllowlist(input),
+      retrigger: (input) => this.#consoleRetrigger(input),
+      commandAs: (input) => this.#consoleMemberCommand(input),
+    };
     this.#chatSetup = new ChatSetup({
       activateLogin: (target, signal, write) =>
         this.activateLogin(target, signal, write),
@@ -1228,7 +1248,7 @@ export class Gateway {
           {
             ...chat,
             userId: principal.userId,
-            taskId,
+            taskId: taskId ?? null,
             scheduleId,
             operation,
           },
@@ -3958,8 +3978,11 @@ export class Gateway {
       recordDecision,
       triggered,
       triggerMode,
+      ownerStarted,
     }: TicketRouting & {
       incognitoThreadId?: number;
+      /** The owner re-triggered the message from the console. */
+      ownerStarted?: boolean;
       triggerMode: TriggerMode | null | undefined;
     },
   ) {
@@ -4000,6 +4023,7 @@ export class Gateway {
             incognitoThreadId,
             receivedAt: at,
             triggerMode,
+            ...(ownerStarted && { ownerStarted }),
             // The chat reads every message; the agent decides whether to answer.
             ...(reason === 'always' && { unaddressed: true }),
             // A new mention, not a reply, may belong to a task already running.
@@ -4377,6 +4401,455 @@ export class Gateway {
         detail: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * Applies an /operator change: choices, running work and schedules lose
+   * the authority it removed, in `scope` or, for a global or system grant, in
+   * every chat. Returns how many schedules it paused.
+   */
+  #operatorsChanged(scope: ChatRef | undefined) {
+    this.#chatSetup.revokeOperators();
+    this.#chatChoices.revokeOperators();
+    this.#tasks.revokeAuthority();
+    return this.#scheduler.revokeOperatorAuthority(scope);
+  }
+
+  /**
+   * Adds a chat to the allowlist or removes it, for `/allowlist` and the
+   * console, and records who did it. Removal cancels the chat's pending
+   * approvals; returns how many.
+   */
+  #setAllowlisted(
+    adapter: PlatformAdapter,
+    ref: ChatRef,
+    add: boolean,
+    by: PrincipalRef,
+    source: 'chat' | 'console',
+  ) {
+    const { store } = this.#deps;
+    const chat = store.resolveChat(ref);
+    store.setAllowlisted(chat, add);
+    this.#commandMenus.sync(adapter);
+    let cancelled = 0;
+    if (add) this.#backgroundMemory.observe(chat);
+    else {
+      cancelled = this.#tasks.cancelApprovals(chat);
+      this.#backgroundMemory.cancel(chat);
+    }
+    try {
+      store.recordAllowlistChange({
+        ...chat,
+        added: add,
+        at: this.#now(),
+        by,
+        cancelledApprovals: cancelled,
+        source,
+      });
+    } catch (error) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'allowlist.record_failed',
+        ...chat,
+        error: this.#describe(error),
+      });
+    }
+    return cancelled;
+  }
+
+  /**
+   * The owner's decision on a pending approval from the console: the same
+   * flow as the owner pressing the card's approve-once or deny button, so the
+   * card is edited and the request continues the same way.
+   */
+  async #consoleApproval({
+    decision,
+    id,
+  }: Parameters<ChatWriter['decideApproval']>[0]): Promise<ChatWriteResult> {
+    const { store } = this.#deps;
+    const record = store.getApproval(id);
+    if (!record) return { ok: false, error: 'notFound' };
+    const state = (current = store.getApproval(id)): ChatWriteResult => ({
+      ok: false,
+      error:
+        current?.status === 'expired' ||
+        (current?.status === 'pending' &&
+          current.expiresAt !== null &&
+          current.expiresAt <= this.#now())
+          ? 'approvalExpired'
+          : current?.status === 'pending'
+            ? 'unavailable'
+            : 'approvalDecided',
+    });
+    if (record.status !== 'pending') return state(record);
+    const adapter = this.#runtime.getAdapter(record.adapterId);
+    const userId = this.#auth.primaryOwner(record.adapterId);
+    if (!adapter || userId === undefined || this.#isStopping())
+      return { ok: false, error: 'unavailable' };
+    const result = this.#resolveApproval(adapter, {
+      adapterId: record.adapterId,
+      chatId: record.chatId,
+      userId,
+      approvalId: id,
+      choice: decision,
+    });
+    if (!result || !('record' in result)) return state();
+    const { promptMessageId, promptFormat } = result.record;
+    const address = store.deliveryAddress(result.record);
+    // A card only the console shows has no platform message to edit.
+    if (address && promptMessageId && !isConsoleMessage(promptMessageId))
+      await this.#approvalFeedback(
+        adapter,
+        result.record,
+        {
+          ...promptFormat,
+          chatId: address.chatId,
+          messageId: promptMessageId,
+          decision: result.decision,
+        },
+        {
+          sandbox: result.record.action === sandboxRequestAction,
+          sandboxGrant: result.sandboxGrant,
+          sandboxPackages: sandboxReview(result.record)?.packageApproval,
+          threadId: address.threadId,
+        },
+      );
+    // The outcome can run the approved action; the chat hears how it went.
+    void this.#approvalOutcome(adapter, result).catch((error: unknown) =>
+      this.#deps.log({
+        level: 'error',
+        event: 'approval.outcome_failed',
+        taskId: result.record.taskId,
+        error: this.#describe(error),
+      }),
+    );
+    return { ok: true };
+  }
+
+  /** Pauses, resumes or cancels a schedule from the console, as the owner. */
+  async #consoleSchedule({
+    action,
+    id,
+  }: Parameters<ChatWriter['changeSchedule']>[0]): Promise<ChatWriteResult> {
+    const status = (
+      { cancel: 'cancelled', pause: 'paused', resume: 'active' } as const
+    )[action];
+    const existing = this.#deps.store.getSchedule(id);
+    if (!existing) return { ok: false, error: 'notFound' };
+    if (status !== 'cancelled' && existing.status === status)
+      return { ok: false, error: 'scheduleUnchanged' };
+    try {
+      const changed = await this.#scheduler.changeAsOwner(id, status);
+      return changed ? { ok: true } : { ok: false, error: 'notFound' };
+    } catch (error) {
+      if (error instanceof ScheduleError)
+        return {
+          ok: false,
+          error: `schedule${error.code[0]!.toUpperCase()}${error.code.slice(1)}`,
+          detail: error.message,
+        };
+      this.#deps.log({
+        level: 'error',
+        event: 'schedule.console_change_failed',
+        scheduleId: id,
+        error: this.#describe(error),
+      });
+      return {
+        ok: false,
+        error: 'unavailable',
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /** Removes a standing grant from the console, as the owner. */
+  async #consoleRevoke(input: ChatGrantRevocation): Promise<ChatWriteResult> {
+    const { store } = this.#deps;
+    const chat = store.resolveChat(input);
+    if (!store.getChat(chat)) return { ok: false, error: 'notFound' };
+    const global = input.scope === 'global';
+    const missing: ChatWriteResult = { ok: false, error: 'notFound' };
+    switch (input.kind) {
+      case 'egress':
+        return this.#execution.revokeDomain(
+          chat,
+          global ? 'all' : 'chat',
+          input.name,
+        )
+          ? { ok: true }
+          : missing;
+      case 'package': {
+        const owner = this.#auth.primaryOwner(chat.adapterId);
+        if (!input.manager) return { ok: false, error: 'invalid' };
+        if (owner === undefined) return { ok: false, error: 'unavailable' };
+        try {
+          const result = await this.#execution.changePackage(
+            chat,
+            global ? 'all' : 'chat',
+            'remove',
+            input.manager,
+            input.name,
+            () => !this.#isStopping(),
+            { adapterId: chat.adapterId, userId: owner },
+          );
+          return result === 'changed'
+            ? { ok: true }
+            : result === 'unchanged'
+              ? missing
+              : { ok: false, error: 'unavailable', detail: result };
+        } catch (error) {
+          this.#deps.log({
+            level: 'error',
+            event: 'sandbox.console_package_failed',
+            ...chat,
+            error: this.#describe(error),
+          });
+          return {
+            ok: false,
+            error: 'unavailable',
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+      case 'operator': {
+        const scope = global ? undefined : chat;
+        const system = input.system === true;
+        const target: OperatorTarget =
+          input.personAdapterId === undefined && input.name === 'chat'
+            ? { chat: true }
+            : {
+                user:
+                  input.personAdapterId === undefined
+                    ? input.name
+                    : this.#operators.userKey(
+                        input.personAdapterId,
+                        input.name,
+                      ),
+              };
+        const directory = scope
+          ? await this.#context.workdir(chat)
+          : this.#deps.workspace;
+        const result = await this.#operators.change(
+          scope,
+          directory,
+          target,
+          undefined,
+          false,
+          () => !this.#isStopping(),
+          () => this.#tasks.revokeAuthority(),
+          system,
+        );
+        if (result !== 'changed') return missing;
+        forgetOperatorGrant(
+          { operators: this.#operators, store },
+          scope,
+          target,
+          system,
+        );
+        return { ok: true, paused: this.#operatorsChanged(scope) };
+      }
+    }
+  }
+
+  /** Adds the chat to the allowlist or removes it from the console. */
+  async #consoleAllowlist({
+    adapterId,
+    allowlisted,
+    chatId,
+  }: Parameters<ChatWriter['setAllowlisted']>[0]): Promise<ChatWriteResult> {
+    const { store } = this.#deps;
+    const chat = store.resolveChat({ adapterId, chatId });
+    if (!store.getChat(chat) || adapterId === workAdapterId)
+      return { ok: false, error: 'notFound' };
+    const adapter = this.#runtime.getAdapter(adapterId);
+    const owner = this.#auth.primaryOwner(adapterId);
+    if (!adapter || owner === undefined || this.#isStopping())
+      return { ok: false, error: 'unavailable' };
+    const cancelled = this.#setAllowlisted(
+      adapter,
+      chat,
+      allowlisted,
+      { adapterId, userId: owner },
+      'console',
+    );
+    return { ok: true, cancelled };
+  }
+
+  /**
+   * Starts the turn of a stored message from the console, as its original
+   * sender: through the ordinary dispatch, with the trigger reason `manual`.
+   * Only a message that never triggered or whose last turn failed qualifies.
+   */
+  async #consoleRetrigger({
+    adapterId,
+    chatId,
+    seq,
+  }: Parameters<ChatWriter['retrigger']>[0]): Promise<ChatWriteResult> {
+    const { store } = this.#deps;
+    const chat = store.resolveChat({ adapterId, chatId });
+    const origin = store.getChat(chat);
+    const stored = store.messageBySeq(seq);
+    const sender = stored?.userId;
+    if (
+      !origin ||
+      !stored ||
+      !sender ||
+      stored.adapterId !== chat.adapterId ||
+      stored.chatId !== chat.chatId ||
+      stored.direction !== 'inbound' ||
+      stored.deleted ||
+      isConsoleMessage(stored.messageId) ||
+      adapterId === workAdapterId
+    )
+      return { ok: false, error: 'notFound' };
+    const refused = retriggerRefusal(store, stored.seq);
+    if (refused) return refused;
+    const adapter = this.#runtime.getAdapter(chat.adapterId);
+    if (
+      !adapter ||
+      this.#isStopping() ||
+      this.#removingPlatform(adapter.id) ||
+      this.#removingAgentRoute(chat)
+    )
+      return { ok: false, error: 'unavailable' };
+    const ownerAuthorized =
+      !this.#auth.isAllowlisted(chat) &&
+      !this.#auth.isOwner({ adapterId: chat.adapterId, userId: sender });
+    const at = this.#now();
+    let taskId: string | undefined;
+    this.#dispatchOrdinary(
+      adapter,
+      chat,
+      storedInbound(origin, { ...stored, userId: sender }),
+      stored,
+      {
+        at,
+        owner: false,
+        reason: 'manual',
+        triggered: true,
+        triggerMode: origin.triggerMode,
+        incognitoThreadId: messageIncognitoThreadId(stored),
+        ownerStarted: true,
+        recordDecision: (reason, triggered, messageSeq, id) => {
+          taskId ??= id;
+          this.#recordTrigger(
+            {
+              ...chat,
+              messageId: stored.messageId,
+              at,
+              triggered,
+              reason,
+              taskId: id,
+              ...(ownerAuthorized &&
+                reason === 'manual' && { ownerAuthorized }),
+            },
+            messageSeq,
+          );
+        },
+      },
+    );
+    return { ok: true, at, ...(taskId !== undefined && { taskId }) };
+  }
+
+  /**
+   * The owner's private command from the console as a member of the chat:
+   * stored as that member's side message, it runs through the ordinary
+   * dispatch with the member's rights and memory. Nothing reaches the
+   * platform, and the command and its replies stay out of ordinary history.
+   */
+  async #consoleMemberCommand({
+    adapterId,
+    chatId,
+    text,
+    userId,
+  }: Parameters<ChatWriter['commandAs']>[0]): Promise<ChatWriteResult> {
+    const { store } = this.#deps;
+    const chat = store.resolveChat({ adapterId, chatId });
+    const origin = store.getChat(chat);
+    if (!origin || adapterId === workAdapterId)
+      return { ok: false, error: 'notFound' };
+    const owner = this.#auth.isOwner({ adapterId, userId });
+    if (
+      !owner &&
+      !store.adminChatMembers(chat).some((member) => member.userId === userId)
+    )
+      return { ok: false, error: 'notMember' };
+    const platform = this.#runtime.getAdapter(adapterId);
+    if (
+      !platform ||
+      this.#isStopping() ||
+      this.#removingPlatform(adapterId) ||
+      this.#removingAgentRoute(chat)
+    )
+      return { ok: false, error: 'unavailable' };
+    const at = this.#now();
+    const display = store.getUserDisplay({ adapterId, userId }) ?? null;
+    const threadId = store.deliveryAddress(chat)?.threadId;
+    const stored = store.recordInbound(
+      { ...chat, kind: origin.kind, title: origin.title },
+      { adapterId, userId, display },
+      {
+        ...chat,
+        messageId: consoleMessageId(),
+        direction: 'inbound',
+        userId,
+        replyTo: null,
+        threadId: threadId ?? null,
+        text,
+        raw: null,
+        metadata: {
+          at,
+          consoleCommand: true,
+          mentionsBot: true,
+          sideQuestion: true,
+          ...(display && { userDisplay: display }),
+        },
+      },
+    );
+    if (!stored) return { ok: false, error: 'unavailable' };
+    const message: InboundMessage = {
+      type: 'message',
+      chatId: platformChatId(chat, threadId),
+      ...(threadId !== undefined && { threadId }),
+      chatKind: origin.kind,
+      messageId: stored.messageId,
+      userId,
+      text,
+      at,
+      mentionsBot: true,
+      ...(display && { userDisplay: display }),
+    };
+    const ownerAuthorized = !owner && !this.#auth.isAllowlisted(chat);
+    let taskId: string | undefined;
+    this.#trace.span('task.dispatch', { ...chat, source: 'console' }, () =>
+      this.#tasks.dispatch(
+        new ConsoleAdapter(platform),
+        chat,
+        {
+          message,
+          seq: stored.seq,
+          receivedAt: at,
+          ownerStarted: true,
+          sessionCommand: { mode: 'member', prompt: text },
+        },
+        (id) => {
+          taskId = id;
+          this.#recordTrigger(
+            {
+              ...chat,
+              messageId: stored.messageId,
+              at,
+              triggered: true,
+              reason: 'console-member',
+              taskId: id,
+              ...(ownerAuthorized && { ownerAuthorized }),
+            },
+            stored.seq,
+          );
+        },
+      ),
+    );
+    return { ok: true, at, ...(taskId !== undefined && { taskId }) };
   }
 
   /** The adapter for a task in a chat; ticket work chats use their ticket's view. */
@@ -5613,11 +6086,15 @@ export class Gateway {
     );
   }
 
-  #canCompleteApproval(chat: ChatRef, requester: string) {
+  #canCompleteApproval(source: TaskRecord, requester: string) {
+    const { store } = this.#deps;
     return (
-      Boolean(this.#deps.store.getChat(chat)) &&
-      (this.#auth.isAllowlisted(chat) ||
-        this.#auth.isOwner({ ...chat, userId: requester }))
+      Boolean(store.getChat(source)) &&
+      (this.#auth.isAllowlisted(source) ||
+        this.#auth.isOwner({ ...source, userId: requester }) ||
+        // The owner started this turn from the console in a chat that is not
+        // allowlisted, and decides its approvals there.
+        store.triggerForTask(source)?.ownerAuthorized === true)
     );
   }
 
@@ -6623,12 +7100,7 @@ export class Gateway {
           {
             authorized: isCurrentOwner,
             beforeChange: () => this.#tasks.revokeAuthority(),
-            changed: () => {
-              this.#chatSetup.revokeOperators();
-              this.#chatChoices.revokeOperators();
-              this.#tasks.revokeAuthority();
-              this.#scheduler.revokeOperatorAuthority(chat);
-            },
+            changed: (scope) => this.#operatorsChanged(scope),
             choices: this.#chatChoices,
             deliver: (outbound) =>
               this.#outbound.send(adapter, outbound, { incognitoThreadId }),
@@ -7009,13 +7481,13 @@ export class Gateway {
           break;
         }
         const add = args === 'add';
-        store.setAllowlisted(chat, add);
-        this.#commandMenus.sync(adapter);
-        if (add) this.#backgroundMemory.observe(chat);
-        else {
-          this.#tasks.cancelApprovals(chat);
-          this.#backgroundMemory.cancel(chat);
-        }
+        this.#setAllowlisted(
+          adapter,
+          chat,
+          add,
+          { adapterId: chat.adapterId, userId: message.userId },
+          'chat',
+        );
         await send(add ? m.allowlisted : m.removedFromAllowlist);
         break;
       }

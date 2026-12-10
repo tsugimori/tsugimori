@@ -169,6 +169,10 @@ export type TriggerReason =
   | 'off'
   | 'command'
   | 'scheduled'
+  /** The owner re-triggered a stored message from the admin console. */
+  | 'manual'
+  /** The owner sent a private command from the admin console as a chat member. */
+  | 'console-member'
   | 'job'
   /** A deployment's result woke a chat that asked for the update. */
   | 'update'
@@ -191,6 +195,11 @@ export type TriggerReason =
 export interface TriggerDecision extends ChatRef {
   at: number;
   messageId: string;
+  /**
+   * The owner started the turn from the console in a chat that is not
+   * allowlisted, so the owner's authority, not the allowlist, admitted it.
+   */
+  ownerAuthorized?: boolean;
   reason: TriggerReason;
   taskId?: string | null;
   triggered: boolean;
@@ -446,6 +455,11 @@ export interface AdminConversation {
   messages: readonly {
     adapterId?: string;
     chatId?: string;
+    /**
+     * Exists only in the console: the owner's private command as a member,
+     * or the bot's reply to one, which reached no platform.
+     */
+    console?: boolean;
     deleted: boolean;
     direction: string;
     displayName: string | null;
@@ -603,6 +617,12 @@ export interface AdminStandingGrant {
   name: string;
   /** The holder of an operator grant. */
   person?: AdminPerson;
+  /**
+   * For an /operator grant that covers `schedules`: how many active
+   * schedules had their delivery approved by its holder, which revoking it
+   * pauses and marks revoked.
+   */
+  schedules?: number;
   scope: 'chat' | 'global';
   /** An operator grant of adapter-wide system items. */
   system?: boolean;
@@ -611,6 +631,8 @@ export interface AdminStandingGrant {
 /** A chat's details column beside its messages. */
 export interface AdminChatDetails {
   allowlisted: boolean;
+  /** Allowlist changes of the chat, newest first. */
+  allowlistLog: readonly AdminAllowlistChange[];
   grants: readonly AdminStandingGrant[];
   /** People who sent messages in the chat, the most recent first, with their personal notes. */
   members: readonly (AdminPerson & {
@@ -622,6 +644,97 @@ export interface AdminChatDetails {
   memory: { chat: readonly string[]; global: readonly string[] };
   /** Sources that could not be read, such as an invalid permission file. */
   unreadable: readonly ('egress' | 'memory' | 'operators' | 'packages')[];
+}
+
+/** One allowlist change of a chat, from `/allowlist` or the console. */
+export interface AdminAllowlistChange {
+  added: boolean;
+  at: number;
+  by: AdminPerson;
+  /** Pending approvals of the chat that the removal cancelled. */
+  cancelledApprovals: number;
+  source: 'chat' | 'console';
+}
+
+export type ChatWriteResult =
+  | {
+      /** When a re-trigger or a member command started. */
+      at?: number;
+      /** Pending approvals that removing the chat from the allowlist cancelled. */
+      cancelled?: number;
+      ok: true;
+      /** Schedules that revoking an /operator grant paused. */
+      paused?: number;
+      /** The task a re-trigger or a member command started, once it has one. */
+      taskId?: string;
+    }
+  | {
+      /** When the message was last re-triggered, for `retriggered`. */
+      at?: number;
+      /** Detail for the console, such as the scheduler's reason. */
+      detail?: string;
+      /**
+       * `notFound`, `invalid`, `unavailable`; approvals: `approvalDecided`,
+       * `approvalExpired`; schedules: `scheduleClosed`, `scheduleConflict`,
+       * `scheduleNeedsUpdate`, `scheduleArranging`, `scheduleUnchanged`;
+       * re-trigger: `running`, `retriggered`, `notRetriggerable`; member
+       * command: `notMember`.
+       */
+      error: string;
+      ok: false;
+    };
+
+/** A standing grant to revoke, as {@link AdminStandingGrant} names it. */
+export interface ChatGrantRevocation extends ChatRef {
+  kind: AdminStandingGrant['kind'];
+  manager?: 'apt' | 'pip';
+  /** The domain, the package, `chat`, or the operator grant holder's user ID. */
+  name: string;
+  /** The platform of the operator grant holder, from its `person`. */
+  personAdapterId?: string;
+  scope: AdminStandingGrant['scope'];
+  system?: boolean;
+}
+
+/**
+ * The owner's writes from the console chat page. The web server calls them
+ * only for the owner. Each has the same effect as the matching chat action.
+ */
+export interface ChatWriter {
+  /** Pauses, resumes or cancels a schedule like the schedule tools would for the owner. */
+  changeSchedule(input: {
+    action: 'cancel' | 'pause' | 'resume';
+    id: string;
+  }): Promise<ChatWriteResult>;
+  /**
+   * Starts a private turn as a member of the chat. The command and the
+   * replies stay in the console, out of the chat's ordinary history.
+   */
+  commandAs(
+    input: ChatRef & { text: string; userId: string },
+  ): Promise<ChatWriteResult>;
+  /**
+   * Answers a pending approval like its card's approve-once or deny button,
+   * pressed by the owner: the card is edited and the request continues.
+   */
+  decideApproval(input: {
+    decision: 'approve' | 'deny';
+    id: string;
+  }): Promise<ChatWriteResult>;
+  /**
+   * Starts a turn for a stored message that never triggered or whose last
+   * turn failed, as its original sender.
+   */
+  retrigger(input: ChatRef & { seq: number }): Promise<ChatWriteResult>;
+  /**
+   * Removes a standing grant from its workspace file. Removing an /operator
+   * grant pauses the schedules whose delivery it approved and marks them revoked.
+   */
+  revokeGrant(input: ChatGrantRevocation): Promise<ChatWriteResult>;
+  /** Adds the chat to the allowlist or removes it, like `/allowlist add|remove`. */
+  setAllowlisted(
+    input: ChatRef & { allowlisted: boolean },
+  ): Promise<ChatWriteResult>;
 }
 
 export type AdminTaskSort = 'newest' | 'oldest' | 'duration';

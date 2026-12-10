@@ -1,5 +1,8 @@
 import type {
   AdminReader,
+  ChatGrantRevocation,
+  ChatWriter,
+  ChatWriteResult,
   DevelopReader,
   DevelopWriter,
   DevelopWriteResult,
@@ -23,6 +26,8 @@ import { webMessages } from './messages.ts';
 import { taskFilter, taskPage } from './tasks.ts';
 
 interface WebDependencies {
+  /** The owner's writes from the chat page. */
+  chat?: ChatWriter;
   /** The development pages' data and the owner's writes from them. */
   develop?: DevelopReader & DevelopWriter;
   ingress?: Ingress;
@@ -41,19 +46,40 @@ interface WebOptions {
   localViewer?: boolean;
 }
 
-/** Owner-only JSON endpoints of the development pages; every other route is GET only. */
-const writeRoutes = new Set([
+/** Owner-only JSON endpoints of the development pages. */
+const developRoutes = new Set([
   '/api/develop/answer',
   '/api/develop/job-reply',
   '/api/develop/message',
 ]);
 
+/** Owner-only JSON endpoints of the chat page. */
+const chatRoutes = new Set([
+  '/api/chat/allowlist',
+  '/api/chat/approval',
+  '/api/chat/command',
+  '/api/chat/grant',
+  '/api/chat/retrigger',
+  '/api/chat/schedule',
+]);
+
 const writeStatus: Record<string, number> = {
+  approvalDecided: 409,
+  approvalExpired: 409,
   invalid: 400,
   notFound: 404,
+  notMember: 400,
   notOpen: 409,
+  notRetriggerable: 409,
   notWaiting: 409,
   offline: 503,
+  retriggered: 409,
+  running: 409,
+  scheduleArranging: 409,
+  scheduleClosed: 409,
+  scheduleConflict: 409,
+  scheduleNeedsUpdate: 409,
+  scheduleUnchanged: 409,
   unavailable: 503,
 };
 
@@ -112,6 +138,85 @@ export function webRole(
   const identity = publication?.identity(request);
   if (identity) return identity.id === 'owner' ? 'owner' : 'viewer';
   if (allowLocalWithoutAccess && isLocal(request)) return localRole;
+}
+
+/** Reads a chat page write's body and runs it, or undefined when the body is invalid. */
+function chatWrite(
+  chat: ChatWriter,
+  path: string,
+  input: Record<string, unknown>,
+): Promise<ChatWriteResult> | undefined {
+  const adapterId = text(input.adapter, 200);
+  const chatId = text(input.chat, 500);
+  const ref = adapterId && chatId ? { adapterId, chatId } : undefined;
+  switch (path) {
+    case '/api/chat/approval': {
+      const id = text(input.id, 200);
+      const { decision } = input;
+      if (id && (decision === 'approve' || decision === 'deny'))
+        return chat.decideApproval({ id, decision });
+      return;
+    }
+    case '/api/chat/schedule': {
+      const id = text(input.id, 200);
+      const { action } = input;
+      if (
+        id &&
+        (action === 'pause' || action === 'resume' || action === 'cancel')
+      )
+        return chat.changeSchedule({ id, action });
+      return;
+    }
+    case '/api/chat/grant': {
+      const name = text(input.name, 500);
+      const { kind, manager, scope, system } = input;
+      const personAdapterId =
+        input.personAdapterId === undefined
+          ? undefined
+          : text(input.personAdapterId, 200);
+      if (
+        !ref ||
+        !name ||
+        (kind !== 'egress' && kind !== 'operator' && kind !== 'package') ||
+        (scope !== 'chat' && scope !== 'global') ||
+        (kind === 'package'
+          ? manager !== 'apt' && manager !== 'pip'
+          : manager !== undefined) ||
+        (system !== undefined && typeof system !== 'boolean') ||
+        (input.personAdapterId !== undefined && !personAdapterId)
+      )
+        return;
+      const revocation: ChatGrantRevocation = {
+        ...ref,
+        kind,
+        scope,
+        name,
+        ...(kind === 'package' && { manager: manager as 'apt' | 'pip' }),
+        ...(system === true && { system }),
+        ...(personAdapterId && { personAdapterId }),
+      };
+      return chat.revokeGrant(revocation);
+    }
+    case '/api/chat/allowlist':
+      if (ref && typeof input.allowlisted === 'boolean')
+        return chat.setAllowlisted({
+          ...ref,
+          allowlisted: input.allowlisted,
+        });
+      return;
+    case '/api/chat/retrigger': {
+      const seq = Number.isSafeInteger(input.seq) ? (input.seq as number) : 0;
+      if (ref && seq > 0) return chat.retrigger({ ...ref, seq });
+      return;
+    }
+    case '/api/chat/command': {
+      const userId = text(input.userId, 200);
+      const command = text(input.text, 4000);
+      if (ref && userId && command)
+        return chat.commandAs({ ...ref, userId, text: command });
+      return;
+    }
+  }
 }
 
 function text(value: unknown, max: number) {
@@ -259,7 +364,7 @@ export class AdminServer {
       response.destroy();
       return;
     }
-    const write = writeRoutes.has(path);
+    const write = developRoutes.has(path) || chatRoutes.has(path);
     const method = write ? 'POST' : 'GET';
     if (request.method !== method) {
       response.setHeader('Allow', method);
@@ -460,8 +565,9 @@ export class AdminServer {
   }
 
   /**
-   * Runs an owner write from the development pages. Only the owner may write,
-   * and only with a JSON body; viewers get 403 before the body is read.
+   * Runs an owner write from the development or chat pages. Only the owner
+   * may write, and only with a JSON body; viewers get 403 before the body is
+   * read.
    */
   async #write(
     path: string,
@@ -469,12 +575,16 @@ export class AdminServer {
     request: IncomingMessage,
     response: ServerResponse,
   ) {
-    const { develop } = this.#deps;
+    const { chat, develop } = this.#deps;
     if (role !== 'owner') return apiError(response, 403, 'forbidden');
-    if (!develop) return apiError(response, 404, 'notFound');
+    const chatRoute = chatRoutes.has(path);
+    if (chatRoute ? !chat : !develop)
+      return apiError(response, 404, 'notFound');
     const body = await readJson(request);
     if (!body.ok) return apiError(response, body.status, body.error);
     const input = body.value as Record<string, unknown>;
+    if (chatRoute)
+      return this.#writeResult(response, await chatWrite(chat!, path, input));
     const ticketId = Number.isSafeInteger(input.ticketId)
       ? (input.ticketId as number)
       : undefined;
@@ -490,7 +600,7 @@ export class AdminServer {
           (input.action === 'change' && answer !== undefined) ||
           (input.action === 'option' && option !== undefined))
       )
-        result = await develop.answerQuestion({
+        result = await develop!.answerQuestion({
           ticketId,
           n,
           action: input.action,
@@ -501,22 +611,28 @@ export class AdminServer {
       const jobId = text(input.jobId, 200);
       const reply = text(input.text, 4000);
       if (jobId && reply)
-        result = await develop.replyJob({ jobId, text: reply });
+        result = await develop!.replyJob({ jobId, text: reply });
     } else {
       const message = text(input.text, 4000);
       if (ticketId !== undefined && message)
-        result = await develop.sendMessage({ ticketId, text: message });
+        result = await develop!.sendMessage({ ticketId, text: message });
     }
+    this.#writeResult(response, result);
+  }
+
+  #writeResult(
+    response: ServerResponse,
+    result: ChatWriteResult | DevelopWriteResult | undefined,
+  ) {
     if (!result) return apiError(response, 400, 'invalid');
     if (result.ok)
-      return respond(response, 200, JSON.stringify({ ok: true }), jsonType);
+      return respond(response, 200, JSON.stringify(result), jsonType);
+    const body: Record<string, unknown> = { ...result };
+    delete body.ok;
     respond(
       response,
       writeStatus[result.error] ?? 500,
-      JSON.stringify({
-        error: result.error,
-        ...(result.detail && { detail: result.detail }),
-      }),
+      JSON.stringify(body),
       jsonType,
     );
   }

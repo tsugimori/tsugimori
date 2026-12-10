@@ -36,6 +36,7 @@ import type { Tasks } from './tasks.ts';
 
 import { agentTiming } from './agent-timing.ts';
 import { cliAdditionsView } from './cli-additions.ts';
+import { isConsoleMessage } from './console-adapter.ts';
 import { reconstructContext } from './record-context.ts';
 import { capToolDetail } from './tool-details.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
@@ -533,6 +534,7 @@ export function adminReader({
     const domains = read('egress', () => details.egress(chat));
     const packages = read('packages', () => details.packages(chat));
     const operators = read('operators', () => details.operators(chat));
+    let scheduleApprovals: ScheduleRecord[] | undefined;
     for (const scope of ['global', 'chat'] as const) {
       for (const name of domains?.[scope] ?? [])
         grants.push({
@@ -554,6 +556,24 @@ export function adminReader({
       for (const grant of operators?.[scope] ?? []) {
         const holder =
           grant.target === 'chat' ? undefined : keyPerson(grant.target);
+        const schedules =
+          !grant.system &&
+          grant.items.some((item) => item === 'schedules' || item === '*') &&
+          !grant.items.includes('-schedules')
+            ? (scheduleApprovals ??= store.listOperatorSchedules()).filter(
+                (schedule) =>
+                  schedule.status === 'active' &&
+                  schedule.operatorDeliveryApproval === 'approved' &&
+                  schedule.deliveryApprovedBy &&
+                  (scope === 'global' ||
+                    (schedule.adapterId === chat.adapterId &&
+                      schedule.chatId === chat.chatId)) &&
+                  (holder
+                    ? holder.adapterId === schedule.adapterId &&
+                      holder.userId === schedule.deliveryApprovedBy
+                    : grant.target === 'chat'),
+              ).length
+            : undefined;
         grants.push({
           kind: 'operator',
           scope,
@@ -561,6 +581,7 @@ export function adminReader({
           ...(holder && { person: holder }),
           items: [...grant.items].sort(),
           ...(grant.system && { system: true }),
+          ...(schedules !== undefined && { schedules }),
           granted: granted(
             'operator',
             scope,
@@ -635,6 +656,15 @@ export function adminReader({
           memory: memory?.people.get(member.userId) ?? [],
         })),
         memory: { chat: memory?.chat ?? [], global: memory?.global ?? [] },
+        allowlistLog: store
+          .listAllowlistChanges(ref, 50)
+          .map(({ added, at, by, cancelledApprovals, source }) => ({
+            added,
+            at,
+            by: person(by),
+            cancelledApprovals,
+            source,
+          })),
         unreadable,
       };
     },
@@ -747,6 +777,7 @@ export function adminReader({
         chat,
         messages: window.map((message) => ({
           ...message,
+          ...(isConsoleMessage(message.messageId) && { console: true }),
           trigger: decisions.get(message.seq),
         })),
         older: oldest?.seq,

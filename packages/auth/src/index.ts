@@ -39,6 +39,8 @@ export type ApprovalInput = ChatRef & {
 } & (
     | { callbackId: string; messageId: string }
     | { replyTo?: string; text: string }
+    /** The owner's decision from the admin console, like a press of approve once or deny. */
+    | { approvalId: string; choice: ApprovalDecision }
   );
 
 function digest(code: string) {
@@ -256,6 +258,9 @@ export class Auth {
       choice = action === 'once' ? 'approve' : (action as ApprovalChoice);
       approval = this.#store.getApproval(approvalId);
       if (approval?.promptMessageId !== input.messageId) return;
+    } else if ('approvalId' in input) {
+      choice = input.choice;
+      approval = this.#store.getApproval(input.approvalId);
     } else if (input.replyTo) {
       choice = replyDecision(input.text);
       approval = this.#store.findApprovalByPrompt(input, input.replyTo);

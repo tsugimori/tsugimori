@@ -105,6 +105,21 @@ function conditionOf(trigger: ConditionInput): ScheduleCondition {
   return { event: trigger.event, jobId: trigger.jobId };
 }
 
+/** Who manages a schedule: a task's chat and principal, or the owner from the console. */
+export type ScheduleActor = Pick<ToolContext, 'chat' | 'principal'> &
+  Partial<Pick<ToolContext, 'taskId'>>;
+
+/** Why a schedule change was refused, with a stable code for the console. */
+export class ScheduleError extends Error {
+  readonly code: 'arranging' | 'closed' | 'conflict' | 'needsUpdate';
+
+  constructor(message: string, code: ScheduleError['code']) {
+    super(message);
+    this.name = 'ScheduleError';
+    this.code = code;
+  }
+}
+
 interface SchedulerDependencies {
   adapterAvailableSince?(id: string): number | undefined;
   approve(
@@ -153,7 +168,7 @@ interface SchedulerDependencies {
   store: Store;
   supportsApprovalButtons?(chat: ChatRef): boolean;
   traceOperator?(
-    task: ToolContext,
+    task: ScheduleActor,
     scheduleId: string,
     operation: string,
   ): void;
@@ -399,7 +414,10 @@ export class Scheduler {
           const input = args as ScheduleInput & { id: string };
           const schedule = this.#get(task, input.id, 'update');
           if (this.#pending(task.chat).has(schedule.id))
-            throw new Error('This schedule is still being arranged');
+            throw new ScheduleError(
+              'This schedule is still being arranged',
+              'arranging',
+            );
           return this.#save(input, task, schedule);
         },
       },
@@ -544,9 +562,15 @@ export class Scheduler {
       : undefined;
   }
 
+  /**
+   * Pauses the schedules whose operator authority was removed, in one chat or
+   * in every chat, and marks a revoked delivery approval. Returns how many
+   * schedules it paused.
+   */
   revokeOperatorAuthority(chat?: ChatRef) {
     const { store, operatorGrant } = this.#deps;
-    if (!operatorGrant) return;
+    let paused = 0;
+    if (!operatorGrant) return paused;
     for (const schedule of store.listOperatorSchedules(
       chat && store.resolveChat(chat),
     )) {
@@ -560,7 +584,7 @@ export class Scheduler {
         delete mutation.resumedBy;
         delete mutation.resumeGrant;
       }
-      store.updateSchedule(
+      const updated = store.updateSchedule(
         {
           ...schedule,
           ...(revokeDelivery && {
@@ -573,7 +597,9 @@ export class Scheduler {
         schedule,
         Infinity,
       );
+      if (updated && schedule.status === 'active') paused++;
     }
+    return paused;
   }
 
   #revokedAuthority(schedule: ScheduleRecord) {
@@ -620,7 +646,7 @@ export class Scheduler {
     );
   }
 
-  #operatorGrant(task: ToolContext, chat: ChatRef) {
+  #operatorGrant(task: ScheduleActor, chat: ChatRef) {
     const { userId } = task.principal;
     return !this.#deps.isOwner({ adapterId: chat.adapterId, userId })
       ? this.#deps.operatorGrant?.(chat, userId)
@@ -639,7 +665,11 @@ export class Scheduler {
     return destination.chatId !== chatId;
   }
 
-  #canManage(task: ToolContext, schedule: ScheduleRecord, operation?: string) {
+  #canManage(
+    task: ScheduleActor,
+    schedule: ScheduleRecord,
+    operation?: string,
+  ) {
     const { principal } = task;
     let { chat } = task;
     chat = this.#deps.store.resolveChat(chat);
@@ -723,7 +753,7 @@ export class Scheduler {
     };
   }
 
-  #get(task: ToolContext, id: string, operation: string) {
+  #get(task: ScheduleActor, id: string, operation: string) {
     this.revokeOperatorAuthority(task.chat);
     const { store } = this.#deps;
     const pending = this.#pending(task.chat);
@@ -753,19 +783,22 @@ export class Scheduler {
       schedule.status === 'done' ||
       schedule.status === 'failed'
     )
-      throw new Error('Schedule is already closed');
+      throw new ScheduleError('Schedule is already closed', 'closed');
     return schedule;
   }
 
   async #change(
-    task: ToolContext,
+    task: ScheduleActor,
     id: string,
     status: ScheduleRecord['status'],
   ) {
     const existing = this.#get(task, id, status);
     const grant = this.#operatorGrant(task, existing);
     if (status === 'active' && existing.operatorDeliveryApproval === 'revoked')
-      throw new Error('Update the schedule before resuming delivery.');
+      throw new ScheduleError(
+        'Update the schedule before resuming delivery.',
+        'needsUpdate',
+      );
     const next = { ...existing, status };
     if (status !== 'active' || existing.status !== 'active') {
       const mutation = { ...existing.operatorMutation };
@@ -782,16 +815,41 @@ export class Scheduler {
     const pending = this.#pending(task.chat).get(existing.id);
     if (pending) {
       if (status !== 'cancelled')
-        throw new Error('This schedule is still being arranged');
+        throw new ScheduleError(
+          'This schedule is still being arranged',
+          'arranging',
+        );
       this.#deps.store.cancelApproval(pending.approvalId, this.#now());
       await this.#deps.withdrawApproval?.(pending.approvalId);
     } else if (!this.#deps.store.updateSchedule(next, existing, Infinity)) {
-      throw new Error('Schedule changed while the request was running');
+      throw new ScheduleError(
+        'Schedule changed while the request was running',
+        'conflict',
+      );
     }
     return this.#result(task, next);
   }
 
-  #hideDestination(task: ToolContext, schedule: ScheduleRecord) {
+  /**
+   * Pauses, resumes or cancels a schedule for the owner of its chat's
+   * platform, with the checks and effects of the schedule tools. Returns
+   * undefined when the schedule does not exist; throws a {@link ScheduleError}
+   * when it cannot change.
+   */
+  async changeAsOwner(id: string, status: 'active' | 'cancelled' | 'paused') {
+    const schedule = this.#deps.store.getSchedule(id);
+    const userId = schedule && this.#deps.primaryOwner(schedule.adapterId);
+    if (!schedule || userId === undefined) return;
+    const { adapterId, chatId } = schedule;
+    await this.#change(
+      { chat: { adapterId, chatId }, principal: { adapterId, userId } },
+      schedule.id,
+      status,
+    );
+    return this.#deps.store.getSchedule(id);
+  }
+
+  #hideDestination(task: ScheduleActor, schedule: ScheduleRecord) {
     return (
       !this.#deps.isOwner({
         adapterId: schedule.adapterId,
@@ -801,7 +859,7 @@ export class Scheduler {
   }
 
   #result(
-    task: ToolContext,
+    task: ScheduleActor,
     schedule: ScheduleRecord,
     pending?: ScheduleChange,
   ) {

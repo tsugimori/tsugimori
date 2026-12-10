@@ -89,17 +89,46 @@ export function operatorSubject(target: OperatorTarget, system = false) {
 interface Dependencies {
   authorized(): boolean;
   beforeChange(): void;
-  changed(): void;
+  /** Runs after a change, with the chat of a chat grant; global and system grants have none. */
+  changed(scope: ChatRef | undefined): void;
   choices: ChatChoices;
   deliver(message: OutboundMessage): Promise<{ messageId: string }>;
   locale: Config['locale'];
   operators: Operators;
   store: Pick<
     Store,
-    'getChatUserIdByUsername' | 'getUserDisplay' | 'recordStandingGrant'
+    | 'getChatUserIdByUsername'
+    | 'getUserDisplay'
+    | 'recordStandingGrant'
+    | 'removeStandingGrantRecords'
   >;
   workdir(): Promise<string>;
   workspace: string;
+}
+
+/** Forgets who added an /operator grant once no grant for its target remains. */
+export function forgetOperatorGrant(
+  deps: {
+    operators: Pick<Operators, 'list'>;
+    store: Pick<Store, 'removeStandingGrantRecords'>;
+  },
+  scope: ChatRef | undefined,
+  target: OperatorTarget,
+  system: boolean,
+) {
+  const subject = operatorSubject(target, system);
+  const remains = deps.operators
+    .list(scope)
+    .some(
+      (grant) =>
+        Boolean(grant.system) === system &&
+        operatorSubject(
+          'chat' in grant ? { chat: true } : { user: grant.user },
+          system,
+        ) === subject,
+    );
+  if (!remains)
+    deps.store.removeStandingGrantRecords('operator', scope ?? null, subject);
 }
 
 export async function operatorCommand(
@@ -268,7 +297,8 @@ export async function operatorCommand(
           grantedBy: { adapterId: chat.adapterId, userId: message.userId },
           grantedAt: Date.now(),
         });
-      deps.changed();
+      else forgetOperatorGrant(deps, scope, target, system);
+      deps.changed(scope);
     }
     return result;
   };

@@ -11,6 +11,12 @@ import type { TaskAction } from './task-activity.ts';
 /** A one-off turn started by /ask, /btw or /review. */
 export type SessionCommand =
   | { mode: 'ask' | 'btw'; prompt: string }
+  /**
+   * A private command the owner sent from the admin console as a chat member.
+   * Like /btw it branches from the chat's session and stays out of ordinary
+   * history; its replies stay in the console.
+   */
+  | { mode: 'member'; prompt: string }
   /** Reviews the recorded task that delivered the replied-to message. */
   | { mode: 'review'; prompt: string; taskId: string };
 
@@ -33,6 +39,12 @@ export interface TaskInput {
   message: InboundMessage & {
     migratedFromChatId?: string;
   };
+  /**
+   * The owner started this turn from the admin console for a stored message.
+   * It runs as the message's sender, with the sender's rights and memory,
+   * even where the sender could not trigger the agent.
+   */
+  ownerStarted?: boolean;
   receivedAt?: number;
   revision?: number;
   scheduled?: {

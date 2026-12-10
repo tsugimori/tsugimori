@@ -457,9 +457,67 @@ export class Executions {
     if (!match) return m.removeUsage;
     const [, global, requested] = match;
     const domain = normalizeSandboxDomain(requested!);
-    return this.egress.remove(chat, global ? 'all' : 'chat', domain)
+    return this.revokeDomain(chat, global ? 'all' : 'chat', domain)
       ? m.removedDomain(domain)
       : m.missingDomain(domain);
+  }
+
+  /**
+   * Removes a standing egress domain and its approver record, for
+   * `/sandbox remove` and the console. False when the scope has no such domain.
+   */
+  revokeDomain(chat: ChatRef, scope: 'all' | 'chat', domain: string) {
+    if (!this.egress.remove(chat, scope, domain)) return false;
+    this.#deps.store.removeStandingGrantRecords(
+      'egress',
+      scope === 'all' ? null : chat,
+      domain,
+    );
+    return true;
+  }
+
+  /**
+   * Adds or removes a standing sandbox package and rebuilds the image, for
+   * `/sandbox` and the console, keeping the approver records current.
+   */
+  async changePackage(
+    chat: ChatRef,
+    scope: 'all' | 'chat',
+    action: 'add' | 'remove',
+    manager: Manager,
+    name: string,
+    current: () => boolean,
+    grantedBy: PrincipalRef,
+  ) {
+    const backend = this.#deps.backend();
+    if (!backend?.capabilities().packages) return 'unsupported';
+    const result = await this.packages.edit(
+      backend,
+      chat,
+      scope,
+      action,
+      manager,
+      name,
+      () => current() && backend === this.#deps.backend(),
+    );
+    if (result === 'changed') {
+      const at = scope === 'all' ? null : chat;
+      if (action === 'add')
+        this.#deps.store.recordStandingGrant({
+          kind: 'package',
+          scope: at,
+          subject: `${manager}:${name}`,
+          grantedBy,
+          grantedAt: Date.now(),
+        });
+      else
+        this.#deps.store.removeStandingGrantRecords(
+          'package',
+          at,
+          `${manager}:${name}`,
+        );
+    }
+    return result;
   }
 
   async editPackages(
@@ -476,8 +534,7 @@ export class Executions {
     if (!match || (!match[1] && match[2] === 'add')) return m.usage;
     const [, base, action, manager, raw] = match as RegExpExecArray &
       [string, string | undefined, 'add' | 'remove', Manager, string];
-    const backend = this.#deps.backend();
-    if (!backend?.capabilities().packages) return m.unsupported;
+    if (!this.#deps.backend()?.capabilities().packages) return m.unsupported;
     let name: string;
     try {
       name = packageName(manager, raw);
@@ -485,28 +542,22 @@ export class Executions {
       return m.invalid;
     }
     try {
-      const result = await this.packages.edit(
-        backend,
+      const result = await this.changePackage(
         chat,
         base ? 'all' : 'chat',
         action,
         manager,
         name,
-        () => current() && backend === this.#deps.backend(),
+        current,
+        grantedBy,
       );
-      if (result === 'changed' && action === 'add')
-        this.#deps.store.recordStandingGrant({
-          kind: 'package',
-          scope: base ? null : chat,
-          subject: `${manager}:${name}`,
-          grantedBy,
-          grantedAt: Date.now(),
-        });
-      return result === 'stale'
-        ? m.stale
-        : result === 'unchanged'
-          ? m.unchanged
-          : m.updated;
+      return result === 'unsupported'
+        ? m.unsupported
+        : result === 'stale'
+          ? m.stale
+          : result === 'unchanged'
+            ? m.unchanged
+            : m.updated;
     } catch (error) {
       return m.buildFailed(
         error instanceof Error ? error.message : String(error),
