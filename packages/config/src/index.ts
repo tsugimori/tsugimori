@@ -14,6 +14,7 @@ import {
 import { Ajv } from 'ajv';
 import { readFileSync, watch as watchDirectory } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { readSettings } from './workspace-write.ts';
 
@@ -351,6 +352,12 @@ export function configuredOwners(
 }
 
 export interface WatchOptions {
+  /**
+   * The configuration the caller already applied. The first check, which
+   * catches edits made before the watcher started, skips `onConfig` while the
+   * file still matches it and no save has happened since the watcher started.
+   */
+  current?: WorkspaceConfig;
   debounceMs?: number;
   onConfig(config: WorkspaceConfig): void | Promise<void>;
   onError(error: unknown): void;
@@ -364,14 +371,18 @@ export function watch(
   let timer: NodeJS.Timeout | undefined;
   let pending = Promise.resolve();
   let closed = false;
+  let current = options.current;
 
   function schedule() {
     clearTimeout(timer);
     timer = setTimeout(() => {
       pending = pending.then(async () => {
         if (closed) return;
+        const unchanged = current;
+        current = undefined;
         try {
           const snapshot = await loadConfig(workspace, kinds);
+          if (unchanged && isDeepStrictEqual(snapshot, unchanged)) return;
           if (!closed) await options.onConfig(snapshot);
         } catch (error) {
           if (!closed) options.onError(error);
@@ -381,7 +392,10 @@ export function watch(
   }
 
   const watcher = watchDirectory(workspace, (_event, filename) => {
-    if (filename === null || filename === configFilename) schedule();
+    if (filename !== null && filename !== configFilename) return;
+    // A save always reloads, even when it keeps the content.
+    current = undefined;
+    schedule();
   });
   watcher.on('error', options.onError);
   schedule();

@@ -140,9 +140,6 @@ test(
     ) => {
       const reloads = () =>
         logs.filter(({ event }) => event === 'config.reloaded').length;
-      // The config watcher also reloads once at startup and logs `config.reloaded`,
-      // so count reloads only after that run and wait for the one this write causes.
-      await until(() => reloads() > 0);
       const before = reloads();
       await configure(locale, attached, ownerId);
       await until(() => reloads() > before);

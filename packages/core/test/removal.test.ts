@@ -644,9 +644,7 @@ test('a config watcher reload during a removal waits until the removal finishes'
       },
     },
   );
-  // The watcher applies the configuration once more shortly after the start;
-  // on a busy host that reload can still be running when the removal starts.
-  await until(t, () => applied >= 2);
+  assert.equal(applied, 1);
   const plan = await gateway.removal.plan({ category: 'agent', id: 'worker' });
   const before = applied;
   hold = Promise.withResolvers<void>();

@@ -422,13 +422,8 @@ export async function fixture(
 
   const reloads = () =>
     logs.filter(({ event }) => event === 'config.reloaded').length;
-  /**
-   * Writes the config like `configure` and waits for the reload this write
-   * causes. The config watcher also reloads once at startup and logs
-   * `config.reloaded`, so wait for that run first and count only later reloads.
-   */
+  /** Writes the config like `configure` and waits for the reload this write causes. */
   async function reconfigure(...args: Parameters<typeof configure>) {
-    await until(t, () => reloads() > 0);
     const loaded = reloads();
     await configure(...args);
     await until(t, () => reloads() > loaded);

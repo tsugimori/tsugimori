@@ -161,14 +161,8 @@ async function fixture(
     get ipc() {
       return ipc!;
     },
-    /**
-     * Asks the gateway to drain for an update. The config watcher reloads once
-     * shortly after the gateway starts, and a drain during any config apply
-     * reports busy, so this waits until that reload has finished first.
-     */
+    /** Asks the gateway to drain for an update. */
     async drain(request: { id: string; sha: string }) {
-      while (!logs.some(({ event }) => event === 'config.reloaded'))
-        await delay(5, undefined, { signal: t.signal });
       return ipc!.request('drain', request);
     },
     get bootApproved() {
