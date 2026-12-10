@@ -4264,6 +4264,84 @@ test(
   },
 );
 
+async function refusedPopup(
+  history: (attempt: number) => string,
+  isClosed = () => false,
+) {
+  let route: ((route: Route) => Promise<void>) | undefined;
+  const context = {
+    on() {},
+    async route(_: string, handler: typeof route) {
+      route = handler;
+    },
+    async routeWebSocket() {},
+  } as unknown as BrowserContext;
+  const egress = new BrowserEgress(new AbortController().signal, () => false);
+  await egress.install(context);
+  // Chromium sends the popup's first navigation before the popup exists.
+  await route!({
+    abort: async () => {},
+    request: () =>
+      ({
+        frame: () => assert.fail('The popup has no frame yet'),
+        isNavigationRequest: () => true,
+        method: () => 'GET',
+        url: () => 'https://popup.test/start?step=1',
+      }) as unknown as Request,
+  } as unknown as Route);
+  let attempts = 0;
+  const popup = {
+    context: () => ({
+      newCDPSession: async () => ({
+        detach: async () => {},
+        send: async (method: string) => {
+          assert.equal(method, 'Page.getNavigationHistory');
+          const url = history(attempts++);
+          return { currentIndex: 0, entries: [{ url }] };
+        },
+      }),
+    }),
+    isClosed,
+  } as unknown as Page;
+  return { attempts: () => attempts, egress, popup };
+}
+
+test('a popup whose page Chromium has not activated yet still reports its refused first navigation', async () => {
+  const { attempts, egress, popup } = await refusedPopup((attempt) => {
+    if (attempt < 2)
+      throw new Error(
+        'cdpSession.send: Protocol error (Page.getNavigationHistory): Not attached to an active page',
+      );
+    return 'https://popup.test/start?step=1';
+  });
+  assert.deepEqual(await egress.takeDeferredNavigation(popup), {
+    method: 'GET',
+    url: 'https://popup.test/start?step=1',
+  });
+  assert.equal(attempts(), 3);
+});
+
+test('reading a popup’s refused navigation stops at other errors and at a closed popup', async () => {
+  const failed = await refusedPopup(() => {
+    throw new Error('Target page, context or browser has been closed');
+  });
+  await assert.rejects(failed.egress.takeDeferredNavigation(failed.popup), {
+    message: 'Target page, context or browser has been closed',
+  });
+  assert.equal(failed.attempts(), 1);
+
+  const closed = await refusedPopup(
+    () => {
+      throw new Error('Not attached to an active page');
+    },
+    () => true,
+  );
+  await assert.rejects(closed.egress.takeDeferredNavigation(closed.popup), {
+    message: 'Not attached to an active page',
+  });
+  assert.equal(closed.attempts(), 1);
+});
+
 interface PopupResult {
   activePage?: string;
   notes?: string[];
