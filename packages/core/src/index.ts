@@ -865,6 +865,7 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#jobs.attachRunners({
+      activeMs: (job) => this.#runners.activeMs(job),
       cancel: (job, options) => this.#runners.cancel(job, options),
       isOwner: (principal) => this.#auth.isOwner(principal),
       pause: (job, reason) => this.#runners.pause(job, reason),

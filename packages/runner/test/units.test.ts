@@ -569,8 +569,9 @@ test('the lead checks what it can before it asks or reports', () => {
     for (const text of changes) {
       // What could not be checked is still reported, with what blocked it.
       assert.equal(count(text, changeReport), 1);
-      // The fixed prompt stays about as long as before the rewrite.
-      assert.ok(text.length < 6200, `${text.length}`);
+      // The fixed prompt stays about as long as before the rewrite, plus the
+      // rule that background results wake the lead (#125).
+      assert.ok(text.length < 6400, `${text.length}`);
     }
     assert.equal(count(query, queryAnswer), 1);
     // A query's lead still changes nothing.
@@ -581,7 +582,8 @@ test('the lead checks what it can before it asks or reports', () => {
       ),
       1,
     );
-    assert.ok(query.length < 2700, `${query.length}`);
+    // Plus the shared rule that background results wake the lead (#125).
+    assert.ok(query.length < 2900, `${query.length}`);
   }
 });
 

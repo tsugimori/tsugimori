@@ -132,9 +132,11 @@ test('a job runs to done, captures the session and reports what the lead pushed'
   // The lead's TMPDIR is outside the worktree and removed with it.
   const call = JSON.parse(
     (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
-  ) as { tmpdir: string };
+  ) as { bgWaitCeiling?: string; tmpdir: string };
   assert.equal(call.tmpdir, `/tmp/tsugimori-${job.id.slice(0, 8)}`);
   await assert.rejects(access(call.tmpdir));
+  // `claude -p` waits for the lead's background subagents without a ceiling.
+  assert.equal(call.bgWaitCeiling, '0');
 });
 
 test('a job offered twice while it prepares starts one lead', async () => {
@@ -925,6 +927,9 @@ test('the change rules describe the lead role', async () => {
   );
   assert.match(rules, /Delivery mode `branch`/);
   assert.match(rules, /call the `delivery` tool/);
+  // Background results wake the lead; a pending wake-up would hold the job.
+  assert.match(rules, /Background results reach you by themselves/);
+  assert.match(rules, /cancel any `ScheduleWakeup` \(`stop: true`\)/);
   await until(
     () => job.meta.state === 'done',
     () => job.poll(),

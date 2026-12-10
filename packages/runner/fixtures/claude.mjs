@@ -22,6 +22,7 @@ appendFileSync(
   JSON.stringify({
     args,
     artifact: process.env.CLAUDE_CODE_ARTIFACT,
+    bgWaitCeiling: process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS,
     token: process.env.CLAUDE_CODE_OAUTH_TOKEN,
     prompt,
     tmpdir: process.env.TMPDIR,

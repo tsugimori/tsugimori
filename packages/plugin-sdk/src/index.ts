@@ -2036,7 +2036,12 @@ export type JobEventKind =
    */
   | 'supplement'
   /** The lead got a supplement (`data.supplementId`, `data.delayMs`). */
-  | 'supplement_delivered';
+  | 'supplement_delivered'
+  /**
+   * A subagent of the lead was stopped or killed before it finished (`text`
+   * the reason, `data.task` its description).
+   */
+  | 'subagent_stopped';
 
 /**
  * One step of a job. Runner events use the runner's sequence number; gateway

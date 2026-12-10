@@ -163,9 +163,14 @@ ticket records a `jobs_supplemented` event ("Requirements v3 sent as a supplemen
 
 - A running lead gets the supplement at the end of its next own tool call, through a `PostToolUse` hook (runner
   protocol 4, see the [runner README](../packages/runner/README.md#jobs)); a long tool call is not interrupted, and a
-  subagent's tool calls leave it for the lead. When the lead's turn ends before another tool call, the runner resumes
-  the same session with the supplement instead of finishing the job. A job waiting for an answer or a usage limit gets
+  subagent's tool calls leave it for the lead. A lead that ended its round and waits for its own background
+  subagents or commands, or for a round it scheduled, gets it within about a second, through a `Stop` hook, and goes
+  on in the same round. When the lead's turn ends before another tool call, the runner resumes the same session with
+  the supplement instead of finishing the job. A job waiting for an answer or a usage limit gets
   it with its next turn, and a job still queued on the gateway gets it in the prompt it is dispatched with.
+- While the job runs, `job.get` lists under `undelivered` what was sent to the runner and is not in the lead's session
+  yet: each supplement or stall progress request (`kind`), when it was sent (`sentAt`), how long it has waited
+  (`waitingFor`) and its first 200 characters.
 - The lead adjusts in the same session: it stops or redirects subagents whose work the supplement changes, decides
   what of the work so far to keep, change or undo, says in one progress line what it received and how it adjusts, and
   covers it in its report. When a supplement makes the work in progress entirely void, the agent cancels the job and
@@ -208,7 +213,23 @@ the task to its call, such as a call it read before a restart, does the descript
   whether to cancel the job, cancel it and continue the same lead, or wait; the job itself is not changed. The same
   stall does not wake again, also after a gateway or runner restart; new output followed by another 15 quiet minutes
   does. The stall is recorded as a `stalled` job event and the wake as a `job.wake` trace with `cause: stall`.
-- `job.get` and `job.list` show the same facts as `activity` while the job runs.
+- `job.get` and `job.list` show the same facts as `activity` while the job runs. `turnEnded` is true once the lead
+  ended its round, also while the CLI holds the round's result back because background tasks still run. `active` is
+  the job's active time including the current run.
+
+### Background subagents
+
+The lead may put subagents in the background and end its round while they work. The runner starts `claude -p` with
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, so the CLI waits for them as long as the job runs instead of stopping them
+10 minutes after the lead's last round, and each subagent's result starts the lead's next round in the same process.
+The job's own time limit still ends the job. The lead's rules tell it so, and tell it to cancel a wake-up it scheduled
+(`ScheduleWakeup`) before its final message, because a pending wake-up keeps the CLI, and so the job, open until it
+fires.
+
+A subagent that is stopped or killed before it finished, by the CLI or by the lead, is recorded as a
+`subagent_stopped` job event with its task and the reason: the CLI's own message when it names the subagent, else the
+task's status and summary. `job.get` and `job.list` list them under `stoppedSubagents` (`task`, `at`, `reason`), and
+the job's end notice lists them and tells the agent to tell the owner that their part of the work may be missing.
 
 ### What a running job is doing
 

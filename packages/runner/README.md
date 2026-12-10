@@ -163,13 +163,21 @@ not check again.
   with exit status 2 while the job's `jobs/<jobId>/pause` file exists, printing the pause reason and an instruction to
   end the turn, which Claude Code hands to the lead as the tool's error. A `PostToolUse` hook for every tool hands the
   lead its waiting supplements (see `job.supplement` below); while none waits it only runs the shell's `test`, so a
-  tool call costs no extra process.
+  tool call costs no extra process. A `Stop` hook (`lead-hook --stop`) runs when the lead ends a round; see
+  `job.supplement` below.
+- Every turn runs with `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`: `claude -p` waits for the lead's background
+  subagents and commands without its default 10-minute ceiling, and their end notices start the lead's next round in
+  the same process. The job's time limit still applies. A subagent whose task ends `killed` or `stopped` is sent as a
+  `job.subagent_stopped` event with its description and reason (the CLI's `agent.err` line that names it, else the
+  status and the task's summary).
 - The job's MCP server `tsugimori` offers `progress`, `ask` and `delivery`. Commentary before tool calls becomes progress until
   the agent uses `progress`; at most one progress event is sent every 3 s.
 - The runner follows what the lead does in its stream and keeps it in `meta.json`, so a restart continues it: when
   its last output came (any line except a running command's `tool_progress` heartbeat, using the line's own
   `timestamp` when it has one), its open tool calls, its background tasks (`background_tasks_changed`), whether the
-  turn's `result` came while the process still runs, and the round it scheduled with `ScheduleWakeup`. A background
+  lead ended its round (the turn's `result`, or the `Stop` hook's `lead-stop` time after the lead's own last line,
+  since the CLI holds the result back while background tasks run; a subagent's lines do not reopen the round), the
+  lead's own background tasks (those without `parent_task_id`), and the round it scheduled with `ScheduleWakeup`. A background
   task shows the `input.command` of the `Bash` call that `task_started` names by `tool_use_id`, without leading
   `cd <dir> &&` steps, else its description. It also follows the lead's running subagents: a `task_started` of type
   `local_agent` starts one under its description, the lines whose `parent_tool_use_id` is the call that started it
@@ -214,6 +222,15 @@ not check again.
   stay in the report) instead of finishing the job. Each taken supplement is appended to `supplements.jsonl`, and the
   runner reports it as a `job.supplement` event with the delay since it accepted it. The files and `meta.json`
   survive a runner restart.
+- A lead that ended its round while its process waits gets supplements through its `Stop` hook. In `claude -p` the
+  hook runs before the round's end takes effect, and nothing else reaches the lead while it runs. It writes the time
+  to `lead-stop`, then every 500 ms takes the waiting supplements and, when there are any, exits with status 2 and
+  them as its message, which Claude Code hands the lead to go on with. The runner keeps `lead-waits` in the job
+  directory, refreshed every 10 s, while the lead's own background tasks run or its scheduled round is pending and no
+  end notice of one of those tasks has come since the lead's last line. The hook exits 0 at once when the job is
+  paused, and otherwise once `lead-waits` is gone (after 1.5 s at the start, for a task the runner has not read yet)
+  or older than 30 s, so a notice or a scheduled round starts the next round within about a second, and a lead with
+  nothing to wait for ends its turn 1.5 s later.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
   and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH

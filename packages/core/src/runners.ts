@@ -1062,6 +1062,14 @@ export class RunnerHub {
           { supplementId: event.supplementId, delayMs: event.delayMs },
           event.seq,
         );
+      case 'job.subagent_stopped':
+        return jobs.event(
+          job.id,
+          'subagent_stopped',
+          event.reason,
+          { task: this.#deps.redact(event.task) },
+          event.seq,
+        );
       case 'job.error':
         return jobs.event(
           job.id,

@@ -108,6 +108,8 @@ export type SupplementOutcome =
 
 /** The runner hub's side of jobs that run on a runner. */
 export interface RunnerJobControl {
+  /** Active time of a job including the running interval (`RunnerHub.activeMs`). */
+  activeMs(job: JobRecord): number;
   /** Stops the job on its runner and records it cancelled. */
   cancel(job: JobRecord, options: { wake: boolean }): Promise<boolean>;
   /** Runner jobs and runners are the owner's only. */
@@ -296,11 +298,13 @@ export interface JobWakeText {
 }
 
 /**
- * The texts of the supplements the gateway handed to the job's runner and its
- * lead has not got (no `supplement_delivered` for them), oldest first. One
- * added to a queued job's prompt counts as delivered.
+ * The `supplement` events of what the gateway handed to the job's runner and
+ * its lead has not got (no `supplement_delivered` for them), oldest first:
+ * the owner's supplements and the gateway's progress requests for a stall
+ * (`data.cause` `stall`). One added to a queued job's prompt counts as
+ * delivered.
  */
-export function undeliveredSupplements(
+export function pendingSupplements(
   store: Pick<Store, 'jobEvents'>,
   jobId: string,
 ) {
@@ -312,16 +316,42 @@ export function undeliveredSupplements(
       .filter(({ kind }) => kind === 'supplement_delivered')
       .map(({ data }) => data?.supplementId),
   );
-  return events
-    .filter(
-      ({ kind, data }) =>
-        kind === 'supplement' &&
-        data?.via === 'sent' &&
-        // The runner's own progress request is nothing the owner sent.
-        data.cause !== 'stall' &&
-        !delivered.has(data.supplementId),
-    )
+  return events.filter(
+    ({ kind, data }) =>
+      kind === 'supplement' &&
+      data?.via === 'sent' &&
+      !delivered.has(data.supplementId),
+  );
+}
+
+/**
+ * The texts of the owner's supplements the lead has not got, oldest first
+ * (`pendingSupplements` without the gateway's own progress requests).
+ */
+export function undeliveredSupplements(
+  store: Pick<Store, 'jobEvents'>,
+  jobId: string,
+) {
+  return pendingSupplements(store, jobId)
+    .filter(({ data }) => data?.cause !== 'stall')
     .map(({ text }) => text);
+}
+
+/**
+ * The lead's subagents the runner reported stopped or killed before they
+ * finished, oldest first, with when the gateway heard of it and why.
+ */
+export function stoppedSubagents(
+  store: Pick<Store, 'jobEvents'>,
+  jobId: string,
+) {
+  return store
+    .jobEvents(jobId, { kinds: ['subagent_stopped'] })
+    .map(({ at, data, text }) => ({
+      task: typeof data?.task === 'string' ? data.task : 'subagent',
+      at,
+      reason: text,
+    }));
 }
 
 /**
@@ -333,10 +363,13 @@ export function jobWakeText(
   {
     fence = randomBytes(6),
     question,
+    stopped = [],
     undelivered = [],
   }: {
     fence?: Buffer;
     question?: JobQuestion;
+    /** The lead's subagents stopped before they finished. */
+    stopped?: readonly { at: number; reason: string; task: string }[];
     /** Supplements the job ended without its lead getting them. */
     undelivered?: readonly string[];
   } = {},
@@ -441,6 +474,18 @@ export function jobWakeText(
         ? `The lead on the runner answered this query. Report the answer briefly: lead with the answer and what the owner has to do or decide, if anything. ${shortReport(false)}`
         : `The lead on the runner reviewed and checked this work and delivered it as listed above. Report it briefly: lead with the outcome and what the owner has to do or decide, if anything, then give the delivery facts in a few lines: mode, pushed branch, commit and the pull/merge request link, or, when none was opened, say so and give the page where the owner can open one. ${shortReport(true)} Further work on this requirement continues the same lead with job.start continue.`,
     );
+  if (stopped.length) {
+    lines.push(
+      `Subagents stopped before they finished (${stopped.length}):`,
+      ...stopped.map(
+        ({ at, reason, task }) =>
+          `- ${task.replace(/\s+/gu, ' ').slice(0, 200)} at ${new Date(at).toISOString()}: ${reason.replace(/\s+/gu, ' ').slice(0, 300)}`,
+      ),
+    );
+    instructions.push(
+      'Subagents of the lead were stopped before they finished, as listed above: tell the owner, since their part of the work may be missing from the result.',
+    );
+  }
   if (undelivered.length) {
     lines.push(
       `Supplements the lead did not get before the job ended (${undelivered.length}):`,
@@ -1556,6 +1601,7 @@ export class Jobs {
       key: `job:${job.id}:${event?.seq ?? 0}`,
       condition: 'job_ended' as const,
       ...jobWakeText(job, {
+        stopped: stoppedSubagents(this.#deps.store, job.id),
         undelivered: undeliveredSupplements(this.#deps.store, job.id),
       }),
     };
@@ -1715,6 +1761,12 @@ export class Jobs {
         ? jobQuestion(this.#deps.store, job.id)
         : undefined;
     const activity = runner ? this.activity(job) : undefined;
+    const stopped = runner ? stoppedSubagents(this.#deps.store, job.id) : [];
+    const pending =
+      detail && runner && job.endedAt === null
+        ? pendingSupplements(this.#deps.store, job.id)
+        : [];
+    const now = this.#now();
     return {
       jobId: job.id,
       label: job.label,
@@ -1731,7 +1783,7 @@ export class Jobs {
         ...(job.stateReason && { reason: job.stateReason }),
         ...(job.ticketId !== null && { ticket: job.ticketId }),
         ...(job.then && { then: job.then }),
-        active: formatElapsed(job.activeMs),
+        active: formatElapsed(this.#runners?.activeMs(job) ?? job.activeMs),
         ...(activity && {
           activity: {
             noOutputFor: formatElapsed(activity.quietMs),
@@ -1750,6 +1802,24 @@ export class Jobs {
         }),
       }),
       ...(runner && job.endedAt === null && this.latestStep(job)),
+      ...(stopped.length && {
+        stoppedSubagents: stopped.map(({ at, reason, task }) => ({
+          task,
+          at: new Date(at).toISOString(),
+          reason,
+        })),
+      }),
+      // Sent to the runner and not yet in the lead's session: the lead gets
+      // them at its next own tool call, when it ends a round while it waits
+      // for background work, or with its next turn.
+      ...(pending.length && {
+        undelivered: pending.map(({ at, data, text }) => ({
+          kind: data?.cause === 'stall' ? 'progress request' : 'supplement',
+          sentAt: new Date(at).toISOString(),
+          waitingFor: formatElapsed(now - at),
+          text: text.replace(/\s+/gu, ' ').slice(0, 200),
+        })),
+      }),
       ...(detail &&
         activity?.subagents && {
           subagents: activity.subagents.map(
@@ -1806,7 +1876,7 @@ export class Jobs {
       {
         name: 'job.list',
         description:
-          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
+          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line, or the latest activity of a subagent the lead waits on (by: subagent), and how many minutes ago it came, the lead’s subagents stopped before they finished, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
         schema: object({}, []),
         run: (_args, task) => {
           this.#checkTicketOwner(task.chat, task.principal.userId);
@@ -1824,7 +1894,7 @@ export class Jobs {
       {
         name: 'job.get',
         description:
-          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity. Jobs belong to the chat that started them.',
+          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity; subagents stopped before they finished, with when and why; and supplements and progress requests sent that the lead has not got yet. Jobs belong to the chat that started them.',
         schema: object({ jobId: id }, ['jobId']),
         run: (args, task) =>
           Promise.resolve(

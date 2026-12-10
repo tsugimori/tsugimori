@@ -27,6 +27,7 @@ import {
   Jobs,
   jobWakeText,
   shortJobId,
+  stoppedSubagents,
   undeliveredSupplements,
 } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
@@ -129,6 +130,7 @@ export async function hubFixture(
     trace,
   });
   jobs.attachRunners({
+    activeMs: (job) => hub.activeMs(job),
     cancel: (job, options) => hub.cancel(job, options),
     isOwner: ({ userId }) => userId === 'owner',
     pause: (job, reason) => hub.pause(job, reason),
@@ -3676,4 +3678,103 @@ test('cancelling a job that has a supplement still takes effect at once, and con
     sessionId: 's',
   });
   assert.equal(f.store.getJob(dispatched.jobId)?.runnerId, 'box');
+});
+
+test('job.get shows the active time with the current run, stopped subagents and what the lead has not got yet; job.list shows the stopped subagents', async (t) => {
+  const fixture = await stallFixture(t);
+  const { clock, event, f, job, runner } = fixture;
+  const { get, list } = jobTools(fixture);
+  const { accepted, stop } = acceptSupplements(runner);
+  t.after(stop);
+  // The run so far counts, not only the time stored at the last pause.
+  clock.now += 7 * minute;
+  assert.equal(f.store.getJob(job.id)?.activeMs, 0);
+  assert.equal((await get()).active, '7:00');
+  assert.equal((await list())?.active, '7:00');
+  const reason =
+    'Background tasks still running 10m after the last turn (subagent "Segment 1"); stopping them.';
+  event({ type: 'job.subagent_stopped', task: 'Segment 1', reason });
+  await f.until(
+    () =>
+      f.store.jobEvents(job.id, { kinds: ['subagent_stopped'] }).length === 1,
+  );
+  const stopped = [
+    { task: 'Segment 1', at: new Date(clock.now).toISOString(), reason },
+  ];
+  assert.deepEqual((await get()).stoppedSubagents, stopped);
+  assert.deepEqual((await list())?.stoppedSubagents, stopped);
+  // Sent to the runner, not yet in the lead's session.
+  assert.equal(await f.jobs.supplement(job.id, 'Use blue.'), 'sent');
+  const sentAt = clock.now;
+  clock.now += 2 * minute;
+  assert.equal(
+    await f.jobs.supplement(job.id, 'Report your progress.', {
+      cause: 'stall',
+      stallId: '9',
+    }),
+    'sent',
+  );
+  clock.now += minute;
+  assert.deepEqual((await get()).undelivered, [
+    {
+      kind: 'supplement',
+      sentAt: new Date(sentAt).toISOString(),
+      waitingFor: '3:00',
+      text: 'Use blue.',
+    },
+    {
+      kind: 'progress request',
+      sentAt: new Date(sentAt + 2 * minute).toISOString(),
+      waitingFor: '1:00',
+      text: 'Report your progress.',
+    },
+  ]);
+  assert.equal((await list())?.undelivered, undefined);
+  const first = accepted[0]!;
+  event({
+    type: 'job.supplement',
+    supplementId: first.supplementId,
+    delayMs: 1000,
+  });
+  await f.until(
+    () =>
+      f.store.jobEvents(job.id, { kinds: ['supplement_delivered'] }).length ===
+      1,
+  );
+  assert.deepEqual(
+    ((await get()).undelivered as { kind: string }[]).map(({ kind }) => kind),
+    ['progress request'],
+  );
+});
+
+test('a job whose subagents were stopped before they finished says so in its end notice', async (t) => {
+  const { f, job, runner } = await runningJob(t);
+  runner.send({
+    type: 'job.subagent_stopped',
+    jobId: job.id,
+    seq: 2,
+    task: 'Segment 4',
+    reason: 'killed',
+  });
+  runner.send({
+    type: 'job.result',
+    jobId: job.id,
+    seq: 3,
+    ...doneResult,
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'done');
+  const stopped = stoppedSubagents(f.store, job.id);
+  assert.deepEqual(
+    stopped.map(({ reason, task }) => ({ reason, task })),
+    [{ reason: 'killed', task: 'Segment 4' }],
+  );
+  const wake = jobWakeText(f.store.getJob(job.id)!, { stopped });
+  assert.match(
+    wake.text,
+    /Subagents stopped before they finished \(1\):\n- Segment 4 at \S+: killed/u,
+  );
+  assert.match(wake.instructions, /their part of the work may be missing/u);
+  // The chat's end notice has it too.
+  await f.until(() => f.woken.length > 0);
+  assert.match(f.woken.at(-1)!.text, /Subagents stopped before they finished/u);
 });
