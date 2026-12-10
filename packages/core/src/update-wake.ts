@@ -11,10 +11,8 @@ export interface UpdateWakeRunner {
 }
 
 const outcomes: Record<UpdateReport['kind'], string> = {
-  up_to_date: 'up to date',
   previously_failed: 'previously failed',
   awaiting_approval: 'awaiting approval',
-  check_in_progress: 'check in progress',
   updated: 'updated',
   rolled_back: 'rolled back',
   rollback_unhealthy: 'rollback did not recover',

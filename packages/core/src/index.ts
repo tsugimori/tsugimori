@@ -1450,7 +1450,7 @@ export class Gateway {
               {
                 name: 'system.check_update',
                 description:
-                  'Check the configured branch for a framework update and return the running revision. The gateway reports the result and sends any deployment approval to the owner.',
+                  'Check the configured branch for a framework update and return the running revision. A `latest` that starts with `running` means up to date; `busy` means a check or update is already running, and a deployment it leads to wakes this chat with its final result. Tell the chat the result yourself. The gateway sends any deployment approval to the owner.',
                 schema: {
                   type: 'object',
                   properties: {},

@@ -485,23 +485,12 @@ test(
   },
 );
 
-test('an on-request check reports a fetch error as raw detail', async (t) => {
+test('an on-request check returns a fetch error as raw detail without a report to the chat', async (t) => {
   const f = await fixture(t);
   await f.flag('skip-boot');
   await f.flag('fetch-error');
   const launcher = f.launch();
   await f.flag('request-check', 'task');
-  const result = await f.until((events) =>
-    events.find(
-      ({ event, body }) =>
-        event === 'report' && body?.report?.kind === 'check_failed',
-    ),
-  );
-  assert.equal(result.body?.requesterTask, 'task');
-  assert.deepEqual(result.body?.report, {
-    kind: 'check_failed',
-    detail: 'expected fetch error',
-  });
   const response = await f.until((events) =>
     events.find(({ id }) => id === 'check'),
   );
@@ -509,6 +498,23 @@ test('an on-request check reports a fetch error as raw detail', async (t) => {
     status: 'failed',
     detail: 'expected fetch error',
   });
+  await delay(200);
+  assert.ok((await f.events()).every(({ event }) => event !== 'report'));
+  assert.equal(await launcher.stop(), 0);
+});
+
+test('an on-request check that is up to date returns the latest revision without a report to the chat', async (t) => {
+  const f = await fixture(t);
+  await f.flag('skip-boot');
+  await f.flag('latest', from);
+  const launcher = f.launch();
+  await f.flag('request-check', 'task');
+  const response = await f.until((events) =>
+    events.find(({ id }) => id === 'check'),
+  );
+  assert.deepEqual(response.body, { status: 'checked', latest: from });
+  await delay(200);
+  assert.ok((await f.events()).every(({ event }) => event !== 'report'));
   assert.equal(await launcher.stop(), 0);
 });
 
@@ -885,7 +891,7 @@ test(
 );
 
 test(
-  'a check requested while an update builds adds its task to that update',
+  'a check requested while an update builds adds its task to that update without a report to its chat',
   { timeout: 20_000 },
   async (t) => {
     const f = await fixture(t);
@@ -898,12 +904,23 @@ test(
     await f.flag('request-check', 'task-1');
     await f.until((events) => events.some(({ event }) => event === 'build'));
     await f.flag('request-check', 'task-2');
+    const busy = await f.until((events) =>
+      events
+        .filter(({ event, id }) => event === 'response' && id === 'check')
+        .at(1),
+    );
+    assert.deepEqual(busy.body, { status: 'busy', latest: to });
     await f.until((events) =>
       events.some(
         ({ event, body }) =>
-          event === 'report' &&
-          body?.requesterTask === 'task-2' &&
-          body.report?.kind === 'check_in_progress',
+          event === 'watch' && body?.requesterTasks?.[0] === 'task-2',
+      ),
+    );
+    // The busy result tells the agent; the chat gets no separate notice.
+    assert.ok(
+      (await f.events()).every(
+        ({ event, body }) =>
+          event !== 'report' || body?.requesterTask !== 'task-2',
       ),
     );
     await f.clear('hold-build');

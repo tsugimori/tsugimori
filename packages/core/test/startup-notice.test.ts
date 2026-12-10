@@ -1095,7 +1095,7 @@ for (const [reason, source] of [
     const before = f.outbound.length;
     await f.ipc.request('report', {
       requesterTask: 'task',
-      report: { kind: 'check_in_progress' },
+      report: { kind: 'awaiting_approval', sha: running },
     });
     assert.deepEqual(
       f.outbound
@@ -1105,7 +1105,10 @@ for (const [reason, source] of [
         {
           chatId: group,
           replyTo: undefined,
-          text: updateReportText('en', { kind: 'check_in_progress' }),
+          text: updateReportText('en', {
+            kind: 'awaiting_approval',
+            sha: running,
+          }),
         },
       ],
     );
@@ -1121,7 +1124,7 @@ test('an update report about a turn from a platform message still replies to it'
   const before = f.outbound.length;
   await f.ipc.request('report', {
     requesterTask: 'task',
-    report: { kind: 'up_to_date', sha: running },
+    report: { kind: 'previously_failed', sha: running },
   });
   assert.deepEqual(
     f.outbound
@@ -1131,7 +1134,10 @@ test('an update report about a turn from a platform message still replies to it'
       {
         chatId: group,
         replyTo: '1719',
-        text: updateReportText('en', { kind: 'up_to_date', sha: running }),
+        text: updateReportText('en', {
+          kind: 'previously_failed',
+          sha: running,
+        }),
       },
     ],
   );
@@ -1162,7 +1168,7 @@ test('a failed update report is sent once, fails at once, and logs and traces th
   await assert.rejects(
     f.ipc.request('report', {
       requesterTask: 'task',
-      report: { kind: 'check_in_progress' },
+      report: { kind: 'awaiting_approval', sha: running },
     }),
     { message: 'Platform send failed' },
   );
@@ -1170,7 +1176,7 @@ test('a failed update report is sent once, fails at once, and logs and traces th
   assert.equal(attempts, 1);
   const logged = f.logs.find(({ event }) => event === 'update.report_failed');
   assert.equal(logged?.level, 'error');
-  assert.equal(logged?.kind, 'check_in_progress');
+  assert.equal(logged?.kind, 'awaiting_approval');
   assert.equal(logged?.taskId, 'task');
   const error = String(logged?.error);
   assert.match(

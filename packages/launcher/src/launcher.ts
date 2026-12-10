@@ -429,8 +429,8 @@ export class Launcher {
     if (this.#options.signal.aborted)
       return Promise.resolve({ status: 'busy', latest: this.#latest });
     if (this.#recovering || this.#job) {
+      // The busy result tells the agent, so its chat gets no separate notice.
       if (requesterTask) {
-        void this.#report({ kind: 'check_in_progress' }, requesterTask);
         // A chat that asks while an update runs is woken with its result too.
         if (this.#updating) this.#watch(this.#updating, [requesterTask]);
         else if (this.#job) this.#requesters.push(requesterTask);
@@ -439,16 +439,20 @@ export class Launcher {
     }
     const result = Promise.withResolvers<CheckResult>();
     if (requesterTask) this.#requesters.push(requesterTask);
+    let answered = false;
     this.#run(async () => {
       try {
-        const update = await this.#findUpdate(requesterTask, (latest) =>
-          result.resolve({ status: 'checked', latest }),
-        );
+        const update = await this.#findUpdate(requesterTask, (latest) => {
+          answered = true;
+          result.resolve({ status: 'checked', latest });
+        });
         if (update) await this.#propose(update, { requesterTask });
       } catch (error) {
         const detail = errorMessage(error);
         result.resolve({ status: 'failed', detail, latest: this.#latest });
-        await this.#report({ kind: 'check_failed', detail }, requesterTask);
+        // A failure before the answer is in the failed result; a later one is news to the chat.
+        if (answered)
+          await this.#report({ kind: 'check_failed', detail }, requesterTask);
         throw error;
       }
     });
@@ -464,8 +468,8 @@ export class Launcher {
     this.#latest = to;
     found?.(to);
     if (from === to) {
+      // The result's latest revision equals the running one, which tells the agent.
       this.#log('update.check', { from, to, result: 'up to date' });
-      await this.#report({ kind: 'up_to_date', sha: from }, requesterTask);
     } else if (await this.#failed(to)) {
       this.#log('update.check', { from, to, result: 'previously failed' });
       await this.#report({ kind: 'previously_failed', sha: to }, requesterTask);

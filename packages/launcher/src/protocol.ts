@@ -28,10 +28,8 @@ export type UpdateRollbackReason =
   | { detail?: string; kind: 'launcher_failed' };
 
 export type UpdateReport =
-  | { kind: 'up_to_date'; sha: string }
   | { kind: 'previously_failed'; sha: string }
   | { kind: 'awaiting_approval'; sha: string }
-  | { kind: 'check_in_progress' }
   | { kind: 'updated'; sha: string }
   | { kind: 'rolled_back'; reason: UpdateRollbackReason; sha: string }
   | { failure: UpdateHealthFailure; kind: 'rollback_unhealthy' }
