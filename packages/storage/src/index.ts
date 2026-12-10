@@ -1215,7 +1215,10 @@ export interface Store {
   getSummaryVersion(ref: ChatRef, revision: number): string | undefined;
   getTask(id: string): TaskRecord | undefined;
   getTaskEvents(taskId: string): readonly TaskEvent[];
-  getTaskExecution(taskId: string): TaskExecution | undefined;
+  /** `pruned` is true once record retention removed the input, output, events and tool details. */
+  getTaskExecution(
+    taskId: string,
+  ): (TaskExecution & { pruned: boolean }) | undefined;
   getTicket(id: number): TicketRecord | undefined;
   getUser(ref: PrincipalRef): UserRecord | undefined;
   getUserDisplay(ref: PrincipalRef): string | undefined;
@@ -1245,6 +1248,8 @@ export interface Store {
     jobId: string,
     options?: { kinds?: readonly JobEvent['kind'][]; limit?: number },
   ): JobEvent[];
+  /** Runner jobs in all chats that are waiting to start or running. */
+  jobStatusCounts(): { queued: number; running: number };
   latestSessionSpan(
     scope: string,
     metric: SessionMetric,
@@ -1510,6 +1515,8 @@ export interface Store {
     offset?: number,
   ): MessageRecord[];
   taskAgentSpans(taskId: string): TraceSpan[];
+  /** The tickets of the runner jobs a task started, without duplicates, ascending. */
+  taskJobTickets(taskId: string): number[];
   /**
    * The spans of the runner jobs a task started, recorded under the task ID
    * `job:<jobId>`, such as their progress messages. Oldest first.

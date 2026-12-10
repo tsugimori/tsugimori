@@ -712,6 +712,8 @@ test('prunes the oldest task transcript first and preserves outcomes and tool me
   assert.equal(store.getTask('task-1')?.status, 'sent');
   assert.equal(store.getTaskExecution('task-1')?.input, null);
   assert.equal(store.getTaskExecution('task-1')?.output, null);
+  assert.equal(store.getTaskExecution('task-1')?.pruned, true);
+  assert.equal(store.getTaskExecution('task-2')?.pruned, false);
   assert.deepEqual(store.getTaskExecution('task-1')?.outcome, state.outcome);
   assert.deepEqual(store.getTaskEvents('task-1'), []);
   assert.equal(store.taskToolCalls(['task-1'])[0]?.name, 'fixture');

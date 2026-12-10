@@ -421,7 +421,20 @@ export interface AdminTaskRecord extends Partial<TaskExecution> {
     title: string;
   }[];
   events: readonly TaskEvent[];
+  /**
+   * Record retention removed the task's input, output, events and tool-call
+   * details; timing, outcome and trace remain.
+   */
+  pruned: boolean;
   task: AdminTask;
+  /**
+   * The tickets the task belongs to, ascending by ID: the union of its work
+   * chat (the `~work` adapter, whose chat ID is the ticket ID), the runner
+   * jobs it started, its triggering message's ticket, and the ticket
+   * references (`ticket`, `from`, `into`, `parent`) in its recorded `ticket.*`
+   * tool-call arguments. Only tickets that still exist are listed.
+   */
+  tickets: readonly { id: number; title: string }[];
   trigger?: TriggerDecision;
 }
 
@@ -511,6 +524,8 @@ export interface AdminOverview {
     probe: WebhookStatus;
     publications: readonly PublicationStatus[];
   };
+  /** Runner jobs in all chats that are queued or running, whatever the agent filter. */
+  jobs: { queued: number; running: number };
   platforms?: readonly AdminPlatform[];
   records: { bytes: number; maxBytes: number; oldestFullTaskAt?: number };
   totals: {
