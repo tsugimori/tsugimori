@@ -22,7 +22,7 @@ import type {
 
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
 import { scheduleRecordTime } from '@tsugimori/scheduler';
-import { taskTraceLimit } from '@tsugimori/storage';
+import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
 
@@ -264,6 +264,40 @@ function summarizeCall({
   };
 }
 
+/** Ticket references in recorded `ticket.*` arguments, which may be truncated. */
+const ticketArgPattern = /"(?:ticket|from|into|parent)"\s*:\s*"?#?([1-9]\d*)/g;
+
+/**
+ * The tickets a task belongs to: its work chat, the runner jobs it started,
+ * its triggering message, and the ticket references in its `ticket.*` calls.
+ */
+function taskTickets(
+  store: Store,
+  task: TaskRecord,
+  calls: readonly ToolCallRecord[],
+) {
+  const ids = new Set<number>(store.taskJobTickets(task.id));
+  if (task.adapterId === workAdapterId && /^[1-9]\d*$/.test(task.chatId))
+    ids.add(Number(task.chatId));
+  const source = store.getMessage(
+    task,
+    task.sourceMessageId,
+    task.sourceChatId ?? '',
+    false,
+  );
+  if (source?.ticketId != null) ids.add(source.ticketId);
+  for (const { args, name } of calls) {
+    if (!name.startsWith('ticket.') || args === null) continue;
+    for (const [, id] of args.matchAll(ticketArgPattern)) ids.add(Number(id));
+  }
+  return [...ids]
+    .sort((a, b) => a - b)
+    .flatMap((id) => {
+      const ticket = Number.isSafeInteger(id) ? store.getTicket(id) : undefined;
+      return ticket ? [{ id, title: ticket.title }] : [];
+    });
+}
+
 export function adminReader({
   agentInfo,
   config,
@@ -450,6 +484,7 @@ export function adminReader({
           ),
         platforms: platforms(),
         ingress: ingress(),
+        jobs: store.jobStatusCounts(),
         records: {
           ...store.recordUsage(),
           maxBytes: config().records?.maxBytes ?? defaultRecordsMaxBytes,
@@ -605,12 +640,8 @@ export function adminReader({
       const task = store.getTask(taskId);
       if (!task) return;
       const execution = store.getTaskExecution(taskId);
-      const detailedTask = taskDetails(
-        store,
-        task,
-        store.taskToolCalls([taskId]).map(showTool),
-        true,
-      );
+      const calls = store.taskToolCalls([taskId]);
+      const detailedTask = taskDetails(store, task, calls.map(showTool), true);
       const bySeq = new Map(detailedTask.tools.map((call) => [call.seq, call]));
       const events: TaskEvent[] = [];
       const stored = store.getTaskEvents(taskId);
@@ -639,6 +670,8 @@ export function adminReader({
       return {
         ...execution,
         task: detailedTask,
+        pruned: execution?.pruned ?? false,
+        tickets: taskTickets(store, task, calls),
         events,
         trigger:
           task.purpose === 'memory' ? undefined : store.triggerForTask(task),

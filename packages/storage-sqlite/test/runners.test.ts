@@ -169,3 +169,30 @@ test('job events deduplicate on job and seq; runner jobs have their own limit', 
     store.close();
   }
 });
+
+test('job status counts and the tickets of the jobs a task started', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    const limits = { chat: 10, total: 10 };
+    const runner = { provider: 'runner', runnerId: 'box' } as const;
+    const jobs: [string, JobRecord['status'], string | null, number | null][] =
+      [
+        ['q', 'queued', 'task-1', 7],
+        ['r1', 'running', 'task-1', 3],
+        ['r2', 'running', 'task-1', 7],
+        ['w', 'waiting_input', 'task-1', null],
+        ['d', 'done', 'task-2', 9],
+      ];
+    for (const [id, status, taskId, ticketId] of jobs)
+      store.createJob(
+        { ...base, ...runner, id, status, taskId, ticketId },
+        limits,
+      );
+    assert.deepEqual(store.jobStatusCounts(), { queued: 1, running: 2 });
+    assert.deepEqual(store.taskJobTickets('task-1'), [3, 7]);
+    assert.deepEqual(store.taskJobTickets('task-2'), [9]);
+    assert.deepEqual(store.taskJobTickets('none'), []);
+  } finally {
+    store.close();
+  }
+});

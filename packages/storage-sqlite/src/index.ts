@@ -2107,6 +2107,21 @@ export class SqliteStore implements Store {
     return this.#db.$count(approvals, currentApproval(now)).sync();
   }
 
+  jobStatusCounts() {
+    const rows = this.#db
+      .select({
+        status: jobs.status,
+        count: sql<number>`count(*)`.mapWith(Number),
+      })
+      .from(jobs)
+      .where(inArray(jobs.status, ['queued', 'running']))
+      .groupBy(jobs.status)
+      .all();
+    const count = (status: string) =>
+      rows.find((row) => row.status === status)?.count ?? 0;
+    return { queued: count('queued'), running: count('running') };
+  }
+
   adminTaskCounts(since: number, now: number) {
     const failedAt = sql`coalesce(${tasks.finishedAt}, ${tasks.createdAt})`;
     return {
@@ -2550,6 +2565,16 @@ export class SqliteStore implements Store {
       .orderBy(traceSpans.startedAt, traceSpans.id)
       .limit(taskTraceLimit)
       .all();
+  }
+
+  taskJobTickets(taskId: string) {
+    return this.#db
+      .selectDistinct({ ticketId: jobs.ticketId })
+      .from(jobs)
+      .where(and(eq(jobs.taskId, taskId), isNotNull(jobs.ticketId)))
+      .orderBy(jobs.ticketId)
+      .all()
+      .map(({ ticketId }) => ticketId!);
   }
 
   taskAgentSpans(taskId: string) {
@@ -5655,7 +5680,9 @@ export class SqliteStore implements Store {
     this.#publishTask(task);
   }
 
-  getTaskExecution(taskId: string): TaskExecution | undefined {
+  getTaskExecution(
+    taskId: string,
+  ): (TaskExecution & { pruned: boolean }) | undefined {
     const row = this.#db
       .select()
       .from(taskRecords)
@@ -5676,6 +5703,7 @@ export class SqliteStore implements Store {
       outcome: decodeRecord(row.outcome),
       timing: decodeRecord(row.timing),
       supplements: decodeRecord(row.supplements),
+      pruned: row.pruned,
     };
   }
 
