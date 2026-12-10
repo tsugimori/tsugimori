@@ -170,6 +170,8 @@ export type TriggerReason =
   | 'job'
   /** A deployment's result woke a chat that asked for the update. */
   | 'update'
+  /** A condition wake-up the agent set held and woke its chat. */
+  | 'condition'
   | 'not-addressed'
   | 'not-allowlisted'
   | 'addressed-to-other'
@@ -527,6 +529,8 @@ export interface AdminSchedules {
     nextDueAt: number | null;
     status: string;
     title: string;
+    /** When the schedule runs, or the condition that wakes it, in the workspace locale. */
+    when: string;
   })[];
 }
 

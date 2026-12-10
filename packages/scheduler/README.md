@@ -29,13 +29,38 @@ Cancelling a schedule that still waits for approval withdraws the request and re
 
 ## Triggers
 
-| Trigger    | Fields                               | Behavior                                                                                                            |
-| ---------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `once`     | `at`                                 | Runs once at `at`, which must be in the future.                                                                     |
-| `interval` | `at`, `minutes` (1–525,600), `until` | Runs every `minutes`, anchored to `at`. If `at` has passed, the first run is the next aligned occurrence after now. |
-| `cron`     | `expr`, `from`, `until`              | Five-field cron expression. `from` delays the start. When both are set, `from` must precede `until`.                |
+| Trigger     | Fields                               | Behavior                                                                                                            |
+| ----------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `once`      | `at`                                 | Runs once at `at`, which must be in the future.                                                                     |
+| `interval`  | `at`, `minutes` (1–525,600), `until` | Runs every `minutes`, anchored to `at`. If `at` has passed, the first run is the next aligned occurrence after now. |
+| `cron`      | `expr`, `from`, `until`              | Five-field cron expression. `from` delays the start. When both are set, `from` must precede `until`.                |
+| `condition` | `event`, `jobId`                     | Wakes the chat when a gateway event happens; see [Condition wake-ups](#condition-wake-ups).                         |
 
-`at`, `from`, and `until` are Unix milliseconds. `until` is inclusive and applies to recurring triggers. Every schedule must have a future occurrence when it is saved. A recurring schedule starts at its first occurrence after the current time. When the last occurrence has run, the schedule is done.
+`at`, `from`, and `until` are Unix milliseconds. `until` is inclusive and applies to recurring triggers. Every time-based schedule must have a future occurrence when it is saved. A recurring schedule starts at its first occurrence after the current time. When the last occurrence has run, the schedule is done.
+
+### Condition wake-ups
+
+A `condition` trigger wakes the chat when an event the gateway already knows about happens, instead of at a time. It suits work the agent plans to do after such an event, for example to test and report a change once the update that ships it has restarted the gateway. The agent writes its to-do as the prompt of an agent action, and the wake-up hands that to-do back to it.
+
+| Event               | Fields             | Fires                                                                                                                                                                                 |
+| ------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `startup`           | —                  | Once, at the next gateway start after it was set: a manual restart, a host reboot, or an update switch.                                                                               |
+| `job_ended`         | `jobId`            | Once, when the job ends. A question does not fire it.                                                                                                                                 |
+| `job_question`      | `jobId`            | Once, at the job's next question.                                                                                                                                                     |
+| `job_stalled`       | `jobId`            | Each time the gateway marks the runner job stalled (no output from its lead for 15 minutes), once per stall, until it ends.                                                           |
+| `job_no_progress`   | `jobId`, `minutes` | Each time the runner job's lead and its subagents have had no new output for `minutes` (1–1,440, default 10), once per quiet stretch, until it ends. New output starts a new stretch. |
+| `job_quota_resumed` | `jobId`            | Each time the runner job resumes after waiting for its usage limit, until it ends.                                                                                                    |
+
+`jobId` is a job of this chat, or one linked to it through a ticket, that has not ended; a short ID is stored in full. `job_stalled`, `job_no_progress` and `job_quota_resumed` take runner jobs only, and only `job_no_progress` takes `minutes`. The gateway checks the conditions on its own events and calls no model until one holds; each occurrence runs one turn. It checks `job_no_progress` at each activity report of the runner, about once a minute, against the quiet time the runner counts over the lead and its subagents, so a lead that waits for a working subagent is not quiet. The gateway's own [progress request](../../docs/runners.md#jobs-without-new-output) to a lead quiet for 5 minutes and its stall wake-up at 15 minutes stay as they are.
+
+A condition wake-up runs only in the chat that sets it and needs no approval, like a reminder to oneself: it takes an agent action, and `targetChatId`, `mentions`, `targets`, `needsApproval`, and a model from `scheduler.highCostModels` are refused. When it fires, it becomes a turn of that chat that continues the chat's agent session, like a job wake-up, recorded in `trigger_decisions` with the reason `condition`. The message names the condition, the time it held, the to-do, and for a job condition the job ID, its status, and when it last reported progress.
+
+When the same event already wakes the same chat, the to-do goes into that turn instead of a second one:
+
+- a job's end, question, or stall wake-up carries the to-dos set on that event in its chat;
+- a startup wake-up of a chat that waits for the result of an approved update holds for up to 3 minutes; when the update's result wakes the chat (see [Waking the chats that asked](../launcher/README.md#waking-the-chats-that-asked)), the to-do goes into that turn. When the result does not come in time, for example because the restart cut off the update, the wake-up runs on its own. Other chats wake as soon as the gateway starts.
+
+When that other wake-up does not run, for example when a job ends without a wake-up because the agent cancelled it, the to-do runs as its own turn. `schedule.list` and the admin API list condition wake-ups with their condition and to-do; one that fired once is listed as completed, and `schedule.cancel` cancels one before it fires. A repeating one ends when its job ends.
 
 Cron fields are minute (0–59), hour (0–23), day of month (1–31), month (1–12), and day of week (0–7, where 0 and 7 are Sunday). Each field accepts `*`, numbers, ranges (`1-5`), steps (`*/15`, `0-30/10`), and comma-separated lists. Names such as `MON` are not accepted. When both day fields are restricted, a day matches either one.
 

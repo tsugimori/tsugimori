@@ -21,6 +21,7 @@ import type {
 } from '@tsugimori/storage';
 
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
+import { scheduleRecordTime } from '@tsugimori/scheduler';
 import { taskTraceLimit } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
@@ -368,6 +369,7 @@ export function adminReader({
         ? schedule.action.text
         : schedule.action.prompt,
     nextDueAt: schedule.nextDueAt,
+    when: scheduleRecordTime(schedule, config().locale, Date.now()),
     lastRun: store.adminLastScheduleRun(schedule.id),
     status: schedule.status,
   });

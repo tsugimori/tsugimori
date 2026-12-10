@@ -40,6 +40,7 @@ import type {
   RemovalTarget,
   RunnerRecord,
   ScheduleAddress,
+  ScheduleCondition,
   ScheduleRecord,
   ScheduleRun,
   SessionHistory,
@@ -3805,6 +3806,7 @@ export class SqliteStore implements Store {
     run: ScheduleRun,
     nextDueAt: number | null,
     failureReason?: string,
+    keepActive = false,
   ) {
     const change = this.#db.transaction(
       (tx) => {
@@ -3815,7 +3817,7 @@ export class SqliteStore implements Store {
             nextDueAt,
             status: failureReason
               ? 'failed'
-              : nextDueAt === null
+              : nextDueAt === null && !keepActive
                 ? 'done'
                 : 'active',
             failureReason,
@@ -6092,6 +6094,55 @@ export class SqliteStore implements Store {
       },
       { behavior: 'immediate' },
     );
+  }
+
+  markDeploymentReported(id: string, at: number) {
+    this.#db
+      .update(approvals)
+      .set({
+        continuation: sql`json_set(${approvals.continuation}, '$.reportedAt', ${at})`,
+      })
+      .where(
+        and(
+          eq(approvals.id, id),
+          sql`json_extract(${approvals.continuation}, '$.kind') = 'deployment'`,
+        ),
+      )
+      .run();
+  }
+
+  unreportedDeployment(action: string) {
+    const latest = this.#db
+      .select()
+      .from(approvals)
+      .where(
+        and(eq(approvals.action, action), eq(approvals.status, 'approved')),
+      )
+      .orderBy(desc(approvals.decidedAt), desc(sql`${approvals}.rowid`))
+      .get();
+    return latest?.continuation?.kind === 'deployment' &&
+      latest.continuation.reportedAt === undefined
+      ? latest
+      : undefined;
+  }
+
+  conditionSchedules(event: ScheduleCondition['event'], jobId?: string) {
+    return this.#db
+      .select()
+      .from(schedules)
+      .where(
+        and(
+          eq(schedules.status, 'active'),
+          sql`json_extract(${schedules.trigger}, '$.kind') = 'condition'`,
+          sql`json_extract(${schedules.trigger}, '$.condition.event') = ${event}`,
+          jobId === undefined
+            ? undefined
+            : sql`json_extract(${schedules.trigger}, '$.condition.jobId') = ${jobId}`,
+        ),
+      )
+      .orderBy(asc(schedules.id))
+      .all()
+      .map(scheduleRecord);
   }
 
   findDeploymentApproval(action: string, revision: string) {

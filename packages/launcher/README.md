@@ -148,6 +148,8 @@ When the launcher reports the attempt's final result (switched, build or check f
 
 An update that a periodic or boot check found wakes no chat. No chat asked about that revision, so waking one would show deployment messages to a chat the update has nothing to do with; the owner receives the usual notice. A chat that calls `system.check_update` while that update is running is woken with its result. A manual approval that the owner denies or that expires has no result report, so it wakes no chat.
 
+A chat can also leave a startup [condition wake-up](../scheduler/README.md#condition-wake-ups) before the update, with what to do once the new revision runs. The gateway records when each attempt's result arrives; when the restarted gateway finds the latest approved update without a result and the chat among its watchers, the startup wake-up waits for that result, up to 3 minutes, and goes into the same turn.
+
 ## Backups
 
 The launcher keeps the three newest update backups, counted by directories under `ws/data/backups/` that contain `before.db`. Removal backups (`remove-*`) do not contain `before.db` and are kept separately. See [Operations](../../docs/operations.md#backups) for what to copy for a full backup.
