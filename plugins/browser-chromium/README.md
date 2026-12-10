@@ -198,7 +198,7 @@ A page in a persistent tab can open popups, for example a "Sign in with Google" 
 
 1. Playwright reports a popup only after its first navigation has started, so the gateway refuses that first navigation and Chromium shows an error page.
 2. Once the popup is reported, its requests are held until its request checks are attached.
-3. The gateway then repeats the refused first navigation in the popup. A first navigation that is not GET or HEAD, such as a form POST into a new window, is not repeated and is logged.
+3. The gateway then reads the refused address from the popup's navigation history and repeats that navigation in the popup. Chromium can refuse the read for a moment while it activates the new popup's page, so the gateway retries it for up to 2 seconds while the popup stays open. A first navigation that is not GET or HEAD, such as a form POST into a new window, is not repeated and is logged.
 
 Popup navigation follows the same rules as the tab: a popup can only load configured sites, so an OAuth provider such as `accounts.google.com` must be added with `web.request_site` first.
 

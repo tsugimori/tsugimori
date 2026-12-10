@@ -17,6 +17,7 @@ import {
   ToolFailure,
   toolResultWithImages,
 } from '@tsugimori/plugin-sdk';
+import { setTimeout } from 'node:timers/promises';
 
 import {
   parseBrowserSocketUrl,
@@ -86,6 +87,12 @@ const deferredNavigationMs = 60_000;
 // its requests already pause in the page's Fetch session.
 const inProcessFrameError =
   "This frame does not have a separate CDP session, it is a part of the parent frame's session";
+
+// Chromium briefly keeps a new popup's target on a frame that is not yet its
+// active page, and refuses the navigation history until the swap ends.
+const inactivePageError = 'Not attached to an active page';
+const inactivePageRetryMs = 25;
+const inactivePageWaitMs = 2_000;
 
 export function isInProcessFrame(error: unknown) {
   return error instanceof Error && error.message.includes(inProcessFrameError);
@@ -325,8 +332,9 @@ export class BrowserEgress {
     if (!this.#deferred.size) return;
     const session = await page.context().newCDPSession(page);
     try {
-      const { currentIndex, entries } = await session.send(
-        'Page.getNavigationHistory',
+      const { currentIndex, entries } = await this.#navigationHistory(
+        page,
+        session,
       );
       const url = entries[currentIndex]?.url;
       const deferred = url === undefined ? undefined : this.#deferred.get(url);
@@ -336,6 +344,25 @@ export class BrowserEgress {
     } finally {
       void session.detach().catch(() => {});
     }
+  }
+
+  async #navigationHistory(page: Page, session: CDPSession) {
+    const deadline = Date.now() + inactivePageWaitMs;
+    for (;;)
+      try {
+        return await session.send('Page.getNavigationHistory');
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.includes(inactivePageError) ||
+          page.isClosed() ||
+          Date.now() >= deadline
+        )
+          throw error;
+        await setTimeout(inactivePageRetryMs, undefined, {
+          signal: this.#signal,
+        });
+      }
   }
 
   // Playwright reports a popup only after its first navigation commits, so
