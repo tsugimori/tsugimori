@@ -129,5 +129,5 @@ Tool errors say whether sign-in failed, the server could not be reached, or the 
 Every failure is recorded in full, with the password redacted:
 
 - The gateway log gets a `plugin.warning` entry for `mail-imap` with the step (`mail.search`, `mail.read`, `mail.search.denied`, `mail.read.denied`, `mail.connection`, `mail.logout`, or `mail.close`) and the error's message, server response, code, stack, and cause chain. Refusals also name the principal.
-- The tool call record in the admin console and the tool trace keep the original error as the cause, with its message, code, stack, and cause chain.
+- The tool call record, which `/api/tool-call` returns, and the tool trace keep the original error as the cause, with its message, code, stack, and cause chain.
 - A failed setup sign-in check keeps the IMAP error as the cause; the gateway logs it as `setup.failed` and records it on the `setup.step` trace.

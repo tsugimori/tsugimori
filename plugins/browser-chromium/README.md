@@ -257,7 +257,7 @@ Embedded frames that run in the page's renderer share the page's request checks.
 
 ### Request audit
 
-The task page in the [web console](../web/README.md) shows up to 500 persistent-browser requests other than GET and HEAD, plus page WebSocket connections, and counts any further entries. Each entry shows the method, destination host and path, page origin, route, status, and response size. Yellow flags mark destinations outside the configured sites and the page's site. Red flags mark blocked secrets and removed frames. The audit omits queries, headers, and bodies.
+The task record keeps up to 500 persistent-browser requests other than GET and HEAD, plus page WebSocket connections, and counts any further entries; the [web plugin](../web/README.md)'s `/api/task` returns them (the admin console has no task pages until #103 rebuilds them). Each entry has the method, destination host and path, page origin, route, status, and response size. A yellow flag marks destinations outside the configured sites and the page's site. A red flag marks blocked secrets and removed frames. The audit omits queries, headers, and bodies.
 
 ## Owner control and handoff
 
