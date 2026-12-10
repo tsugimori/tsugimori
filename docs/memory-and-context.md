@@ -165,7 +165,7 @@ A change to global notes that starts anew does so in every chat that is not inco
 
 Ask the agent to forget a specific fact or everything about you in this chat. `memory.delete` applies immediately, and "forget everything about me" deletes your whole person file. Memory tools need no approval.
 
-Memory changes appear in the task record, which `/api/task` returns (the admin console has no task pages until #103 rebuilds them). Chat and person changes also appear in the chat's Git history with sender and message attribution. `/api/memory/global` returns the global notes, and the task record shows them in task context when they were loaded.
+Memory changes appear in the task record, which `/api/task` returns and the [admin console](../plugins/web/README.md)'s task page `/task/<id>` shows. Chat and person changes also appear in the chat's Git history with sender and message attribution. `/api/memory/global` returns the global notes, and the task record shows them in task context when they were loaded.
 
 ### Background consolidation
 
@@ -416,11 +416,11 @@ The gateway can retry a failed agent turn before any answer or media has been de
 
 Each task has at most three attempts. Stopping the task, deleting its source message, or [rerunning](#reruns) it cancels pending retries.
 
-Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. When a task fails, for example after a provider error on the last attempt, a reply blocked before delivery, or a message the platform rejected, the chat gets a short failure notice with the redacted first line of the error, such as `The task could not be completed: Error: Empty Telegram message`. A stopped or cancelled task sends no notice, and neither does a delivery whose outcome is unknown or a reply held by the platform's push setting, because the reply may have arrived or the push setting holds the notice too. The task record keeps the failed attempts, retry delays, and each redacted error with its cause chain and stack, and `/api/task` returns them (the admin console has no task pages until #103 rebuilds them).
+Scheduled turns, `/btw`, and `/ask` keep their retries separate from the chat's main session. If an ephemeral session cannot be resumed, the retry opens another ephemeral session. Retries are quiet in chat. When a task fails, for example after a provider error on the last attempt, a reply blocked before delivery, or a message the platform rejected, the chat gets a short failure notice with the redacted first line of the error, such as `The task could not be completed: Error: Empty Telegram message`. A stopped or cancelled task sends no notice, and neither does a delivery whose outcome is unknown or a reply held by the platform's push setting, because the reply may have arrived or the push setting holds the notice too. The task record keeps the failed attempts, retry delays, and each redacted error with its cause chain and stack, and `/api/task` returns them; the [admin console](../plugins/web/README.md) shows them on the task page `/task/<id>`.
 
 ## Execution records
 
-Read a task's record from `/api/task?id=<task>` to inspect what happened (the admin console has no task pages until #103 rebuilds them). It returns:
+Open a task from `/tasks` in the [admin console](../plugins/web/README.md), or read its record from `/api/task?id=<task>`, to inspect what happened. It returns:
 
 - Trigger decision, resolved model, session, new input, transcript, output, delivery receipts, and stage timings.
 - Token totals and the prompt cache hit ratio when the provider reports cached input. The record keeps the final context size separately, along with token totals and prompt composition for each agent run. The task's recorded context has messages as the agent received them, with a repeated replied-to message shortened to its ID and sender, and the history characters of the prompt composition count the same rendered replied-to messages. Tool and instruction hashes help identify changes across a resumed session.

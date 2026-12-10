@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
 import { catalogs } from '../ui/app/lib/i18n.ts';
 import { renderMarkdown } from '../ui/app/lib/markdown.ts';
+import { navEntry } from '../ui/app/lib/nav.ts';
 import { requirementsOpening } from '../ui/app/lib/requirements.ts';
 import {
   deliveryState,
@@ -11,6 +12,7 @@ import {
   staleMinutes,
   ticketTone,
 } from '../ui/app/lib/status.ts';
+import { blankFilters, taskQuery } from '../ui/app/lib/tasks.ts';
 import {
   ago,
   clock,
@@ -18,6 +20,30 @@ import {
   duration,
   zoneName,
 } from '../ui/app/lib/time.ts';
+
+test('task detail pages belong to the task list entry of the navigation', () => {
+  assert.equal(navEntry('/task/abc')?.to, '/tasks');
+  assert.equal(navEntry('/develop/60')?.to, '/develop');
+  assert.equal(navEntry('/overview')?.to, '/overview');
+  assert.equal(navEntry('/nowhere'), undefined);
+});
+
+test('task filters become API dates in the workspace time zone, end day included', () => {
+  const query = new URL(
+    'http://x' +
+      taskQuery(
+        { ...blankFilters(), from: '2026-12-01', to: '2026-12-10', q: 'x' },
+        'oldest',
+        'Asia/Taipei',
+        'next',
+      ),
+  ).searchParams;
+  assert.equal(query.get('since'), '2026-12-01T00:00:00+08:00');
+  assert.equal(query.get('before'), '2026-12-11T00:00:00+08:00');
+  assert.equal(query.get('sort'), 'oldest');
+  assert.equal(query.get('cursor'), 'next');
+  assert.equal(query.get('limit'), '25');
+});
 
 test('markdown renders formatting and escapes stored HTML and unsafe URLs', () => {
   const html = renderMarkdown(

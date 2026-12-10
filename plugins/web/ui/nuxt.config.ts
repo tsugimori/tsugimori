@@ -17,6 +17,7 @@ export default defineNuxtConfig({
     '@fontsource-variable/noto-sans/wght.css',
     '@fontsource-variable/noto-sans-tc',
     '~/assets/css/main.css',
+    '~/assets/css/ops.css',
     '~/assets/css/generated.css',
   ],
   features: { inlineStyles: false },
@@ -64,7 +65,7 @@ export default defineNuxtConfig({
     prerender: {
       concurrency: 2,
       crawlLinks: false,
-      routes: ['/', '/develop'],
+      routes: ['/', '/overview', '/tasks', '/develop'],
     },
   },
 });

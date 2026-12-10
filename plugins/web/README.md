@@ -1,8 +1,8 @@
 # Admin web UI
 
-The web plugin serves the admin console and a JSON API on loopback. The console shows development work: tickets with their conversation, requirements versions, decisions, plans, runner jobs and delivery, and the questions that wait for the owner. The owner can answer those questions and continue a ticket's conversation from it. The console uses the workspace locale and time zone and shows the optional top-level `name` in the header.
+The web plugin serves the admin console and a JSON API on loopback. The console shows the workspace overview, the task list and each task's full record, and development work: tickets with their conversation, requirements versions, decisions, plans, runner jobs and delivery, and the questions that wait for the owner. The owner can answer those questions and continue a ticket's conversation from it. The console uses the workspace locale and time zone and shows the optional top-level `name` in the header.
 
-The earlier pages for agents, tasks, chats, approvals and schedules are being rebuilt on the new console (#103). Until then their data stays available through the [read API](#api).
+The earlier pages for chats, approvals and schedules are being rebuilt on the new console (#103). Until then their data stays available through the [read API](#api).
 
 ## Requirements
 
@@ -48,14 +48,18 @@ Only the owner writes, through the three [development writes](#development-write
 
 ## Views
 
-`/` opens `/develop`. Any other path shows the console's not-found page.
+`/` redirects to `/overview`. Any other path shows the console's not-found page with the requested path and links to the console pages.
+
+- **Overview** (`/overview`) shows today's numbers (chats and those active today, running and queued runner jobs, tasks today, failed tasks with the failure rate, pending approvals), the workspace status (ingress webhook, published endpoints, platforms with their full failure, setup checks, record storage), each failed or warning setup check with its hint and fix command, the agents with their recent tasks, the five latest tasks, and the chats (up to the 200 most recently active, with a note when there are more) with search, platform and agent filters, sorting by activity or message count, and six per page. The status section opens by itself when something fails on a desktop, and stays a one-line summary otherwise.
+- **Tasks** (`/tasks`) lists tasks 25 per page, newest, oldest or longest first, filtered by trigger message text, status, agent, platform, chat and a date range in the workspace time zone (the end day included). The filters live in the address, so a filtered list can be shared. Each row shows the status (a silent task shows **No reply** with its explanation), start, duration, chat, trigger text and reason, any error, agent and model, tool count, tokens with the cache hit, and the task ID. On a phone the filters open in a bottom sheet.
+- **Task** (`/task/:id`) shows the task's status, outcome and the ticket it belongs to, its timing (queue, context, agent and delivery phases, model and tool lanes, first token), the context blocks it received, what the agent CLI added, the execution log with every tool call's arguments, result and diff, the reasoning, retries, errors and sent messages, the browser egress, the output (rendered or raw), and the full trace. A side column shows the trigger, agent, session, tokens per run, prompt composition, outcome with the full error, and parallel tasks that changed the same files. A pruned record says which parts retention removed. The trace loads separately, so a failed trace leaves the rest of the page in place.
 
 - **Development** (`/develop`) groups tickets by status (discussing, in progress, to do, done, deferred, dropped) and filters them by project, chat and runner. Each row shows the open questions, active and failed jobs, the pull request, and delivery: the merge commit, then _not deployed_, _awaiting verification_ (deployed, ticket not done) or _verified_ (deployed and done). Runner jobs without a ticket follow the groups. A side column lists the questions waiting for the owner, the active and recently failed jobs (a running job shows how long it has gone without progress once the runner's last progress line is 10 minutes old), and tickets whose delivery has not finished. The side column loads separately, so it stays visible when the ticket list fails, and the other way round; when its reload fails it keeps the last data with its time.
 - **Ticket** (`/develop/:id`) shows the delivery progress, the questions waiting for the owner, the jobs waiting for an answer with their full question and options, and tabs for the conversation, requirements and other documents (with a version comparison), the decision log, the plan, the jobs with their progress and full report, and the timeline. A merged ticket links to the ticket it was merged into. A side column shows delivery, runners and review findings. A yellow banner appears when an active job's runner is offline.
 
 The owner sees answer buttons and boxes and a message box. A question with options lists each option's full text, the first marked as the proposal, and has one button per option (`(a) Proposal · short`, the first in the primary color) instead of **As proposed**, next to **Change answer** and **Open {platform}**; the buttons wrap on narrow screens. A question without options keeps **As proposed** and **Change answer**. A viewer sees a read-only version with an **Open {platform}** link to the question message or the ticket's chat instead. Platform names come from the ticket's chat; without one the console says "the chat". The link uses the platform adapter's optional `messageLink`; without a link there is no button. Pages reload their data after a write and when a task event arrives on `/api/events`; there is no other live update.
 
-The header shows each runner's free slots, its login's days left once 7 or fewer remain (the end time is in the runner's tooltip), the workspace time zone and clock, and the Light, Dark, and System themes. System follows the device preference. The console's theme is the Sakura PrimeVue preset in `ui/app/themes/primevue.ts`, with the matching tokens in `ui/app/assets/css/main.css`; every console string is in `ui/app/lib/i18n.ts` in `en` and `zh-TW`.
+The header groups the pages into **Operations** (Overview, Tasks) and **Development** (Development); the navigation lists every page in `ui/app/lib/nav.ts`, and an entry can show a workspace count as a badge, such as pending approvals. A narrow desktop folds Development into a menu, and a phone shows a top bar with a menu button that opens both groups in a drawer, the current one open. The header also shows whether the live event stream is connected (**Live**, **Reconnecting…**, or **Offline** after 30 seconds without it), each runner's free slots, its login's days left once 7 or fewer remain (the end time is in the runner's tooltip), the workspace time zone and clock, and the Light, Dark, and System themes. System follows the device preference. The console's theme is the Sakura PrimeVue preset in `ui/app/themes/primevue.ts`, with the matching tokens in `ui/app/assets/css/main.css`; every console string is in `ui/app/lib/i18n.ts` in `en` and `zh-TW`.
 
 ### Development writes
 
@@ -78,13 +82,13 @@ Read endpoints take `GET` and return JSON; the [development writes](#development
 | `/api/develop`                         | Tickets with their counts and delivery, filter options, and jobs without a ticket.                                       |
 | `/api/develop/activity`                | Open questions, active and recently failed jobs, unfinished deliveries, and runners.                                     |
 | `/api/develop/ticket?id=`              | One ticket with everything the ticket page shows; 404 with the latest ticket ID when it does not exist.                  |
-| `/api/overview?agent=`                 | Overview data, optionally for one agent.                                                                                 |
+| `/api/overview?agent=`                 | Overview data, optionally for one agent, with the running and queued runner jobs of every chat in `jobs`.                |
 | `/api/agents`                          | Agent state.                                                                                                             |
 | `/api/chats`                           | Known chats.                                                                                                             |
 | `/api/chat?adapter=&id=&before=`       | A chat's message window. `before` loads older messages.                                                                  |
 | `/api/message-raw?adapter=&chat=&seq=` | The stored raw form of one message.                                                                                      |
 | `/api/tasks`                           | A filtered page of tasks. See [Task list](#task-list).                                                                   |
-| `/api/task?id=`                        | Task detail.                                                                                                             |
+| `/api/task?id=`                        | Task detail, with `tickets` and `pruned`. See [Task detail](#task-detail).                                               |
 | `/api/trace?task=`                     | A task's trace.                                                                                                          |
 | `/api/tool-call?task=&seq=`            | One recorded tool call.                                                                                                  |
 | `/api/approvals?recent=50`             | Pending and recent approvals.                                                                                            |
@@ -110,6 +114,10 @@ Read endpoints take `GET` and return JSON; the [development writes](#development
 Task rows include totals for `inputTokens`, `outputTokens`, `cachedInputTokens`, and `cacheWriteTokens`. The latest context size is reported separately as `contextTokens`. Unreported counts are `null` in the list and omitted from task detail.
 
 Task detail also includes `task.agentRuns` with per-run totals. Each run's `prompt` contains the resume flag, tool and image counts, character counts, and 16-character SHA-256 prefixes. Tool size and hash use the JSON of tool names, descriptions, and schemas. Instructions use the rendered trusted system and rule blocks in request order. Summary, history, and new-message sizes count block text. The trace records sizes and hashes for these measurements. When a prior run in the same provider session has hashes, the detail shows whether each hash changed.
+
+### Task detail
+
+`GET /api/task?id=` returns the task record. `tickets` lists the tickets the task belongs to as `{ id, title }`, sorted by ID: the union of the ticket of its work chat, the tickets of the runner jobs it started, the ticket of the message that triggered it, and the tickets named by the `ticket`, `from`, `into` or `parent` argument of its recorded `ticket.*` tool calls. A ticket that no longer exists is left out. `pruned` is `true` when record retention removed the task's input, output, execution log and tool details; timing, tokens, outcome and sent message IDs remain.
 
 ## Tool details
 

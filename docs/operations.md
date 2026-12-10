@@ -224,7 +224,7 @@ After each start, the gateway sends one startup notice to the owner's direct cha
 
 The gateway writes structured events to stderr as one JSON object per line, with `level` and `event` fields. The launcher writes its `update.*` events to stdout as one JSON object per line with an `event` field. Under the installer's user service, read both with `journalctl --user -u tsugimori.service`.
 
-Use `/status` for chat state. Until #103 rebuilds the task pages of the [admin web UI](../plugins/web/README.md), read persisted task records and traces from its `/api/task` and `/api/trace`. `corepack pnpm exec tsugimori prompt-report [dir] [--json]` reports prompt sizes and cache usage from the running gateway; see [Memory and context](memory-and-context.md).
+Use `/status` for chat state. The [admin web UI](../plugins/web/README.md) lists tasks at `/tasks` and shows each persisted task record and trace at `/task/<id>`; `/api/task` and `/api/trace` return the same data. `corepack pnpm exec tsugimori prompt-report [dir] [--json]` reports prompt sizes and cache usage from the running gateway; see [Memory and context](memory-and-context.md).
 
 ## Speed report
 

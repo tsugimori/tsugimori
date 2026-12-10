@@ -110,10 +110,13 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
       records: { bytes: 0, maxBytes: 2147483648 },
       chats: [chat],
       totals: { chats: 1, tasksToday: 4, failedToday: 2, pendingApprovals: 0 },
+      jobs: { running: 2, queued: 1 },
     }),
     task: async (id) =>
       id === 'task'
         ? {
+            tickets: [{ id: 60, title: payload }],
+            pruned: false,
             task: {
               ...ref,
               id,
@@ -659,6 +662,7 @@ test('task list follows cursors in each sort order', async (t) => {
   t.after(f.stop);
   const url = f.url + '/api/tasks?';
   const newest = [
+    'fixture-queued',
     'fixture-running',
     'fixture-completed',
     'fixture-silent',
@@ -667,11 +671,28 @@ test('task list follows cursors in each sort order', async (t) => {
     'fixture-task-2',
     'fixture-task-3',
     'fixture-task-4',
+    'fixture-sticker',
+    'fixture-memory',
+    'fixture-pruned',
   ];
   const orders = {
     newest,
     oldest: [...newest].reverse(),
-    duration: [newest[1], ...newest.slice(3), newest[2], newest[0]],
+    // Longest first, ties newest first, unfinished tasks last.
+    duration: [
+      'fixture-memory',
+      'fixture-completed',
+      'fixture-pruned',
+      'fixture-failed',
+      'fixture-task-1',
+      'fixture-task-2',
+      'fixture-task-3',
+      'fixture-task-4',
+      'fixture-sticker',
+      'fixture-silent',
+      'fixture-queued',
+      'fixture-running',
+    ],
   };
   for (const [sort, expected] of Object.entries(orders)) {
     const params = new URLSearchParams({ limit: '1', sort });
@@ -732,7 +753,7 @@ test('a failed request passes its error to logError', async (t) => {
 
 const viewerHeaders = { 'X-Fixture-Identity': 'viewer' };
 
-test('the console root opens the development list and old pages get the console', async (t) => {
+test('the console root redirects to the overview and every page gets the console', async (t) => {
   const f = await fixture();
   t.after(f.stop);
   await writeFile(join(f.directory, '200.html'), '<title>Admin SPA</title>');
@@ -742,8 +763,9 @@ test('the console root opens the development list and old pages get the console'
   );
   const root = await fetch(f.url + '/', { headers, redirect: 'manual' });
   assert.equal(root.status, 302);
-  assert.equal(root.headers.get('location'), '/develop');
+  assert.equal(root.headers.get('location'), '/overview');
   for (const path of [
+    '/overview',
     '/develop',
     '/develop/60',
     '/tasks',
@@ -791,6 +813,26 @@ test('owners and viewers read the development APIs and the requester role', asyn
     404,
   );
   assert.equal((await fetch(f.url + '/api/develop')).status, 403);
+});
+
+test('viewers read the overview, task list and task detail with their new fields', async (t) => {
+  const f = await fixture();
+  t.after(f.stop);
+  for (const who of [headers, viewerHeaders]) {
+    const overview = await (
+      await fetch(f.url + '/api/overview', { headers: who })
+    ).json();
+    assert.deepEqual(overview.jobs, { running: 2, queued: 1 });
+    const detail = await (
+      await fetch(f.url + '/api/task?id=task', { headers: who })
+    ).json();
+    assert.deepEqual(detail.tickets, [{ id: 60, title: payload }]);
+    assert.equal(detail.pruned, false);
+    assert.equal(
+      (await fetch(f.url + '/api/tasks?limit=25', { headers: who })).status,
+      200,
+    );
+  }
 });
 
 function post(
