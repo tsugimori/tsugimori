@@ -587,3 +587,29 @@ test('a redactor that fails while recording does not stop the send or the edit',
     ],
   );
 });
+
+test('a running subagent stays out of the job’s chat status message; the stall shows as without it', async (t) => {
+  const { edits, job, nextEdit, progress, sent, state } = setup(t);
+  const subagents = [
+    {
+      title: 'Review the chat page',
+      tool: 'corepack pnpm test:related',
+      output: 'All 12 tests passed',
+      quietMs: 0,
+    },
+  ];
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  state.activity = quiet(3, { subagents });
+  progress.activity(job);
+  progress.update(job, 'Handing the review to a subagent');
+  await nextEdit();
+  assert.match(plain(edits.at(-1)!.text), /no new output/u);
+  const text = plain(edits.at(-1)!.text);
+  assert.doesNotMatch(text, /Review the chat page|test:related|12 tests/u);
+  // The same stall segment as a report without subagents.
+  assert.equal(
+    stallSegment(quiet(3, { subagents }), 'en'),
+    stallSegment(quiet(3), 'en'),
+  );
+});

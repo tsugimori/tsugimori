@@ -1014,7 +1014,7 @@
     },
     {
       "name": "job.list",
-      "description": "List this chat’s background jobs, newest first (last 20), and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
+      "description": "List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1024,7 +1024,7 @@
     },
     {
       "name": "job.get",
-      "description": "Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round. Jobs belong to the chat that started them.",
+      "description": "Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity. Jobs belong to the chat that started them.",
       "schema": {
         "type": "object",
         "additionalProperties": false,

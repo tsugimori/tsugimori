@@ -193,6 +193,32 @@ export function formatElapsed(ms: number) {
     : `${minutes}:${rest}`;
 }
 
+/** Characters of a job's last progress line in `job.list` and ticket state. */
+export const jobProgressChars = 120;
+
+/**
+ * A job's last progress line, on one line and clipped to `jobProgressChars`,
+ * and how many whole minutes ago it came; nothing before the first one.
+ */
+export function lastProgress(
+  store: Pick<Store, 'jobEvents'>,
+  jobId: string,
+  now: number,
+): { lastProgress?: { minutesAgo: number; text: string } } {
+  const [event] = store.jobEvents(jobId, { kinds: ['progress'], limit: 1 });
+  if (!event) return {};
+  const text = event.text.replace(/\s+/gu, ' ').trim();
+  return {
+    lastProgress: {
+      text:
+        [...text].length > jobProgressChars
+          ? `${[...text].slice(0, jobProgressChars - 1).join('')}…`
+          : text,
+      minutesAgo: Math.max(0, Math.floor((now - event.at) / 60_000)),
+    },
+  };
+}
+
 export function jobDuration(
   job: Pick<JobRecord, 'endedAt' | 'startedAt'>,
   now = Date.now(),
@@ -992,14 +1018,23 @@ export class Jobs {
 
   /** Keeps a runner job's latest activity, its command redacted. */
   recordActivity(activity: RunnerJobActivity) {
-    const { command } = activity;
+    const { command, subagents } = activity;
+    const redact = this.#deps.redact;
     this.#activity.set(activity.jobId, {
-      activity: command
-        ? {
-            ...activity,
-            command: { ...command, text: this.#deps.redact(command.text) },
-          }
-        : activity,
+      activity: {
+        ...activity,
+        ...(command && {
+          command: { ...command, text: redact(command.text) },
+        }),
+        ...(subagents && {
+          subagents: subagents.map(({ output, tool, title, quietMs }) => ({
+            title: redact(title),
+            quietMs,
+            ...(tool !== undefined && { tool: redact(tool) }),
+            ...(output !== undefined && { output: redact(output) }),
+          })),
+        }),
+      },
       at: this.#now(),
     });
   }
@@ -1019,7 +1054,8 @@ export class Jobs {
     const entry = this.#activity.get(job.id);
     if (!entry) return;
     const since = Math.max(0, this.#now() - entry.at);
-    const { command, quietMs, stallId, turnEnded, wakeInMs } = entry.activity;
+    const { command, quietMs, stallId, subagents, turnEnded, wakeInMs } =
+      entry.activity;
     const wake = wakeInMs === undefined ? 0 : wakeInMs - since;
     return {
       quietMs: quietMs + since,
@@ -1027,6 +1063,12 @@ export class Jobs {
       turnEnded,
       ...(command && {
         command: { text: command.text, runningMs: command.runningMs + since },
+      }),
+      ...(subagents?.length && {
+        subagents: subagents.map((subagent) => ({
+          ...subagent,
+          quietMs: subagent.quietMs + since,
+        })),
       }),
       ...(wake > 0 && { wakeInMs: wake }),
     };
@@ -1574,6 +1616,20 @@ export class Jobs {
           },
         }),
       }),
+      ...(runner &&
+        job.endedAt === null &&
+        lastProgress(this.#deps.store, job.id, this.#now())),
+      ...(detail &&
+        activity?.subagents && {
+          subagents: activity.subagents.map(
+            ({ output, quietMs, title, tool }) => ({
+              task: title,
+              ...(tool !== undefined && { tool }),
+              ...(output !== undefined && { output }),
+              noActivityFor: formatElapsed(quietMs),
+            }),
+          ),
+        }),
       ...(detail &&
         runner && {
           branch: job.branch,
@@ -1619,7 +1675,7 @@ export class Jobs {
       {
         name: 'job.list',
         description:
-          'List this chat’s background jobs, newest first (last 20), and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
+          'List this chat’s background jobs, newest first (last 20), with each unfinished runner job’s last progress line and how many minutes ago it came, and the registered runners with their connection, free slots, revision, agent login and tools. Jobs belong to the chat that started them.',
         schema: object({}, []),
         run: (_args, task) => {
           this.#checkTicketOwner(task.chat, task.principal.userId);
@@ -1637,7 +1693,7 @@ export class Jobs {
       {
         name: 'job.get',
         description:
-          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round. Jobs belong to the chat that started them.',
+          'Get one of this chat’s background jobs: the tail of an exec job’s output, or a runner job’s branch, result, last progress lines, open question and replies, and while it runs its activity: time without new output, what runs and for how long, whether the lead’s turn ended and its next scheduled round, and the lead’s running subagents: each one’s task, current tool, latest output line and time without activity. Jobs belong to the chat that started them.',
         schema: object({ jobId: id }, ['jobId']),
         run: (args, task) =>
           Promise.resolve(

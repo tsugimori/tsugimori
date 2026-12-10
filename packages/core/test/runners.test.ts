@@ -2290,6 +2290,166 @@ test('job.get and job.list carry the activity of a running job; none without a r
   assert.equal(late.stalled, true);
 });
 
+/** `job.get` and the job's `job.list` entry, as the owner calls them. */
+function jobTools(f: Awaited<ReturnType<typeof stallFixture>>) {
+  const context = {
+    chat,
+    principal: { adapterId: chat.adapterId, userId: 'owner' },
+  } as never;
+  const tool = (name: string) =>
+    f.f.jobs.tools().find((item) => item.name === name)!;
+  const get = async () =>
+    (await tool('job.get').run({ jobId: f.job.id }, context)) as Record<
+      string,
+      unknown
+    >;
+  const list = async () =>
+    (
+      (await tool('job.list').run({}, context)) as {
+        jobs: (Record<string, unknown> & { jobId: string })[];
+      }
+    ).jobs.find(({ jobId }) => jobId === f.job.id);
+  return { get, list };
+}
+
+test('job.get lists the lead’s running subagents with their task, tool, latest output and idle time; ended ones and job.list leave them out', async (t) => {
+  const fixture = await stallFixture(t);
+  const { clock, f, report, stallWakes } = fixture;
+  const { get, list } = jobTools(fixture);
+  const progress = f.progress.length;
+  await report({
+    quietMs: 0,
+    stallId: '4',
+    turnEnded: false,
+    command: { text: 'Agent', runningMs: 6 * minute },
+    subagents: [
+      {
+        title: 'Review the chat page',
+        tool: 'corepack pnpm test:related --token hunter2',
+        output: 'ok 12 - renders on phones',
+        quietMs: 10_000,
+      },
+      { title: 'Search the docs', quietMs: 2 * minute },
+      // Malformed entries from a runner are dropped.
+      { title: 7, quietMs: 1 } as never,
+      { title: 'No time' } as never,
+    ],
+  });
+  clock.now += minute;
+  const got = await get();
+  assert.deepEqual(got.subagents, [
+    {
+      task: 'Review the chat page',
+      tool: 'corepack pnpm test:related --token [REDACTED]',
+      output: 'ok 12 - renders on phones',
+      noActivityFor: '1:10',
+    },
+    { task: 'Search the docs', noActivityFor: '3:00' },
+  ]);
+  // The lead's activity keeps its fields and gains none.
+  assert.deepEqual(got.activity, {
+    noOutputFor: '1:00',
+    stalled: false,
+    running: 'Agent',
+    runningFor: '7:00',
+    turnEnded: false,
+  });
+  // job.list stays short: no subagents.
+  const listed = await list();
+  assert.equal(listed?.subagents, undefined);
+  assert.deepEqual(listed?.activity, got.activity);
+  // Subagent activity is neither posted to the chat nor a wake.
+  assert.equal(f.progress.length, progress);
+  assert.equal(f.woken.length, 0);
+  assert.equal(stallWakes().length, 0);
+  // Once they end, the runner reports none and none are listed.
+  await report({ quietMs: 0, stallId: '5', turnEnded: false });
+  assert.equal((await get()).subagents, undefined);
+});
+
+test('job.list shows a running job’s last progress line clipped to 120 characters and its age in minutes; a finished job shows none', async (t) => {
+  const fixture = await stallFixture(t);
+  const { clock, event, f, job } = fixture;
+  const { get, list } = jobTools(fixture);
+  // Before any progress there is none.
+  assert.equal((await list())?.lastProgress, undefined);
+  event({ type: 'job.progress', at: clock.now, text: 'Reading the code' });
+  await f.until(() =>
+    f.progress.some(({ text }) => text === 'Reading the code'),
+  );
+  const long = `Running the checks\n${'x'.repeat(200)}`;
+  event({ type: 'job.progress', at: clock.now, text: long });
+  await f.until(() => f.progress.some(({ text }) => text === long));
+  clock.now += 7 * minute + 30_000;
+  const listed = (await list())?.lastProgress as {
+    minutesAgo: number;
+    text: string;
+  };
+  assert.equal(listed.minutesAgo, 7);
+  assert.equal([...listed.text].length, 120);
+  assert.match(listed.text, /^Running the checks x+…$/u);
+  // job.get keeps its progress lines as before, and has the same last line.
+  const got = await get();
+  assert.deepEqual(
+    (got.progress as { text: string }[]).map(({ text }) => text),
+    ['Reading the code', long],
+  );
+  assert.deepEqual(got.lastProgress, listed);
+  event({
+    type: 'job.result',
+    status: 'done',
+    summary: 'Done',
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    headSha: 'head',
+    pushed: false,
+    commits: [],
+    diffstat: { files: 0, insertions: 0, deletions: 0, perFile: [] },
+    testTail: '',
+  });
+  await f.until(() => f.store.getJob(job.id)?.status === 'done');
+  assert.equal((await list())?.lastProgress, undefined);
+});
+
+test('with subagent activity, a question still wakes the chat, the waiting job shows none, and the answer and cancel work as before', async (t) => {
+  const fixture = await stallFixture(t);
+  const { event, f, job, report, runner } = fixture;
+  const { get } = jobTools(fixture);
+  await report({
+    quietMs: 0,
+    stallId: '2',
+    turnEnded: false,
+    subagents: [{ title: 'Run the tests', quietMs: 0 }],
+  });
+  assert.ok((await get()).subagents);
+  event({ type: 'job.question', questionId: 'q1', text: 'Which API?' });
+  await f.until(() => f.woken.length === 1);
+  assert.equal(f.store.getJob(job.id)?.status, 'waiting_input');
+  assert.equal((await get()).subagents, undefined);
+  const reply = f.hub.reply(f.store.getJob(job.id)!, {
+    by: 'lead',
+    questionId: 'q1',
+    text: 'v2',
+  });
+  const sent = await runner.next('job.reply');
+  runner.send({ type: 'done', requestId: sent.requestId });
+  await reply;
+  event({ type: 'job.resumed', cause: 'reply' });
+  await f.until(() => f.store.getJob(job.id)?.status === 'running');
+  await report({
+    quietMs: 0,
+    stallId: '3',
+    turnEnded: false,
+    subagents: [{ title: 'Run the tests', quietMs: 0 }],
+  });
+  assert.equal(await f.jobs.cancel(job.id, { wake: false }), true);
+  await runner.next('job.cancel');
+  assert.equal(f.store.getJob(job.id)?.status, 'cancelled');
+  assert.equal((await get()).subagents, undefined);
+  // A job cancelled by the agent does not wake its chat, as before.
+  assert.equal(f.woken.length, 1);
+});
+
 const otherChat = { adapterId: 'fake-main', chatId: 'other-room' };
 
 /**

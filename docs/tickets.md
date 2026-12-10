@@ -94,7 +94,7 @@ The ticket must be visible in the chat, and a message that already belongs to a 
 
 ### Ticket state
 
-The owner's ticket turns, in either mode, and the owner's ordinary turns in dev mode get a compact ticket state block after the fixed start of the context: the numbers of the open tickets by status, what waits on the owner (open and answered questions, pending approvals in work chats), the tickets changed since local midnight, and running background jobs of tickets with their labels. It covers only tickets visible in the chat (see [Privacy](#privacy)), lists at most 30 entries per field, and is left out when all fields are empty. Members' turns and chat mode ordinary turns never get it.
+The owner's ticket turns, in either mode, and the owner's ordinary turns in dev mode get a compact ticket state block after the fixed start of the context: the numbers of the open tickets by status, what waits on the owner (open and answered questions, pending approvals in work chats), the tickets changed since local midnight, and running background jobs of tickets with their labels and each one's last progress line with its age in minutes (see [What a running job is doing](runners.md#what-a-running-job-is-doing)). It covers only tickets visible in the chat (see [Privacy](#privacy)), lists at most 30 entries per field, and is left out when all fields are empty. Members' turns and chat mode ordinary turns never get it.
 
 ## Opening, splitting, and merging
 

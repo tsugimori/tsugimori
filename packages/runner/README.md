@@ -171,9 +171,12 @@ not check again.
   `timestamp` when it has one), its open tool calls, its background tasks (`background_tasks_changed`), whether the
   turn's `result` came while the process still runs, and the round it scheduled with `ScheduleWakeup`. A background
   task shows the `input.command` of the `Bash` call that `task_started` names by `tool_use_id`, without leading
-  `cd <dir> &&` steps, else its description. Once a minute,
+  `cd <dir> &&` steps, else its description. It also follows the lead's running subagents: a `task_started` of type
+  `local_agent` starts one under its description, the lines whose `parent_tool_use_id` is the call that started it
+  give its open tool calls and the last line of its latest text or tool result, and `task_notification`, a
+  `task_updated` that ends it, or the lead's result for a foreground subagent's call ends it. Once a minute,
   on the resource check, it sends the gateway an `activity` message with each running job's quiet time, what runs and
-  for how long, and a stall ID that changes with every output and every new turn. Commands are redacted, then cut to
+  for how long, its running subagents, and a stall ID that changes with every output and every new turn. Commands and subagents' texts are redacted, then cut to
   their first 200 characters, a background task's to its first 60 and `…`. `activity` is not a job event and does not go through the outbox. See
   [Jobs without new output](../../docs/runners.md#jobs-without-new-output). The liveness check still counts every
   line, heartbeats included.

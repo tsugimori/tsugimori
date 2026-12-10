@@ -1001,6 +1001,49 @@ test('activity reports running jobs with the command redacted before it is clipp
     ]);
     assert.equal(later.jobs[0]?.command?.text, `${'z'.repeat(50)} [REDACTED…`);
     assert.doesNotMatch(JSON.stringify(later), /env-valu|Hide it/);
+    // A subagent's task, tool and output are redacted before they are clipped.
+    await appendFile(
+      join(job.dir, 'agent.jsonl'),
+      [
+        {
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'a1',
+          tool_use_id: 'agent',
+          description: 'Check env-value-to-hide',
+          task_type: 'local_agent',
+          is_backgrounded: true,
+        },
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'agent',
+          message: {
+            content: [
+              { type: 'text', text: 'Found env-value-to-hide' },
+              {
+                type: 'tool_use',
+                id: 's1',
+                name: 'Bash',
+                input: { command },
+              },
+            ],
+          },
+        },
+      ]
+        .map((line) => JSON.stringify(line) + '\n')
+        .join(''),
+    );
+    await until(() => job.meta.activity?.subagents?.[0]?.calls.length === 1);
+    const beforeAgents = gw.received.length;
+    loop.reportActivity();
+    await until(() => gw.received.length > beforeAgents);
+    const agents = gw.received.at(-1);
+    assert.ok(agents?.type === 'activity');
+    const [subagent] = agents.jobs[0]?.subagents ?? [];
+    assert.equal(subagent?.title, 'Check [REDACTED]');
+    assert.equal(subagent?.output, 'Found [REDACTED]');
+    assert.equal(subagent?.tool, `${'x'.repeat(190)} [REDACTE…`);
+    assert.doesNotMatch(JSON.stringify(agents), /env-value/);
     // Activity is not a job event: nothing waits for an acknowledgement.
     const { Outbox } = await import('../src/outbox.ts');
     assert.ok(

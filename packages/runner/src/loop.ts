@@ -413,18 +413,31 @@ export class RunnerLoop {
     const jobs = this.#activeJobs().flatMap((job) => {
       const reported = job.activity(now);
       if (!reported) return [];
-      const { command, ...rest } = reported;
+      const { command, subagents, ...rest } = reported;
       const activity: RunnerJobActivity = rest;
-      if (command) {
-        // Redacted before it is clipped, so no part of a secret is left.
-        const chars = [...redact(command.text)];
-        const text = command.background
-          ? clipBackgroundCommand(chars)
-          : chars.length > runnerActivityCommandChars
-            ? `${chars.slice(0, runnerActivityCommandChars - 1).join('')}…`
-            : chars.join('');
-        activity.command = { runningMs: command.runningMs, text };
-      }
+      // Redacted before it is clipped, so no part of a secret is left.
+      const clip = (text: string) => {
+        const chars = [...redact(text)];
+        return chars.length > runnerActivityCommandChars
+          ? `${chars.slice(0, runnerActivityCommandChars - 1).join('')}…`
+          : chars.join('');
+      };
+      if (command)
+        activity.command = {
+          runningMs: command.runningMs,
+          text: command.background
+            ? clipBackgroundCommand([...redact(command.text)])
+            : clip(command.text),
+        };
+      if (subagents)
+        activity.subagents = subagents.map(
+          ({ output, quietMs, title, tool }) => ({
+            title: clip(title),
+            quietMs,
+            ...(tool && { tool: clip(tool) }),
+            ...(output && { output: clip(output) }),
+          }),
+        );
       return [activity];
     });
     if (jobs.length) this.#send({ type: 'activity', jobs });

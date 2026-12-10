@@ -39,7 +39,10 @@ export const runnerCloseCodes = {
 export const runnerUpdateExitCode = 75;
 
 export const runnerFrameBytes = 1024 * 1024;
-/** Characters of a running command's first line that `activity` carries. */
+/**
+ * Characters of a running command's first line, and of each text of a
+ * subagent, that `activity` carries.
+ */
 export const runnerActivityCommandChars = 200;
 export const runnerDiffChunkBytes = 256 * 1024;
 
@@ -375,6 +378,14 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
   | { delayMs: number; supplementId: string; type: 'job.supplement' }
 );
 
+/** One running subagent of a job's lead (`RunnerJobActivity.subagents`). */
+export interface RunnerSubagentActivity {
+  output?: string;
+  quietMs: number;
+  title: string;
+  tool?: string;
+}
+
 /**
  * What a running job's lead is doing, as the runner sees it in the lead's
  * stream. Times are durations the runner measured, so the gateway never
@@ -395,6 +406,13 @@ export interface RunnerJobActivity {
   quietMs: number;
   /** The same while no new output arrives; a new value is a new stall. */
   stallId: string;
+  /**
+   * The lead's subagents still running, oldest first: the description the
+   * lead gave each, its open tool call (a shell command's first line or the
+   * tool's name), the last line of its latest text or tool result, and the
+   * time since its last line. Ended subagents are left out.
+   */
+  subagents?: RunnerSubagentActivity[];
   /** The lead returned its turn's result and its process waits. */
   turnEnded: boolean;
   /** Until the next round the lead scheduled itself, when one is pending. */

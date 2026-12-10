@@ -4108,6 +4108,63 @@ test('chat mode carries no ticket list or state; dev mode carries both, with the
   assert.ok(devTurn.tools.some(({ name }) => name === 'ticket.delivery'));
 });
 
+test('the ticket state’s running jobs carry each one’s last progress line clipped to 120 characters and its age in minutes', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.settled();
+  const job = (label: string) => {
+    const record = newJobRecord({
+      ...chat,
+      label,
+      provider: 'runner',
+      runnerId: 'box',
+      startedAt: Date.now(),
+      status: 'running',
+      ticketId: 1,
+      userId: 'owner',
+    });
+    f.store.createJob(record, { chat: 10, total: 10 });
+    return record.id;
+  };
+  const busy = job('fix login');
+  job('no progress yet');
+  const progress = (seq: number, text: string, at: number) =>
+    f.store.addJobEvent({
+      jobId: busy,
+      seq,
+      kind: 'progress',
+      text,
+      data: null,
+      at,
+    });
+  progress(1, 'Reading the code', Date.now() - 20 * 60_000);
+  progress(
+    2,
+    `Waiting for the subagent\n${'y'.repeat(300)}`,
+    Date.now() - 6.5 * 60_000,
+  );
+  await f.dev();
+  await f.send('m2', 'how far is it?');
+  await f.settled();
+  const running = data(f.turns.at(-1)!, 'Ticket state')?.runningJobs as {
+    label: string;
+    lastProgress?: { minutesAgo: number; text: string };
+    ticket: number;
+  }[];
+  const withProgress = running.find(({ label }) => label === 'fix login');
+  const without = running.find(({ label }) => label === 'no progress yet');
+  assert.equal(withProgress?.ticket, 1);
+  assert.equal(withProgress?.label, 'fix login');
+  assert.equal(withProgress?.lastProgress?.minutesAgo, 6);
+  assert.equal([...withProgress!.lastProgress!.text].length, 120);
+  assert.match(
+    withProgress!.lastProgress!.text,
+    /^Waiting for the subagent y+…$/u,
+  );
+  // A job without progress keeps its short entry.
+  assert.deepEqual(without, { ticket: 1, label: 'no progress yet' });
+});
+
 test('the ticket state lists waiting questions, and members never get it', async (t) => {
   const f = await groupFixture(t);
   await f.dev(group({ userId: 'owner' }));
