@@ -28,6 +28,7 @@ import type { GitContext, GitRemote } from './git.ts';
 import type { JobMcpDelivery, JobMcpRecord } from './job-mcp.ts';
 
 import { shellQuote } from './backends.ts';
+import { claudeAiLogin } from './claude-auth.ts';
 import {
   CommitIdentityError,
   resolveJobIdentity,
@@ -545,7 +546,16 @@ export class ClaudeJob {
     const { dispatch } = this.meta;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     if (this.meta.identity?.coAuthor) await writeJobHooks(this.#hooks);
-    await writeFile(join(this.#dir, 'rules.md'), leadRules(dispatch));
+    const artifacts = claudeAiLogin(this.#deps.env);
+    if (!artifacts)
+      this.#deps.log('info', 'runner.artifact_unavailable', {
+        jobId: this.id,
+        reason: 'not_claude_ai_login',
+      });
+    await writeFile(
+      join(this.#dir, 'rules.md'),
+      leadRules({ ...dispatch, artifacts }),
+    );
   }
 
   /**
@@ -589,6 +599,9 @@ export class ClaudeJob {
         TSUGIMORI_BASE_REF: `refs/remotes/origin/${dispatch.base}`,
       }),
       TSUGIMORI_JOB_DIR: this.#dir,
+      // `claude -p` leaves Claude Design artifacts off unless asked; the lead
+      // publishes one only when its job asks for a design.
+      CLAUDE_CODE_ARTIFACT: '1',
       TMPDIR: this.#tmp,
       PORT_BASE: String(20_000 + this.meta.slot * 100),
       npm_config_store_dir: '/root/.local/share/pnpm/store',

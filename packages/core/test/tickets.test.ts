@@ -20,7 +20,12 @@ import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
 import { ticketJobContext } from '../src/runner-tools.ts';
 import { questionsMessage, ticketMessages } from '../src/ticket-messages.ts';
-import { isAck, isBlanketAnswer, startOfLocalDay } from '../src/tickets.ts';
+import {
+  isAck,
+  isBlanketAnswer,
+  startOfLocalDay,
+  ticketWorkGuidance,
+} from '../src/tickets.ts';
 import { mirrorId } from '../src/work-adapter.ts';
 import {
   adapterId,
@@ -1428,6 +1433,14 @@ test('the agent decides for the owner, asks only in six categories with its prop
   assert.match(
     description('job.escalate'),
     /only in a category that holds up the work \(irreversible, cost, security, deviation\) or for missing_info[\s\S]*no_direction is refused/u,
+  );
+});
+
+test('the work chat stores a design artifact URL and continues the job after the owner comments', () => {
+  assert.ok(
+    ticketWorkGuidance.includes(
+      'When a job’s report gives a Claude Design artifact URL, store the URL as the ticket’s design artifact with ticket.artifact and send it to the owner, who comments on claude.ai and tells you when done; then continue the same job so the lead reads the comments and the latest version itself and revises. When the report says the artifact cannot be published, tell the owner the reason.',
+    ),
   );
 });
 

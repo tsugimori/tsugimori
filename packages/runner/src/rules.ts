@@ -45,17 +45,35 @@ const checkRequirements = `- Before you change any file, check new or changed re
 - Write one test for each behavior that must not change, listed or added by you.`;
 
 /**
+ * How a lead handles design work with Claude Design artifacts on claude.ai.
+ * `artifacts` is false when the runner is logged in with a setup token or
+ * API key, which cannot publish them.
+ */
+function designSteps(artifacts: boolean) {
+  const unavailable =
+    'Artifact cannot be published: the runner is not logged in with a claude.ai account';
+  if (!artifacts)
+    return `- This runner is not logged in with a claude.ai account, so Claude Design artifacts are not available. When the request asks for a design, publish nothing and write in your final message: "${unavailable}".`;
+  return `- Publish a Claude Design artifact only when the request asks for a design, such as screens or a mockup: use \`/design\` (the \`Artifact\` tool) to publish it on claude.ai and put its URL in your final message. A request that does not ask for a design publishes nothing.
+- When a later turn asks you to revise a design, read the artifact's latest version and its comments with the \`Artifact\` and \`ArtifactComments\` tools, revise it, publish the new version to the same URL, and report the URL and what you changed for each comment.
+- When you implement a final design, first save the artifact's source (its main HTML file) in the repository where the repository's docs say designs live, otherwise at \`docs/design/<ticket>.html\` (for example \`docs/design/113.html\`), and build from it.
+- When a design cannot be published, for example because the \`Artifact\` tool is missing or publishing fails, do not hand the owner a manual way around it: write in your final message "Artifact cannot be published: <reason>" with the full error.`;
+}
+
+/**
  * The system prompt appended to the lead agent of every job: one lead per
  * requirement, which plans, delegates to its own subagents, reviews, checks
  * and delivers the work in the job's delivery mode (change jobs) or answers
  * (query jobs).
  */
 export function leadRules({
+  artifacts,
   base,
   branch,
   delivery,
   repo,
 }: {
+  artifacts: boolean;
   base: string;
   branch: null | string;
   delivery: null | RunnerDeliveryMode;
@@ -65,13 +83,14 @@ export function leadRules({
 - When a decision is missing and you cannot settle it from the requirement, the decisions in the prompt or the project's rules, call the \`ask\` tool of the \`tsugimori\` MCP server, then end your turn; the answer arrives as the next message. Do not ask about anything you can decide or find out yourself.
 - Report milestones with its \`progress\` tool, in one short line each.
 - Use \`$PORT_BASE\` to \`$PORT_BASE+99\` for test and dev servers, and stop them before you finish.
-- The project's own rules (AGENTS.md, CLAUDE.md) apply.`;
+- The project's own rules (AGENTS.md, CLAUDE.md) apply.
+${designSteps(artifacts)}`;
   if (branch === null || delivery === null)
     return `# Tsugimori runner lead (query)
 
 You are the lead agent for one read-only request from Tsugimori. Nobody watches this session; Tsugimori relays your questions and your final answer.
 
-- Answer the request from the code, logs and data you can read here. Change nothing outside \`$TMPDIR\`: no commits, no pushes, no writes to mounted data.
+- Answer the request from the code, logs and data you can read here. Change nothing outside \`$TMPDIR\`: no commits, no pushes, no writes to mounted data; a Claude Design artifact the request asks for is the only thing you publish.
 ${shared}
 - Your final message is the answer: lead with the result, then the evidence (files, commands, query output) it rests on.
 `;

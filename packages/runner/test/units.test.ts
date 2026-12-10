@@ -412,7 +412,14 @@ test('the lead rules describe each delivery mode', () => {
   const rules = (
     delivery: 'branch' | 'direct' | 'pr',
     repo = 'git@github.com:o/app.git',
-  ) => leadRules({ base: 'main', branch: 'tsugimori/7-a', delivery, repo });
+  ) =>
+    leadRules({
+      artifacts: true,
+      base: 'main',
+      branch: 'tsugimori/7-a',
+      delivery,
+      repo,
+    });
   for (const delivery of ['branch', 'direct', 'pr'] as const) {
     const text = rules(delivery);
     // Every mode works on the feature branch and reports through `delivery`.
@@ -450,6 +457,7 @@ test('the lead rules describe each delivery mode', () => {
   );
   assert.match(direct, /report the conflicting files/);
   const query = leadRules({
+    artifacts: true,
     base: 'main',
     branch: null,
     delivery: null,
@@ -474,6 +482,52 @@ test('the lead rules describe each delivery mode', () => {
   assert.equal(forgeOf('git@github.com:o/a.git'), 'github');
   assert.equal(forgeOf('https://token@gitlab.com/o/a'), 'gitlab');
   assert.equal(forgeOf('file:///srv/a.git'), undefined);
+});
+
+test('the lead rules publish a design artifact only when the request asks for one', () => {
+  const change = (artifacts: boolean) =>
+    leadRules({
+      artifacts,
+      base: 'main',
+      branch: 'tsugimori/7-a',
+      delivery: 'pr',
+      repo: null,
+    });
+  const query = leadRules({
+    artifacts: true,
+    base: 'main',
+    branch: null,
+    delivery: null,
+    repo: null,
+  });
+  for (const text of [change(true), query]) {
+    // Jobs that do not ask for a design publish nothing.
+    assert.match(
+      text,
+      /Publish a Claude Design artifact only when the request asks for a design/,
+    );
+    assert.match(
+      text,
+      /A request that does not ask for a design publishes nothing/,
+    );
+    assert.match(text, /use `\/design` \(the `Artifact` tool\)/);
+    assert.match(
+      text,
+      /read the artifact's latest version and its comments with the `Artifact` and `ArtifactComments` tools/,
+    );
+    assert.match(text, /otherwise at `docs\/design\/<ticket>\.html`/);
+    assert.match(text, /"Artifact cannot be published: <reason>"/);
+  }
+  assert.match(
+    query,
+    /a Claude Design artifact the request asks for is the only thing you publish/,
+  );
+  const token = change(false);
+  assert.match(
+    token,
+    /"Artifact cannot be published: the runner is not logged in with a claude\.ai account"/,
+  );
+  assert.doesNotMatch(token, /\/design/);
 });
 
 test('URLs, mirrors, backoff and config', () => {

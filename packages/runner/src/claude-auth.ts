@@ -47,6 +47,15 @@ export function claudeSecretEnv(
 }
 
 /**
+ * Whether jobs run on a claude.ai account login, which Claude Design
+ * artifacts need: a stored setup token or API key in the job environment
+ * replaces it.
+ */
+export function claudeAiLogin(env: Record<string, string>) {
+  return !env.CLAUDE_CODE_OAUTH_TOKEN && !env.ANTHROPIC_API_KEY;
+}
+
+/**
  * Claude Code's login state for jobs: `shared` on the gateway host, `ok`
  * with a stored token, key or credentials file, otherwise `missing`.
  */
