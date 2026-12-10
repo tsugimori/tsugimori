@@ -9,6 +9,8 @@ import type {
 
 import { ChevronDown, ChevronRight, Copy } from '@lucide/vue';
 
+import type { ChatWriteFailure } from '../composables/useChatFeedback.ts';
+
 import {
   chatTasksHref,
   platformName,
@@ -20,21 +22,114 @@ import { dateTime } from '../lib/time.ts';
 
 /**
  * The chat's details column: pending approvals, schedules, standing grants,
- * memory, agent settings, the chat and its latest tasks. Read-only; the owner
- * controls of #103 segment 3 attach to the marked places.
+ * memory, agent settings, the chat and its latest tasks. The owner also
+ * decides approvals, pauses, resumes and cancels schedules, revokes grants
+ * and switches the allowlist here; a viewer sees no controls.
  */
 const props = defineProps<{
   conversation: AdminConversation;
   details: AdminChatDetails;
 }>();
-const { m, now, zone } = useConsole();
+const { m, now, owner, zone } = useConsole();
+const feedback = useChatFeedback();
+const w = computed(() => m.value.chat.write);
 const at = (value: number) =>
   dateTime(value, zone.value, now.value || Date.now());
 const t = computed(() => m.value.chat);
 const chat = computed(() => props.conversation.chat);
 
+/* Owner writes: one inline result per control, a toast for each outcome. */
+const failures = ref<
+  Record<string, { failure: ChatWriteFailure; title: string } | undefined>
+>({});
+const busy = ref<Record<string, boolean>>({});
+const ref_ = computed(() => ({
+  adapter: chat.value.adapterId,
+  chat: chat.value.chatId,
+}));
+async function act<T>(
+  key: string,
+  path: string,
+  body: unknown,
+  ok: (data: T) => { sub?: string; title: string },
+  failed: (failure: ChatWriteFailure) => { sub?: string; title: string },
+) {
+  if (busy.value[key]) return;
+  busy.value[key] = true;
+  failures.value[key] = undefined;
+  const result = await feedback.write<T>(path, body);
+  busy.value[key] = false;
+  if (result.ok) {
+    const { title, sub } = ok(result.data);
+    feedback.toast(true, title, sub);
+    return;
+  }
+  const { title, sub } = failed(result.failure);
+  failures.value[key] = {
+    failure: result.failure,
+    title: result.failure.reason,
+  };
+  feedback.toast(false, title, sub ?? result.failure.reason);
+}
+
 /* Pending approvals */
 const argsOpen = ref<Record<string, boolean>>({});
+type Approval = NonNullable<AdminConversation['approvals']>[number];
+const requesterName = (approval: Approval) =>
+  approval.requesterDisplay || approval.requester;
+/** An approval that an owner-authorized re-trigger asked for, decided only here. */
+function fromRetrigger(approval: Approval) {
+  return props.conversation.messages.some(
+    ({ trigger }) =>
+      trigger?.reason === 'manual' &&
+      trigger.ownerAuthorized === true &&
+      trigger.taskId === approval.taskId,
+  );
+}
+function approve(approval: Approval) {
+  void act(
+    'a:' + approval.id,
+    '/api/chat/approval',
+    { id: approval.id, decision: 'approve' },
+    () => ({
+      title: w.value.pending.approved(approval.action),
+      sub: `${requesterName(approval)} · ${chat.value.title ?? chat.value.chatId}`,
+    }),
+    () => ({ title: w.value.pending.approveFailed }),
+  );
+}
+function reject(approval: Approval) {
+  const p = w.value.pending;
+  feedback.ask({
+    title: p.confirmTitle,
+    body: [
+      {
+        text: p.confirmBody(
+          requesterName(approval),
+          approval.action,
+          chat.value.title ?? chat.value.chatId,
+        ),
+      },
+      {
+        text: fromRetrigger(approval) ? p.confirmNoteRetrigger : p.confirmNote,
+        muted: true,
+      },
+    ],
+    ok: p.reject,
+    cancel: w.value.cancel,
+    run: () =>
+      void act(
+        'a:' + approval.id,
+        '/api/chat/approval',
+        { id: approval.id, decision: 'deny' },
+        () => ({
+          title: p.rejected(approval.action),
+          sub: p.rejectedSub(requesterName(approval)),
+        }),
+        () => ({ title: p.rejectFailed }),
+      ),
+  });
+}
 const pending = computed(() =>
   (props.conversation.approvals ?? []).filter(
     ({ status }) => status === 'pending',
@@ -53,6 +148,43 @@ const ended = computed(() =>
   ),
 );
 const endedOpen = ref(false);
+function toggleSchedule(schedule: AdminSchedule) {
+  const s = w.value.schedules;
+  const pause = schedule.status === 'active';
+  void act(
+    's:' + schedule.id,
+    '/api/chat/schedule',
+    { id: schedule.id, action: pause ? 'pause' : 'resume' },
+    () => ({
+      title: pause ? s.paused(schedule.title) : s.resumed(schedule.title),
+    }),
+    () => ({
+      title: pause
+        ? s.pauseFailed(schedule.title)
+        : s.resumeFailed(schedule.title),
+    }),
+  );
+}
+function cancelSchedule(schedule: AdminSchedule) {
+  const s = w.value.schedules;
+  feedback.ask({
+    title: s.confirmTitle,
+    body: [
+      { text: `「${schedule.title}」` },
+      { text: s.confirmNote, muted: true },
+    ],
+    ok: s.cancel,
+    cancel: s.keep,
+    run: () =>
+      void act(
+        's:' + schedule.id,
+        '/api/chat/schedule',
+        { id: schedule.id, action: 'cancel' },
+        () => ({ title: s.cancelled(schedule.title), sub: s.cancelledSub }),
+        () => ({ title: s.cancelFailed(schedule.title) }),
+      ),
+  });
+}
 const who = (person: AdminPerson) => {
   const name = person.display || person.userId;
   return person.owner ? t.value.schedules.owner(name) : name;
@@ -97,6 +229,8 @@ const groups = computed(() =>
         code:
           grant.kind === 'operator' ? (grant.person?.userId ?? '') : grant.name,
         items: grant.items,
+        grant: grant as AdminStandingGrant | undefined,
+        scheduleId: undefined as string | undefined,
         extra: undefined as string | undefined,
         by: grant.granted
           ? who(grant.granted.by) + ' · ' + at(grant.granted.at)
@@ -115,6 +249,8 @@ const groups = computed(() =>
               who: schedule.title,
               code: 'schedule.delivery',
               items: undefined,
+              grant: undefined,
+              scheduleId: schedule.id,
               extra: t.value.grants.target(target(schedule)),
               by: approver(schedule),
             }))
@@ -136,6 +272,111 @@ const groups = computed(() =>
     };
   }),
 );
+
+function grantLabel(grant: AdminStandingGrant) {
+  if (grant.kind !== 'operator') return grant.name;
+  if (!grant.person) return t.value.grants.everyone;
+  return grant.person.display || grant.person.userId;
+}
+function revoke(grant: AdminStandingGrant) {
+  const g = w.value.grants;
+  const label = grantLabel(grant);
+  const key = `g:${grant.kind}:${grant.scope}:${grant.manager ?? ''}:${grant.name}`;
+  const global = grant.scope === 'global';
+  const kind = grantKind(grant);
+  const where = global
+    ? g.allChats
+    : `「${chat.value.title ?? chat.value.chatId}」`;
+  const confirm =
+    grant.kind === 'operator'
+      ? {
+          title: global
+            ? g.confirmGlobalOperator(label)
+            : g.confirmOperator(label),
+          body: [
+            {
+              text: g.operatorItems(
+                grant.person ? `${label} (${grant.person.userId})` : label,
+                where,
+                (grant.items ?? []).join(', '),
+              ),
+            },
+            {
+              text: [
+                global ? g.globalNote : '',
+                g.schedulesNote(grant.schedules ?? 0),
+                g.undone,
+              ]
+                .filter(Boolean)
+                .join(''),
+              muted: true,
+            },
+          ],
+        }
+      : {
+          title: global ? g.confirmGlobal(label) : g.confirmOther(label),
+          body: [
+            {
+              text: `${kind}：${grant.manager ? grant.manager + ' ' : ''}${label} · ${where}`,
+            },
+            {
+              text:
+                (global
+                  ? g.globalNote + g.globalOther(label)
+                  : g.otherNote(label)) + g.undone,
+              muted: true,
+            },
+          ],
+        };
+  feedback.ask({
+    ...confirm,
+    ok: g.revoke,
+    cancel: w.value.cancel,
+    run: () =>
+      void act<{ paused?: number }>(
+        key,
+        '/api/chat/grant',
+        {
+          ...ref_.value,
+          kind: grant.kind,
+          scope: grant.scope,
+          name: grant.person?.userId ?? grant.name,
+          ...(grant.manager && { manager: grant.manager }),
+          ...(grant.system && { system: true }),
+          ...(grant.person && { personAdapterId: grant.person.adapterId }),
+        },
+        (data) => ({
+          title:
+            grant.kind === 'operator'
+              ? g.revokedOperator(label, data.paused ?? 0)
+              : g.revoked(label),
+        }),
+        (failure) => ({
+          title: failure.code === 'notFound' ? g.failed(label) : failure.reason,
+          sub: failure.code === 'notFound' ? '' : undefined,
+        }),
+      ),
+  });
+}
+const grantKey = (grant: AdminStandingGrant) =>
+  `g:${grant.kind}:${grant.scope}:${grant.manager ?? ''}:${grant.name}`;
+
+/* Allowlist */
+const logOpen = ref(false);
+function toggleAllowlist() {
+  const a = w.value.allowlist;
+  const add = !props.details.allowlisted;
+  void act<{ cancelled?: number }>(
+    'allowlist',
+    '/api/chat/allowlist',
+    { ...ref_.value, allowlisted: add },
+    (data) =>
+      add
+        ? { title: a.added, sub: a.addedSub }
+        : { title: a.removed(data.cancelled ?? 0) },
+    () => ({ title: a.failed }),
+  );
+}
 
 /* Memory */
 const peopleOpen = ref<string>();
@@ -202,13 +443,18 @@ const unreadable = computed(() =>
           pending.length
         }}</span>
       </div>
-      <p class="chat-side-hint">{{ t.pending.hint }}</p>
+      <p class="chat-side-hint">
+        {{ owner ? w.pending.hint : w.pending.viewerHint }}
+      </p>
       <div
         v-for="approval in pending"
         :key="approval.id"
         class="chat-side-item"
       >
         <code class="mono">{{ approval.action }}</code>
+        <span v-if="fromRetrigger(approval)" class="chat-note-box">{{
+          w.pending.retrigger(requesterName(approval))
+        }}</span>
         <dl class="chat-dl">
           <dt>{{ t.pending.requester }}</dt>
           <dd>{{ approval.requesterDisplay || approval.requester }}</dd>
@@ -275,7 +521,29 @@ const unreadable = computed(() =>
         <pre v-if="argsOpen['scope:' + approval.id]" class="chat-pre">{{
           JSON.stringify(approval.resource, null, 2)
         }}</pre>
-        <!-- #103 segment 3: the owner's approve and reject buttons go here. -->
+        <ChatWriteError
+          v-if="failures['a:' + approval.id]"
+          :failure="failures['a:' + approval.id]!.failure"
+          :title="failures['a:' + approval.id]!.title"
+        />
+        <div v-if="owner" class="chat-actions">
+          <button
+            type="button"
+            class="chat-btn primary"
+            :disabled="busy['a:' + approval.id]"
+            @click="approve(approval)"
+          >
+            {{ w.pending.approve }}
+          </button>
+          <button
+            type="button"
+            class="chat-btn bad"
+            :disabled="busy['a:' + approval.id]"
+            @click="reject(approval)"
+          >
+            {{ w.pending.reject }}
+          </button>
+        </div>
       </div>
       <p v-if="!pending.length" class="chat-side-empty">{{ t.pending.none }}</p>
     </section>
@@ -285,7 +553,12 @@ const unreadable = computed(() =>
         <h2 id="ch-sched-h">{{ t.schedules.title }}</h2>
         <span v-if="live.length" class="small muted">{{ live.length }}</span>
       </div>
-      <div v-for="schedule in live" :key="schedule.id" class="chat-side-item">
+      <div
+        v-for="schedule in live"
+        :id="'sched-' + schedule.id"
+        :key="schedule.id"
+        class="chat-side-item"
+      >
         <span class="row chat-top">
           <span class="grow label">{{ schedule.title }}</span>
           <StatusBadge
@@ -323,7 +596,33 @@ const unreadable = computed(() =>
           class="small text-warn"
           >{{ t.schedules.revokedNote }}</span
         >
-        <!-- #103 segment 3: the owner's pause/resume and cancel buttons go here. -->
+        <ChatWriteError
+          v-if="failures['s:' + schedule.id]"
+          :failure="failures['s:' + schedule.id]!.failure"
+          :title="failures['s:' + schedule.id]!.title"
+        />
+        <div v-if="owner" class="chat-actions">
+          <button
+            type="button"
+            class="chat-btn"
+            :disabled="busy['s:' + schedule.id]"
+            @click="toggleSchedule(schedule)"
+          >
+            {{
+              schedule.status === 'active'
+                ? w.schedules.pause
+                : w.schedules.resume
+            }}
+          </button>
+          <button
+            type="button"
+            class="chat-btn bad"
+            :disabled="busy['s:' + schedule.id]"
+            @click="cancelSchedule(schedule)"
+          >
+            {{ w.schedules.cancel }}
+          </button>
+        </div>
       </div>
       <p v-if="!live.length" class="chat-side-empty bordered">
         {{ t.schedules.none }}
@@ -382,7 +681,9 @@ const unreadable = computed(() =>
     <section id="ch-grant" class="card" aria-labelledby="ch-grant-h">
       <div class="card-head">
         <h2 id="ch-grant-h">{{ t.grants.title }}</h2>
-        <span class="aside">{{ t.grants.hint }}</span>
+        <span class="aside">{{
+          owner ? t.grants.hint : w.grants.viewerHint
+        }}</span>
       </div>
       <div v-for="group in groups" :key="group.scope" class="chat-grant-group">
         <span class="row chat-base">
@@ -413,7 +714,26 @@ const unreadable = computed(() =>
           >
           <span v-if="item.extra" class="small">{{ item.extra }}</span>
           <span class="small muted">{{ t.grants.by(item.by) }}</span>
-          <!-- #103 segment 3: the owner's revoke button goes here. -->
+          <ChatWriteError
+            v-if="item.grant && failures[grantKey(item.grant)]"
+            :failure="failures[grantKey(item.grant)]!.failure"
+            :title="failures[grantKey(item.grant)]!.title"
+          />
+          <div v-if="owner && item.grant" class="chat-actions">
+            <button
+              type="button"
+              class="chat-btn bad"
+              :disabled="busy[grantKey(item.grant)]"
+              @click="revoke(item.grant)"
+            >
+              {{ w.grants.revoke }}
+            </button>
+          </div>
+          <span v-if="owner && item.scheduleId" class="small muted row">
+            {{ w.grants.toSchedule }}
+            <a :href="'#sched-' + item.scheduleId">{{ w.grants.pause }}</a>
+            <a :href="'#sched-' + item.scheduleId">{{ w.grants.cancel }}</a>
+          </span>
         </div>
         <span v-if="!group.items.length" class="small muted">{{
           group.none
@@ -575,13 +895,70 @@ const unreadable = computed(() =>
         <dt>{{ t.room.topic }}</dt>
         <dd>{{ chat.threadId ?? '—' }}</dd>
         <dt>{{ t.room.allowlist }}</dt>
-        <dd>
-          {{ details.allowlisted ? t.room.allowed : t.room.notAllowed }}
-          <!-- #103 segment 3: the owner's allowlist switch and its audit log go here. -->
+        <dd class="row chat-top nowrap-row">
+          <span class="grow">{{
+            details.allowlisted ? w.allowlist.on : w.allowlist.off
+          }}</span>
+          <button
+            v-if="owner"
+            type="button"
+            class="chat-switch"
+            role="switch"
+            :aria-checked="details.allowlisted"
+            :aria-label="w.allowlist.label"
+            :disabled="busy.allowlist"
+            @click="toggleAllowlist"
+          >
+            <span />
+          </button>
         </dd>
         <dt>{{ t.room.messages }}</dt>
         <dd>{{ chat.messageCount }}</dd>
       </dl>
+      <div v-if="failures.allowlist" class="chat-room-err">
+        <ChatWriteError
+          :failure="failures.allowlist.failure"
+          :title="w.allowlist.failed"
+        />
+      </div>
+      <div class="chat-xp-wrap">
+        <button
+          type="button"
+          class="chat-xp"
+          :aria-expanded="logOpen"
+          @click="logOpen = !logOpen"
+        >
+          <span>{{ w.allowlist.log }}</span>
+          <span class="muted">{{ details.allowlistLog.length }}</span>
+          <span class="grow" />
+          <ChevronDown
+            :size="12"
+            aria-hidden="true"
+            :class="{ 'chat-rot': logOpen }"
+          />
+        </button>
+        <div v-if="logOpen" class="chat-xp-body">
+          <div
+            v-for="(entry, index) in details.allowlistLog"
+            :key="index"
+            class="chat-log"
+          >
+            <span class="muted">{{ at(entry.at) }}</span>
+            <span>
+              <span
+                ><b>{{ entry.added ? w.allowlist.add : w.allowlist.remove }}</b>
+                · {{ w.allowlist.by(who(entry.by), entry.source) }}</span
+              >
+              <span class="muted">{{
+                w.allowlist.cancelled(entry.cancelledApprovals)
+              }}</span>
+            </span>
+          </div>
+          <span v-if="!details.allowlistLog.length" class="small muted">{{
+            w.allowlist.none
+          }}</span>
+        </div>
+      </div>
     </section>
 
     <section class="card">

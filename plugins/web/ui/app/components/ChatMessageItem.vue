@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import type { AdminChat, AdminTask, ChatRef } from '@tsugimori/plugin-sdk';
 
-import { ChevronDown, Code, Copy, Slash, Zap } from '@lucide/vue';
+import {
+  ChevronDown,
+  Code,
+  Copy,
+  LoaderCircle,
+  RotateCcw,
+  Slash,
+  Zap,
+} from '@lucide/vue';
 
+import type { ChatWriteFailure } from '../composables/useChatFeedback.ts';
 import type { ChatMessage } from '../lib/chat.ts';
 
 import { getJson } from '../lib/api.ts';
@@ -16,10 +25,54 @@ const props = defineProps<{
   memory?: readonly string[];
   quote?: { text: string; who: string };
   replyTask?: AdminTask;
+  /** Whether the owner can re-trigger the message; see `retriggerState`. */
+  retrigger?: 'done' | 'no' | 'ready' | 'running';
+  /** Show what a re-trigger does under this message. */
+  retriggerNote?: boolean;
   tasks: readonly AdminTask[];
 }>();
 const emit = defineEmits<{ pending: [] }>();
-const { m, zone } = useConsole();
+const { m, owner, zone } = useConsole();
+const feedback = useChatFeedback();
+const r = computed(() => m.value.chat.write.retrigger);
+
+/* Re-trigger: the owner runs the message again as its original sender. */
+const sending = ref(false);
+const retriggerFailure = ref<ChatWriteFailure>();
+const lastTask = computed(() =>
+  [...props.tasks].sort((a, b) => a.createdAt - b.createdAt).at(-1),
+);
+const manual = computed(() => props.message.trigger?.reason === 'manual');
+const canRetrigger = computed(
+  () =>
+    owner.value &&
+    (props.retrigger === 'ready' ||
+      (manual.value && props.retrigger === 'running')),
+);
+const retriggerBusy = computed(
+  () => sending.value || props.retrigger === 'running',
+);
+const senderName = computed(
+  () => props.message.displayName || props.message.userId || '',
+);
+const line = computed(() => props.chat.platform === 'line');
+async function runRetrigger() {
+  if (retriggerBusy.value) return;
+  sending.value = true;
+  retriggerFailure.value = undefined;
+  const result = await feedback.write('/api/chat/retrigger', {
+    adapter: props.message.adapterId ?? props.chat.adapterId,
+    chat: props.message.chatId ?? props.chat.chatId,
+    seq: props.message.seq,
+  });
+  sending.value = false;
+  if (result.ok)
+    feedback.toast(true, r.value.ok, r.value.okSub(senderName.value));
+  else {
+    retriggerFailure.value = result.failure;
+    feedback.toast(false, r.value.refused, result.failure.reason);
+  }
+}
 const outbound = computed(() => props.message.direction === 'outbound');
 const name = computed(
   () =>
@@ -77,6 +130,7 @@ async function toggleRaw() {
   <article
     :id="`msg-${message.seq}`"
     class="chat-msg"
+    :class="{ 'is-console': message.console }"
     :aria-label="`${name} ${message.recordedAt ? clock(message.recordedAt, zone) : ''}`"
   >
     <span class="chat-avatar" :class="`av-${tone}`" aria-hidden="true">{{
@@ -106,6 +160,9 @@ async function toggleRaw() {
         <time v-if="message.recordedAt" class="small muted">{{
           clock(message.recordedAt, zone)
         }}</time>
+        <span v-if="message.console" class="badge chat-outline chat-mini">{{
+          m.chat.write.composer.console
+        }}</span>
       </div>
       <div v-if="memoryOpen && memory" class="chat-pop">
         <span class="row"
@@ -153,6 +210,11 @@ async function toggleRaw() {
             {{ m.chat.reason[trigger.reason] ?? trigger.reason }}
           </span>
           <code class="chat-code">{{ trigger.reason }}</code>
+          <span
+            v-if="trigger.ownerAuthorized"
+            class="badge tone-warn chat-mini"
+            >{{ r.authorized }}</span
+          >
         </template>
         <span v-if="replyTask" class="small muted"
           >{{ m.chat.replyFrom }}
@@ -169,6 +231,72 @@ async function toggleRaw() {
           <Code :size="12" aria-hidden="true" />
           {{ rawOpen ? m.chat.rawClose : m.chat.raw }}
         </button>
+        <button
+          v-if="canRetrigger"
+          type="button"
+          class="chat-link small"
+          :disabled="retriggerBusy"
+          :aria-busy="retriggerBusy"
+          :title="r.who(senderName)"
+          @click="runRetrigger"
+        >
+          <LoaderCircle
+            v-if="retriggerBusy"
+            :size="12"
+            aria-hidden="true"
+            class="chat-spin"
+          />
+          <RotateCcw v-else :size="12" aria-hidden="true" />
+          {{
+            retriggerBusy
+              ? r.running
+              : manual || retriggerFailure
+                ? r.again
+                : r.button
+          }}
+        </button>
+        <span
+          v-if="owner && retrigger === 'done' && trigger"
+          class="badge tone-ok chat-mini"
+          >{{ r.done(clock(trigger.at, zone)) }}</span
+        >
+      </div>
+      <div
+        v-if="canRetrigger && (retriggerNote || retriggerFailure)"
+        class="chat-note-box"
+      >
+        <span>{{ r.who(senderName) }}</span>
+        <span
+          >{{ r.reason }} <code class="chat-code">manual</code
+          ><template v-if="!chat.allowlisted">{{ r.ownerNote }}</template
+          >{{ r.end }}</span
+        >
+        <span>{{ r.attachments }}</span>
+        <span v-if="line" class="text-warn">{{ r.line }}</span>
+      </div>
+      <ChatWriteError
+        v-if="retriggerFailure"
+        :failure="retriggerFailure"
+        :title="retriggerFailure.reason"
+      />
+      <div
+        v-else-if="owner && manual && lastTask?.status === 'failed'"
+        class="chat-ferr"
+        role="alert"
+      >
+        <span class="chat-ferr-text">
+          <b>{{ r.failed }}</b>
+          <span
+            >{{ r.failedTask('') }}
+            <NuxtLink :to="taskHref(lastTask.id)" class="mono">{{
+              lastTask.id
+            }}</NuxtLink>
+            <template v-if="lastTask.error"
+              >: <code class="chat-code">{{ lastTask.error }}</code></template
+            ></span
+          >
+          <span class="chat-src">{{ r.failedNote }}</span>
+        </span>
       </div>
       <div v-if="rawOpen" class="chat-raw">
         <div class="chat-raw-head">

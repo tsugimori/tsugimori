@@ -87,6 +87,8 @@ const en = {
     off: 'Triggering is off in this chat',
     command: 'A command',
     scheduled: 'A schedule ran',
+    manual: 'The owner re-triggered it from the console',
+    'console-member': 'The owner’s private command from the console',
     job: 'A runner job reported',
     update: 'An update result arrived',
     condition: 'A condition wake-up held',
@@ -161,6 +163,168 @@ const en = {
   },
   composerViewer:
     'Only the owner can send commands to the bot from the console',
+  write: {
+    errors: {
+      approvalExpired: '⌛ Expired: this request timed out and did not run',
+      approvalDecided: 'This approval can no longer be decided.',
+      notFound: 'It no longer exists. Reload the page.',
+      scheduleClosed: 'The schedule has already ended',
+      scheduleConflict: 'The schedule changed while the request was running',
+      scheduleNeedsUpdate: 'Update the schedule first',
+      scheduleArranging: 'The schedule is still waiting for its approval',
+      scheduleUnchanged: 'The schedule is already in that state',
+      running: 'A task for this message is still running',
+      retriggered: 'This message was already re-triggered',
+      notRetriggerable: 'This message already got its answer',
+      notMember: 'That person has not written in this chat',
+      unavailable: 'The gateway could not take it now. Try again.',
+    } as Record<string, string>,
+    errorsDetail: {
+      approvalExpired:
+        'Result decision: expired. After the expiry time it can no longer be approved or denied.',
+      approvalDecided:
+        'It was decided or withdrawn in the chat, or it no longer exists.',
+      scheduleClosed:
+        'It may have just finished or been cancelled. Reload to see it under ended schedules.',
+      scheduleConflict:
+        'The bot or someone else changed this schedule at the same time. Reload and try again.',
+      scheduleNeedsUpdate:
+        'Its delivery approval was revoked with an /operator grant. Ask the bot in the chat to update the schedule and approve it again before resuming.',
+    } as Record<string, string>,
+    code: (code: string) => `Error code ${code}`,
+    raw: (text: string) => `Original: ${text}`,
+    close: 'Close notification',
+    cancel: 'Cancel',
+    pending: {
+      hint: 'Approve or reject here, or answer the card in the chat.',
+      viewerHint: 'Only the owner can approve or reject.',
+      approve: 'Approve',
+      reject: 'Reject',
+      approved: (action: string) => `Approved: ${action}`,
+      rejected: (action: string) => `Rejected: ${action}`,
+      rejectedSub: (who: string) => `${who} sees the card change to ❌ Denied`,
+      approveFailed: 'Not approved',
+      rejectFailed: 'Not rejected',
+      confirmTitle: 'Reject this request?',
+      confirmBody: (who: string, action: string, place: string) =>
+        `${who} asked for ${action} in “${place}”.`,
+      confirmNote:
+        'The bot will not do it, and the requester sees the card change to ❌ Denied. This cannot be undone; it needs a new request.',
+      confirmNoteRetrigger:
+        'It came from your re-trigger; the task goes on without it. This cannot be undone; re-trigger the message again to ask once more.',
+      retrigger: (who: string) =>
+        `From a re-trigger · runs with ${who}’s rights and memory; the owner only lets it through · it is not cancelled because the chat is not allowlisted; removing the chat from the allowlist cancels it`,
+    },
+    schedules: {
+      pause: 'Pause',
+      resume: 'Resume',
+      cancel: 'Cancel schedule',
+      paused: (title: string) => `Paused: ${title}`,
+      resumed: (title: string) => `Resumed: ${title}`,
+      cancelled: (title: string) => `Cancelled schedule: ${title}`,
+      cancelledSub: 'Moved to ended schedules',
+      pauseFailed: (title: string) => `Not paused: ${title}`,
+      resumeFailed: (title: string) => `Not resumed: ${title}`,
+      cancelFailed: (title: string) => `Not cancelled: ${title}`,
+      confirmTitle: 'Cancel this schedule?',
+      confirmNote:
+        'A cancelled schedule cannot be resumed; it has to be created and approved again.',
+      keep: 'Keep',
+    },
+    grants: {
+      viewerHint: 'Only the owner can revoke',
+      revoke: 'Revoke',
+      toSchedule: 'Revoke: go to this schedule',
+      pause: 'Pause',
+      cancel: 'Cancel schedule',
+      revoked: (name: string) => `Removed the standing approval of ${name}.`,
+      revokedOperator: (name: string, n: number) =>
+        n
+          ? `Removed ${name}’s /operator grant; ${n} schedules paused`
+          : `Removed ${name}’s /operator grant`,
+      failed: (name: string) =>
+        `No standing approval of ${name} in this scope.`,
+      confirmGlobal: (name: string) =>
+        `Revoke the standing approval of ${name}?`,
+      confirmGlobalOperator: (name: string) =>
+        `Revoke ${name}’s global /operator grant?`,
+      confirmOperator: (name: string) => `Revoke ${name}’s /operator grant?`,
+      confirmOther: (name: string) =>
+        `Revoke the standing approval of ${name}?`,
+      allChats: 'all chats',
+      operatorItems: (who: string, place: string, items: string) =>
+        `${who} in ${place}: ${items}.`,
+      globalNote: 'This is a global item and affects every chat.',
+      globalOther: (name: string) =>
+        ` The next time the bot needs ${name} in any chat, it asks again.`,
+      otherNote: (name: string) =>
+        `The next time the bot needs ${name} in this chat, it asks again.`,
+      schedulesNote: (n: number) =>
+        n
+          ? `The ${n} schedules approved with this grant are paused and marked revoked; they resume only after an update and a new approval.`
+          : 'No schedule was approved with this grant.',
+      undone: 'This cannot be undone.',
+    },
+    allowlist: {
+      on: 'Yes · members trigger the bot by mentioning or replying to it',
+      off: 'No · only the owner triggers the bot',
+      label: 'Allowlist',
+      added: 'Added to the allowlist',
+      addedSub: 'Members trigger the bot by mentioning or replying to it',
+      removed: (n: number) =>
+        n
+          ? `Removed from the allowlist; ${n} pending approvals cancelled`
+          : 'Removed from the allowlist',
+      failed: 'The allowlist did not change',
+      log: 'Allowlist log',
+      none: 'Never changed',
+      add: 'Added',
+      remove: 'Removed',
+      by: (who: string, source: 'chat' | 'console') =>
+        source === 'console' ? `${who} (console)` : `${who} (/allowlist)`,
+      cancelled: (n: number) =>
+        n
+          ? `Cancelled ${n} pending approvals`
+          : 'No pending approval cancelled',
+    },
+    retrigger: {
+      button: 'Re-trigger',
+      again: 'Re-trigger again',
+      running: 'Re-triggering…',
+      done: (time: string) => `Re-triggered · ${time}`,
+      tag: 'Triggered · owner re-trigger',
+      authorized: 'Owner authorized',
+      who: (name: string) =>
+        `Runs as the original sender: with ${name}’s rights and memory, the owner only lets it through; an approval card names ${name} as the requester.`,
+      reason: 'The trigger reason is recorded as',
+      ownerNote:
+        '; the chat is not allowlisted, so the owner authorizes this run',
+      end: '.',
+      attachments:
+        'Attachments of an old message may no longer download from the platform.',
+      line: 'The LINE reply token has expired, so the reply goes out as a push (may be charged or need approval).',
+      ok: 'Re-triggered',
+      okSub: (name: string) => `Runs as ${name}`,
+      failed: 'The re-triggered task failed',
+      failedTask: (id: string) => `Task ${id}`,
+      failedNote: 'You can re-trigger it again.',
+      refused: 'Not re-triggered',
+    },
+    composer: {
+      as: 'As',
+      owner: (name: string) => `${name} (owner)`,
+      note: (bot: string, chat: string) =>
+        `privately to ${bot}; the bot treats it as this person speaking in “${chat}”. Your command does not appear in the group. By default the bot replies only here in the console; it posts in the group only when the command asks it to (for example “remind everyone now”). An approval card names this person as the requester. Only the owner can use this.`,
+      label: 'Command to the bot',
+      placeholder: 'For example: send the dinner reminder at 17:30 from now on',
+      keys: 'Enter for a new line · Ctrl / ⌘ + Enter to send',
+      send: 'Send to the bot',
+      sending: 'Sending…',
+      ok: 'Sent. The bot’s reply appears above, in the console only; it posts in the group only when the command asks it to.',
+      failed: 'Not sent',
+      console: 'Console only',
+    },
+  },
   details: {
     label: 'Chat details',
     title: 'Details',
@@ -386,6 +550,8 @@ const zh: ChatMessages = {
     off: '這個聊天室已關閉觸發',
     command: '指令',
     scheduled: '排程執行',
+    manual: 'owner 從後台重新觸發',
+    'console-member': 'owner 從後台私下傳的指令',
     job: 'runner 工作回報',
     update: '更新結果送達',
     condition: '條件喚醒成立',
@@ -457,6 +623,155 @@ const zh: ChatMessages = {
     none: '還沒有任務',
   },
   composerViewer: '只有 owner 能從後台傳指令給機器人',
+  write: {
+    errors: {
+      approvalExpired: '⌛ 已逾時：這個請求已過期，沒有執行',
+      approvalDecided: '這項審核已無法處理。',
+      notFound: '已經不存在了，請重新整理。',
+      scheduleClosed: '這個排程已經結束了',
+      scheduleConflict: '排程在處理時被改動了',
+      scheduleNeedsUpdate: '要先更新排程',
+      scheduleArranging: '排程還在等核准',
+      scheduleUnchanged: '排程已經是這個狀態',
+      running: '這則訊息的任務還在執行',
+      retriggered: '這則訊息已經重新觸發過了',
+      notRetriggerable: '這則訊息已經有回覆了',
+      notMember: '這個人沒有在這個聊天室發過言',
+      unavailable: '閘道器現在無法處理，請再試一次。',
+    },
+    errorsDetail: {
+      approvalExpired:
+        '程式結果 decision: expired；過了到期時間就不能再同意或拒絕。',
+      approvalDecided: '它已經在聊天室決定過、被撤回，或已經不存在。',
+      scheduleClosed:
+        '它可能剛好執行完或已被取消。重新整理就會移到「已結束的排程」。',
+      scheduleConflict:
+        '機器人或其他人剛好也在改這個排程。重新整理後再試一次。',
+      scheduleNeedsUpdate:
+        '這個排程的送達核准已經失效（/operator 授權被移除時自動暫停），要先在聊天室請機器人更新排程、重新核准，才能恢復。',
+    },
+    code: (code) => `網頁錯誤代碼 ${code}`,
+    raw: (text) => `原文：${text}`,
+    close: '關閉通知',
+    cancel: '取消',
+    pending: {
+      hint: '可以在這裡同意或拒絕，也可以在聊天室回覆卡片。',
+      viewerHint: '只有 owner 能同意或拒絕。',
+      approve: '同意',
+      reject: '拒絕',
+      approved: (action) => `已同意：${action}`,
+      rejected: (action) => `已拒絕：${action}`,
+      rejectedSub: (who) => `${who}會看到卡片變成 ❌ 已拒絕`,
+      approveFailed: '沒有同意',
+      rejectFailed: '沒有拒絕',
+      confirmTitle: '拒絕這個請求？',
+      confirmBody: (who, action, place) =>
+        `${who}在「${place}」申請 ${action}。`,
+      confirmNote:
+        '拒絕後機器人不會執行，申請人會看到卡片變成 ❌ 已拒絕；不能改回，要做得重新申請。',
+      confirmNoteRetrigger:
+        '這是你重新觸發產生的請求；拒絕後任務會不做這一步繼續。不能改回，要再問一次得重新觸發。',
+      retrigger: (who) =>
+        `重新觸發產生 · 以原發話者${who}的權限和記憶執行，owner 只放行 · 聊天室不在白名單，這筆不會因此被取消；移出白名單時才會取消`,
+    },
+    schedules: {
+      pause: '暫停',
+      resume: '恢復',
+      cancel: '取消排程',
+      paused: (title) => `已暫停：${title}`,
+      resumed: (title) => `已恢復：${title}`,
+      cancelled: (title) => `已取消排程：${title}`,
+      cancelledSub: '已移到「已結束的排程」',
+      pauseFailed: (title) => `沒有暫停：${title}`,
+      resumeFailed: (title) => `沒有恢復：${title}`,
+      cancelFailed: (title) => `沒有取消：${title}`,
+      confirmTitle: '取消這個排程？',
+      confirmNote: '取消後無法恢復，要重新建立並核准。',
+      keep: '保留',
+    },
+    grants: {
+      viewerHint: '只有 owner 能撤銷',
+      revoke: '撤銷',
+      toSchedule: '撤銷：到這個排程',
+      pause: '暫停',
+      cancel: '取消排程',
+      revoked: (name) => `已移除 ${name} 的長期核准。`,
+      revokedOperator: (name, n) =>
+        n
+          ? `已移除${name}的 /operator 授權，${n} 個排程已暫停`
+          : `已移除${name}的 /operator 授權`,
+      failed: (name) => `這個範圍沒有 ${name} 的長期核准。`,
+      confirmGlobal: (name) => `撤銷 ${name} 的長期核准？`,
+      confirmGlobalOperator: (name) => `撤銷 ${name} 的全域 /operator 授權？`,
+      confirmOperator: (name) => `撤銷${name}的 /operator 授權？`,
+      confirmOther: (name) => `撤銷 ${name} 的長期核准？`,
+      allChats: '所有聊天室',
+      operatorItems: (who, place, items) =>
+        `${who}在${place}的授權項目：${items}。`,
+      globalNote: '這是全域項目，會影響所有聊天室。',
+      globalOther: (name) =>
+        `撤銷後機器人在任何聊天室下次要再用 ${name}，都得重新核准。`,
+      otherNote: (name) =>
+        `撤銷後，機器人下次在這個聊天室要再用 ${name}，就得重新核准。`,
+      schedulesNote: (n) =>
+        n
+          ? `靠這個權限核准的 ${n} 個排程會被暫停並標示已撤銷，之後要更新排程才能恢復。`
+          : '沒有排程是靠這個權限核准的。',
+      undone: '不能復原。',
+    },
+    allowlist: {
+      on: '是 · 成員提及或回覆機器人時會觸發',
+      off: '否 · 只有 owner 能觸發',
+      label: '白名單',
+      added: '已加入白名單',
+      addedSub: '成員提及或回覆機器人時會觸發',
+      removed: (n) =>
+        n ? `已移出白名單，取消了 ${n} 筆待核准` : '已移出白名單',
+      failed: '白名單沒有變更',
+      log: '白名單紀錄',
+      none: '還沒有切換過',
+      add: '加入',
+      remove: '移除',
+      by: (who, source) =>
+        source === 'console' ? `${who}（後台）` : `${who}（/allowlist）`,
+      cancelled: (n) => (n ? `取消了 ${n} 筆待核准` : '沒有取消待核准'),
+    },
+    retrigger: {
+      button: '重新觸發',
+      again: '再重新觸發一次',
+      running: '重新觸發中…',
+      done: (time) => `已重新觸發・${time}`,
+      tag: '已觸發 · owner 重新觸發',
+      authorized: 'owner 授權',
+      who: (name) =>
+        `以原發話者身分執行：用${name}的權限和記憶，owner 只放行；需要核准時卡片以${name}為申請人。`,
+      reason: '觸發原因會記為',
+      ownerNote: '；聊天室不在白名單，這一次由 owner 授權',
+      end: '。',
+      attachments: '舊訊息的附件可能已經無法從平台下載。',
+      line: 'LINE 回覆權杖已過期，回覆會改用推播（可能計費或需要核准）',
+      ok: '已重新觸發',
+      okSub: (name) => `以${name}的身分執行`,
+      failed: '重新觸發的任務失敗',
+      failedTask: (id) => `任務 ${id}`,
+      failedNote: '可以再重新觸發一次。',
+      refused: '沒有重新觸發',
+    },
+    composer: {
+      as: '以',
+      owner: (name) => `${name}（owner）`,
+      note: (bot, chat) =>
+        `的身分私下傳給 ${bot}，機器人會當成這個人在「${chat}」裡說的話處理。你的指令不會出現在群組；機器人預設只回在後台，指令要求在群組發言時（例如「現在提醒大家」）才會發到群組。核准卡會以這個人為申請人；只有 owner 能用。`,
+      label: '給機器人的指令',
+      placeholder: '例如：之後晚餐提醒改在 17:30 發',
+      keys: 'Enter 換行 · Ctrl / ⌘ + Enter 傳送',
+      send: '傳給機器人',
+      sending: '傳送中…',
+      ok: '已送出。機器人的回覆只在上面的後台紀錄裡；指令要求在群組發言時才會發到群組。',
+      failed: '沒有送出',
+      console: '只在後台',
+    },
+  },
   details: {
     label: '聊天室詳情',
     title: '詳情',
