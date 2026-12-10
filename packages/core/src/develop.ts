@@ -6,6 +6,10 @@ import type {
   DevelopDelivery,
   DevelopJob,
   DevelopJobDetail,
+  DevelopJobExchange,
+  DevelopJobList,
+  DevelopJobListItem,
+  DevelopJobPage,
   DevelopQuestion,
   DevelopReader,
   DevelopRunner,
@@ -30,15 +34,23 @@ interface Dependencies {
   adapter(id: string): PlatformAdapter | undefined;
   config(): Config;
   platformLabel(kind: string): string | undefined;
+  /** The gateway's deployed revision; empty when unknown. */
+  revision(): string;
   runners: Pick<
     RunnerHub,
-    'capabilities' | 'load' | 'offlineSince' | 'summaries'
+    'activeMs' | 'capabilities' | 'load' | 'offlineSince' | 'summaries'
   >;
   store: Store;
 }
 
 /** How many runner jobs the list pages read. */
 const jobLimit = 200;
+/** How many runner jobs the job list and runner page read. */
+const jobListLimit = 1000;
+/** Ended jobs the runner page lists per runner. */
+const recentPerRunner = 10;
+const day = 24 * 60 * 60 * 1000;
+const rangeMs = { '1d': day, '7d': 7 * day, '30d': 30 * day, all: Infinity };
 /** Failed jobs stay in the side column this long. */
 const recentFailureMs = 24 * 60 * 60 * 1000;
 /** Messages of a ticket's conversation the ticket page shows. */
@@ -65,6 +77,7 @@ export function developReader({
   adapter,
   config,
   platformLabel,
+  revision,
   runners,
   store,
 }: Dependencies): DevelopReader {
@@ -166,11 +179,13 @@ export function developReader({
     const askedAt = asked
       ? store.jobEvents(record.id, { kinds: ['question'], limit: 1 })[0]?.at
       : undefined;
-    const escalated = asked
+    const escalation = asked
       ? store
           .jobEvents(record.id, { kinds: ['escalated'] })
-          .findLast(({ data }) => data?.questionId === asked.questionId)?.data
+          .findLast(({ data }) => data?.questionId === asked.questionId)
       : undefined;
+    const escalated = escalation?.data;
+    const escalatedText = escalation?.text;
     const escalatedAdapter =
       typeof escalated?.adapterId === 'string' ? escalated.adapterId : null;
     const escalatedMessage = strings(escalated?.messageIds)[0];
@@ -187,6 +202,18 @@ export function developReader({
         : null;
     const result = record.result;
     const delivered = result?.delivery;
+    const reason = record.stateReason;
+    const slots =
+      record.status === 'queued' && reason?.code === 'runner_busy'
+        ? /^(\d+)\/(\d+)$/u.exec(reason.detail ?? '')
+        : null;
+    const resetAt =
+      record.status === 'waiting_quota' && reason?.code === 'quota'
+        ? Number(reason.detail)
+        : NaN;
+    const ran = store
+      .jobEvents(record.id, { kinds: ['state'] })
+      .find(({ data }) => data?.to === 'running');
     return {
       id: record.id,
       label: record.label,
@@ -201,10 +228,15 @@ export function developReader({
       runnerId: record.runnerId,
       startedAt: record.startedAt,
       endedAt: record.endedAt,
-      activeMs: record.activeMs,
+      ranAt: ran?.at ?? null,
+      timeoutMs: record.timeoutMs,
+      activeMs: runners.activeMs(record),
       branch: record.branch,
       headSha: record.headSha,
       stateReason: record.stateReason?.code ?? null,
+      slots: slots ? { used: Number(slots[1]), max: Number(slots[2]) } : null,
+      quotaResetAt: Number.isSafeInteger(resetAt) ? resetAt : null,
+      deliveryMode: record.request?.delivery ?? delivered?.mode ?? null,
       error:
         result?.error?.message ??
         (failedStatuses.has(record.status)
@@ -217,6 +249,7 @@ export function developReader({
             options: asked.options ?? [],
             askedAt: askedAt ?? record.startedAt,
             link: questionLink,
+            proposal: escalatedText || null,
             platformName: escalatedAdapter
               ? platformOf(escalatedAdapter).name
               : null,
@@ -271,9 +304,17 @@ export function developReader({
     };
   };
 
-  const runnerList = (): DevelopRunner[] =>
-    runners.summaries().map((runner) => {
+  const runnerList = (): DevelopRunner[] => {
+    const quota = Map.groupBy(
+      store
+        .listRunnerJobs(jobLimit)
+        .filter(({ status }) => status === 'waiting_quota'),
+      ({ runnerId }) => runnerId,
+    );
+    return runners.summaries().map((runner) => {
       const load = runners.load(runner.id);
+      const capabilities = runners.capabilities(runner.id);
+      const claude = capabilities?.agents.find(({ kind }) => kind === 'claude');
       return {
         id: runner.id,
         connected: runner.connected,
@@ -288,8 +329,92 @@ export function developReader({
             .capabilities(runner.id)
             ?.agents.find(({ loginExpiresAt }) => loginExpiresAt !== undefined)
             ?.loginExpiresAt ?? null,
+        backend: capabilities?.backend ?? null,
+        claude: claude
+          ? { login: claude.login, account: claude.account ?? null }
+          : null,
+        tools: capabilities
+          ? capabilities.tools.map((name) => ({
+              name,
+              loggedIn: capabilities.loggedInTools.includes(name),
+            }))
+          : null,
+        waitingQuota: quota.get(runner.id)?.length ?? 0,
       };
     });
+  };
+
+  const failure = (status: string) => failedStatuses.has(status);
+
+  /** Waiting for an answer, then failures of the last day, then active, then the rest. */
+  const listRank = (record: JobRecord, now: number) =>
+    record.status === 'waiting_input'
+      ? 0
+      : failure(record.status) &&
+          record.endedAt !== null &&
+          now - record.endedAt < day
+        ? 1
+        : active.has(record.status)
+          ? 2
+          : 3;
+
+  const exchanges = (record: JobRecord): DevelopJobExchange[] => {
+    const events = store.jobEvents(record.id, {
+      kinds: ['question', 'reply', 'escalated'],
+    });
+    const list: (DevelopJobExchange & { id: string })[] = [];
+    for (const event of events) {
+      const data = event.data ?? {};
+      const questionId =
+        typeof data.questionId === 'string' ? data.questionId : '';
+      if (event.kind === 'question') {
+        list.push({
+          id: questionId || String(event.seq),
+          askedAt: event.at,
+          text: event.text,
+          options: strings(data.options),
+          proposal: null,
+          answer: null,
+        });
+        continue;
+      }
+      const item = list.findLast(({ id }) => id === questionId);
+      if (!item) continue;
+      if (event.kind === 'escalated') item.proposal = event.text || null;
+      else
+        item.answer ??= {
+          at: event.at,
+          text: event.text,
+          by: typeof data.by === 'string' ? data.by : 'owner',
+          proposal:
+            item.proposal === null
+              ? null
+              : event.text.trim() === item.proposal.trim()
+                ? 'accepted'
+                : 'changed',
+        };
+    }
+    return list.map((item) => ({
+      askedAt: item.askedAt,
+      text: item.text,
+      options: item.options,
+      proposal: item.proposal,
+      answer: item.answer,
+    }));
+  };
+
+  const listItem = (
+    record: JobRecord,
+    titles: Map<number, string>,
+    projects: Map<number, string | null>,
+  ): DevelopJobListItem => ({
+    ...job(record, titles),
+    project:
+      record.ticketId === null ? null : (projects.get(record.ticketId) ?? null),
+    recentProgress: store
+      .jobEvents(record.id, { kinds: ['progress'], limit: 3 })
+      .map(({ at, text }) => ({ at, text })),
+  });
 
   const openCounts = () => {
     const counts = new Map<number, number>();
@@ -300,6 +425,200 @@ export function developReader({
 
   return {
     runners: runnerList,
+
+    jobs(filter, now) {
+      const tickets = store.listTickets({});
+      const titles = new Map(tickets.map(({ id, title }) => [id, title]));
+      const projects = new Map(tickets.map(({ id, project }) => [id, project]));
+      const all = store.listRunnerJobs(jobListLimit);
+      const inRange = all.filter(
+        (record) =>
+          active.has(record.status) ||
+          now - record.startedAt < rangeMs[filter.range],
+      );
+      const q = filter.q?.toLowerCase();
+      const matches = inRange.filter(
+        (record) =>
+          (filter.status === undefined ||
+            (filter.status === 'failures'
+              ? failure(record.status)
+              : record.status === filter.status)) &&
+          (filter.runner === undefined || record.runnerId === filter.runner) &&
+          (filter.ticket === undefined ||
+            (filter.ticket === 'none'
+              ? record.ticketId === null
+              : record.ticketId === filter.ticket)) &&
+          (filter.project === undefined ||
+            (record.ticketId !== null &&
+              projects.get(record.ticketId) === filter.project)) &&
+          (q === undefined || record.label.toLowerCase().includes(q)),
+      );
+      const ranked = matches
+        .map((record) => ({ record, rank: listRank(record, now) }))
+        .sort(
+          (a, b) =>
+            a.rank - b.rank ||
+            b.record.startedAt - a.record.startedAt ||
+            (a.record.id < b.record.id ? 1 : -1),
+        );
+      const ticketCounts = Map.groupBy(
+        inRange.filter(({ ticketId }) => ticketId !== null),
+        ({ ticketId }) => ticketId!,
+      );
+      const count = (status: string) =>
+        all.filter((record) => record.status === status).length;
+      return {
+        jobs: ranked.map(({ record }) => listItem(record, titles, projects)),
+        total: inRange.length,
+        summary: {
+          running: count('running'),
+          waitingInput: count('waiting_input'),
+          queued: count('queued'),
+          waitingQuota: count('waiting_quota'),
+          failed: all.filter(
+            (record) =>
+              failure(record.status) &&
+              record.endedAt !== null &&
+              now - record.endedAt < day,
+          ).length,
+        },
+        options: {
+          runners: [
+            ...new Set([
+              ...runners.summaries().map(({ id }) => id),
+              ...inRange.flatMap(({ runnerId }) =>
+                runnerId ? [runnerId] : [],
+              ),
+            ]),
+          ].sort(),
+          projects: [
+            ...new Set(
+              [...ticketCounts.keys()].flatMap((id) => {
+                const project = projects.get(id);
+                return project ? [project] : [];
+              }),
+            ),
+          ].sort(),
+          tickets: [...ticketCounts]
+            .map(([id, list]) => ({
+              id,
+              title: titles.get(id) ?? '',
+              count: list.length,
+            }))
+            .sort((a, b) => b.id - a.id),
+          unticketed: inRange.filter(({ ticketId }) => ticketId === null)
+            .length,
+        },
+      } satisfies DevelopJobList;
+    },
+
+    job(id) {
+      const record = store.getJob(id);
+      if (!record || record.provider !== 'runner') return;
+      const ticket =
+        record.ticketId === null ? undefined : store.getTicket(record.ticketId);
+      const titles = new Map(ticket ? [[ticket.id, ticket.title]] : []);
+      const result = record.result;
+      const delivered = result?.delivery;
+      return {
+        ...job(record, titles),
+        baseSha: record.baseSha,
+        progress: store
+          .jobEvents(record.id, { kinds: ['progress'] })
+          .map(({ at, text }) => ({ at, text })),
+        report:
+          active.has(record.status) || !result ? null : result.summary || null,
+        exchanges: exchanges(record),
+        states: store
+          .jobEvents(record.id, { kinds: ['state'] })
+          .flatMap(({ at, data }) => {
+            const to = data?.to;
+            if (typeof to !== 'string') return [];
+            const reason = data?.reason as
+              { code?: unknown; detail?: unknown } | undefined;
+            return [
+              {
+                at,
+                to: to as DevelopJobPage['status'],
+                reason:
+                  typeof reason?.code === 'string'
+                    ? {
+                        code: reason.code,
+                        detail:
+                          typeof reason.detail === 'string'
+                            ? reason.detail
+                            : null,
+                      }
+                    : null,
+              },
+            ];
+          }),
+        files: (result?.diffstat.perFile ?? []).map(
+          ({ path, insertions, deletions }) => ({
+            path,
+            insertions,
+            deletions,
+          }),
+        ),
+        commits: (result?.commits ?? []).map(({ sha, subject }) => ({
+          sha,
+          subject,
+        })),
+        pr:
+          delivered?.url || delivered?.compareUrl
+            ? {
+                url: delivered.url ?? null,
+                number: delivered.url
+                  ? pullRequest(delivered.url).number
+                  : null,
+                compareUrl: delivered.compareUrl ?? null,
+              }
+            : null,
+        siblings:
+          record.ticketId === null
+            ? []
+            : store
+                .listTicketJobs(record.ticketId)
+                .filter(
+                  (other) =>
+                    other.id !== record.id && other.provider === 'runner',
+                )
+                .sort((a, b) => b.startedAt - a.startedAt)
+                .map(({ id: other, label, status }) => ({
+                  id: other,
+                  label,
+                  status,
+                })),
+      } satisfies DevelopJobPage;
+    },
+
+    runnerJobs() {
+      const titles = new Map(
+        store.listTickets({}).map(({ id, title }) => [id, title]),
+      );
+      const byRunner = Map.groupBy(
+        store.listRunnerJobs(jobListLimit),
+        ({ runnerId }) => runnerId ?? '',
+      );
+      return {
+        revision: revision(),
+        runners: runners.summaries().map(({ id }) => {
+          const list = byRunner.get(id) ?? [];
+          return {
+            runnerId: id,
+            live: list
+              .filter(({ status }) => active.has(status))
+              .reverse()
+              .map((record) => job(record, titles)),
+            recent: list
+              .filter(({ status }) => !active.has(status))
+              .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+              .slice(0, recentPerRunner)
+              .map((record) => job(record, titles)),
+          };
+        }),
+      };
+    },
 
     overview() {
       const tickets = store.listTickets({});

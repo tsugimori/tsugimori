@@ -479,6 +479,12 @@ owner's DM. The owner replies to that message with the code, setup token or API 
 history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one. The
 result goes to the DM, and queued jobs start when it succeeds.
 
+With a browser login, the runner also reports the claude.ai account: the `emailAddress` field of Claude Code's
+`.claude.json` (in `CLAUDE_CONFIG_DIR` when it is set, else the home directory; for a shared login, in the shared
+Claude directory or beside it). Only that field is read. A setup token or API key has no readable account. The
+console's [runner page](../plugins/web/README.md#views) shows it; a runner that reports none shows the account as
+unknown.
+
 ## Updates
 
 Runners follow the gateway's revision. A protocol change updates the runner at once, and new jobs wait as `updating`

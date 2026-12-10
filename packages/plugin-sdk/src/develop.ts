@@ -115,6 +115,8 @@ export interface DevelopJobQuestion {
   link: string | null;
   options: string[];
   platformName: string | null;
+  /** The lead's proposal when it escalated the question (`job.escalate`); null otherwise. */
+  proposal: string | null;
   text: string;
 }
 
@@ -130,6 +132,8 @@ export interface DevelopJob {
     sha: string | null;
     url: string | null;
   } | null;
+  /** How the job delivers its work, as requested, else as the lead reported; null for a query. */
+  deliveryMode: DeliveryMode | null;
   endedAt: number | null;
   /** The error of a failed job, short. */
   error: string | null;
@@ -140,13 +144,26 @@ export interface DevelopJob {
   lastProgress: { at: number; text: string } | null;
   /** The open question while the job waits for input. */
   question: DevelopJobQuestion | null;
+  /** While the job waits for quota: when the runner said the quota resets; null when unknown. */
+  quotaResetAt: number | null;
+  /** When the job first started running; null while it never ran. */
+  ranAt: number | null;
   runnerId: string | null;
+  /** While the job is queued because its runner is full: the slots in use and the limit. */
+  slots: { max: number; used: number } | null;
+  /** When the job was created; it is queued from then until it runs. */
   startedAt: number;
-  /** Why the job is queued or paused, such as `runner_busy`. */
+  /**
+   * Why the job is queued or paused, such as `runner_busy`, or why it
+   * ended: `user` for a cancel, `runner_offline` or `missing_on_runner` for
+   * an interruption, `timeout`.
+   */
   stateReason: string | null;
   status: JobStatus;
   ticketId: number | null;
   ticketTitle: string | null;
+  /** The limit on the job's active time. */
+  timeoutMs: number;
 }
 
 /** A job with its progress and report, for the ticket page. */
@@ -157,7 +174,114 @@ export interface DevelopJobDetail extends DevelopJob {
   report: string | null;
 }
 
+/** One question a job asked and its answer, for the job page. */
+export interface DevelopJobExchange {
+  answer: {
+    at: number;
+    /** `owner`, `lead` (the chat's agent) or a platform user ID. */
+    by: string;
+    /**
+     * Whether the answer took the proposal (`accepted`) or not (`changed`);
+     * null when the question had no proposal.
+     */
+    proposal: 'accepted' | 'changed' | null;
+    text: string;
+  } | null;
+  askedAt: number;
+  options: string[];
+  proposal: string | null;
+  text: string;
+}
+
+/** A job in the job list, with its latest progress lines. */
+export interface DevelopJobListItem extends DevelopJob {
+  /** The ticket's project; null without a ticket or project. */
+  project: string | null;
+  /** The last three progress lines, oldest first. */
+  recentProgress: { at: number; text: string }[];
+}
+
+/** Time ranges of the job list, by creation time; active jobs always show. */
+export const developJobRanges = ['1d', '7d', '30d', 'all'] as const;
+export type DevelopJobRange = (typeof developJobRanges)[number];
+
+export interface DevelopJobFilter {
+  project?: string;
+  /** A substring of the job's name, ignoring case. */
+  q?: string;
+  range: DevelopJobRange;
+  runner?: string;
+  /** A job status, or `failures` for failed, timed out and interrupted. */
+  status?: JobStatus | 'failures';
+  /** A ticket ID, or `none` for jobs without a ticket. */
+  ticket?: number | 'none';
+}
+
+/** The job list page (`GET /api/jobs`). */
+export interface DevelopJobList {
+  /** Jobs that match the filter: waiting for an answer first, then recent failures, then active jobs, then newest first. */
+  jobs: DevelopJobListItem[];
+  /** Filter choices over the jobs in the range. */
+  options: {
+    projects: string[];
+    runners: string[];
+    tickets: { count: number; id: number; title: string }[];
+    unticketed: number;
+  };
+  /** Counts over every job regardless of the filter. */
+  summary: {
+    /** Failed, timed out or interrupted in the last 24 hours. */
+    failed: number;
+    queued: number;
+    running: number;
+    waitingInput: number;
+    waitingQuota: number;
+  };
+  /** Jobs in the range before the other filters. */
+  total: number;
+}
+
+/** One job with everything the job page shows (`GET /api/job`). */
+export interface DevelopJobPage extends DevelopJobDetail {
+  baseSha: string | null;
+  commits: { sha: string; subject: string }[];
+  /** Questions the job asked and their answers, oldest first. */
+  exchanges: DevelopJobExchange[];
+  files: { deletions: number; insertions: number; path: string }[];
+  /** The pull or merge request the lead opened, or the page to open one. */
+  pr: {
+    compareUrl: string | null;
+    number: number | null;
+    url: string | null;
+  } | null;
+  /** Other jobs of the same ticket, newest first. */
+  siblings: { id: string; label: string; status: JobStatus }[];
+  /** Each status change, oldest first, with its reason. */
+  states: {
+    at: number;
+    reason: { code: string; detail: string | null } | null;
+    to: JobStatus;
+  }[];
+}
+
+/** A runner's jobs for the runner page (`GET /api/runner-jobs`). */
+export interface DevelopRunnerJobs {
+  /** Running, waiting and queued jobs, oldest first. */
+  live: DevelopJob[];
+  /** The ten jobs that ended last, newest first. */
+  recent: DevelopJob[];
+  runnerId: string;
+}
+
 export interface DevelopRunner {
+  /** Where jobs run; null when the runner never reported it. */
+  backend: 'docker' | 'host' | 'podman' | null;
+  /** The runner's Claude login; null when it never reported one. */
+  claude: {
+    /** The claude.ai account, when the runner could read it. */
+    account: string | null;
+    login: 'expired' | 'missing' | 'ok' | 'shared';
+  } | null;
   connected: boolean;
   id: string;
   /** When the runner's agent login, its own or the shared one, ends; null when unknown. */
@@ -167,7 +291,11 @@ export interface DevelopRunner {
   /** When the runner went offline, if it is offline since this gateway started. */
   offlineSince: number | null;
   revision: string | null;
+  /** `gh` and `glab` where jobs run and whether each is logged in; null when never reported. */
+  tools: { loggedIn: boolean; name: 'gh' | 'glab' }[] | null;
   used: number | null;
+  /** Unfinished jobs of this runner waiting for quota. */
+  waitingQuota: number;
 }
 
 export interface DevelopOverview {
@@ -269,7 +397,12 @@ export type DevelopTicketResult =
 /** Reads for the development pages; owners and viewers both read them. */
 export interface DevelopReader {
   activity(now: number): DevelopActivity;
+  /** One runner job; undefined when it does not exist or is not a runner job. */
+  job(id: string, now: number): DevelopJobPage | undefined;
+  jobs(filter: DevelopJobFilter, now: number): DevelopJobList;
   overview(now: number): DevelopOverview;
+  /** Each runner's jobs, and the gateway's revision (empty when unknown). */
+  runnerJobs(now: number): { revision: string; runners: DevelopRunnerJobs[] };
   runners(): DevelopRunner[];
   ticket(id: number, now: number): DevelopTicketResult;
 }

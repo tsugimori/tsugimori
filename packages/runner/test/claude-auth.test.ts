@@ -72,6 +72,19 @@ test('the runner reports when its own or the shared Claude login ends; a token h
     login({ refreshTokenExpiresAt: 5_000 }, true),
   );
   assert.deepEqual(await status(), { login: 'ok', loginExpiresAt: 5_000 });
+  // The account comes from Claude Code's `.claude.json`, nothing else of it.
+  await writeFile(
+    join(own, '.claude.json'),
+    JSON.stringify({
+      userID: 'secret-id',
+      oauthAccount: { emailAddress: 'owner@example.com', accountUuid: 'x' },
+    }),
+  );
+  assert.deepEqual(await status(), {
+    login: 'ok',
+    loginExpiresAt: 5_000,
+    account: 'owner@example.com',
+  });
 
   // The gateway-host runner reads the shared login on the host.
   const shared = join(root, 'gateway-home');
@@ -84,6 +97,15 @@ test('the runner reports when its own or the shared Claude login ends; a token h
   assert.deepEqual(await status(shared), {
     login: 'shared',
     loginExpiresAt: 7_000,
+  });
+  await writeFile(
+    join(root, '.claude.json'),
+    JSON.stringify({ oauthAccount: { emailAddress: 'shared@example.com' } }),
+  );
+  assert.deepEqual(await status(shared), {
+    login: 'shared',
+    loginExpiresAt: 7_000,
+    account: 'shared@example.com',
   });
 
   // A stored token replaces the login file and has no known end.

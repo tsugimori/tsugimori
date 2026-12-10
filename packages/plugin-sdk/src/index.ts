@@ -2151,6 +2151,7 @@ export function definePlugin(plugin: PluginDefinition): PluginDefinition {
 }
 
 export type * from './develop.ts';
+export { developJobRanges } from './develop.ts';
 
 export type {
   AdminAgent,

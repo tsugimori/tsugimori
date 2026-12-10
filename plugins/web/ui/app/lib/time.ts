@@ -51,6 +51,36 @@ export function dateTime(at: number, timeZone: string, now?: number) {
     : `${parts.year}-${parts.month}-${parts.day} ${time}`;
 }
 
+/** A date and time such as 12/10 14:44 in the workspace time zone. */
+export function monthDay(at: number, timeZone: string) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(at)
+      .map(({ type, value }) => [type, value]),
+  );
+  return `${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+/** Whether two times fall on the same day in the workspace time zone. */
+export function sameDay(a: number, b: number, timeZone: string) {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone });
+  return day.format(a) === day.format(b);
+}
+
+/** HH:mm for today, else 12/09 02:31. */
+export function shortTime(at: number, timeZone: string, now: number) {
+  return sameDay(at, now, timeZone)
+    ? clock(at, timeZone)
+    : monthDay(at, timeZone);
+}
+
 /** Whole minutes, hours and days in a span of milliseconds. */
 export function span(ms: number) {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
