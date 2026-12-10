@@ -120,7 +120,8 @@ async function agentFiles(workdir: string) {
  * running task that has not kept one. A task that runs alone hashes nothing.
  *
  * Agent files are not locked. When a task starts next to another, both
- * record the chat's files; when each ends, files that changed during both
+ * record the chat's files, and the new task's agent starts only once they
+ * are recorded; when each ends, files that changed during both
  * tasks' overlapping runs are recorded as possible overlaps in the trace,
  * the log and the task result.
  */
@@ -178,6 +179,15 @@ export class ParallelWrites {
       const other = this.#tasks.get(id);
       if (other && !other.overlap) other.overlap = overlap;
     }
+  }
+
+  /**
+   * Resolves once the files of the task's overlap check are recorded, at
+   * once for a task that started alone. The task's agent waits for it, so
+   * the record cannot already hold the agent's own edits. Never rejects.
+   */
+  async baseline(taskId: string) {
+    await this.#tasks.get(taskId)?.overlap?.files;
   }
 
   /**
