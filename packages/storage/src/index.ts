@@ -645,6 +645,14 @@ export const taskTraceLimit = 2000;
  */
 export const workAdapterId = '~work';
 
+/**
+ * Whether a chat, or a message, task or other record in one, belongs to a
+ * ticket work chat rather than a platform conversation.
+ */
+export function isWorkChat({ adapterId }: Pick<ChatRef, 'adapterId'>) {
+  return adapterId === workAdapterId;
+}
+
 /** A message in a platform conversation, as referenced from a ticket work chat. */
 export interface OriginRef extends ChatRef {
   messageId: string;
@@ -663,7 +671,7 @@ export function parseMirrorId(id: string): OriginRef | undefined {
       string,
       string,
     ];
-    if (adapterId === workAdapterId) return;
+    if (isWorkChat({ adapterId })) return;
     return { adapterId, chatId, messageId };
   } catch {
     // A malformed escape is not one of our IDs; it is not an error to record.
@@ -1318,6 +1326,7 @@ export interface Store {
     promptMessageId: string,
     format?: ApprovalPromptFormat,
   ): void;
+  /** Platform chats that were not migrated, most recently active first; ticket work chats are left out. */
   listAdminOverviewChats(): ChatRecord[];
   listAdminSchedules(): ScheduleRecord[];
   /** The latest record of each standing grant in the scopes; `null` is global. */
@@ -1328,6 +1337,7 @@ export interface Store {
     ref: ChatRef,
     before?: number,
   ): (Omit<MessageRecord, 'raw'> & { displayName: string | null })[];
+  /** Every chat, including ticket work chats. */
   listChats(): ChatRecord[];
   listChatTasks(ref: ChatRef): TaskRecord[];
   listGrants(): StoredGrant[];
@@ -1341,6 +1351,8 @@ export interface Store {
   listMigratedApprovalPrompts(adapterId: string, now: number): ApprovalRecord[];
   listOperatorSchedules(ref?: ChatRef): ScheduleRecord[];
   listPendingApprovals(ref: ChatRef): ApprovalRecord[];
+  /** Platform chats, including migrated ones, without ticket work chats. */
+  listPlatformChats(): ChatRecord[];
   listPreviews(adapterId?: string): StoredPreview[];
   /** Registered projects by name. */
   listProjects(): ProjectRecord[];

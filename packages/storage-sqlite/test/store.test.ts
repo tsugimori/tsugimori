@@ -1,5 +1,6 @@
 import type { TaskExecution } from '@tsugimori/plugin-sdk';
 
+import { workAdapterId } from '@tsugimori/storage';
 import { drizzle } from 'drizzle-orm/node-sqlite';
 import { migrate } from 'drizzle-orm/node-sqlite/migrator';
 import assert from 'node:assert/strict';
@@ -1518,5 +1519,39 @@ test('stored runner job wakes lose their instruction lines once and keep the rep
     assert.deepEqual(again.dataMigrationNotes(), []);
   } finally {
     again.close();
+  }
+});
+
+test('console chat lists leave out ticket work chats in SQL and keep migrated platform chats as before', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    store.ensureChat(
+      { adapterId: 'tg', chatId: 'old', kind: 'group', title: 'Old' },
+      true,
+    );
+    store.ensureChat(
+      { adapterId: 'tg', chatId: 'dm', kind: 'dm', title: 'DM' },
+      true,
+    );
+    store.ensureChat(
+      { adapterId: workAdapterId, chatId: '1', kind: 'group', title: null },
+      false,
+    );
+    assert.equal(
+      store.migrateChat({ adapterId: 'tg', chatId: 'old' }, 'new'),
+      true,
+    );
+    const keys = (rows: { adapterId: string; chatId: string }[]) =>
+      rows.map(({ adapterId, chatId }) => `${adapterId}/${chatId}`).sort();
+    // Every chat, including the work chat, stays in the full list.
+    assert.ok(keys(store.listChats()).includes(`${workAdapterId}/1`));
+    assert.deepEqual(keys(store.listPlatformChats()), [
+      'tg/dm',
+      'tg/new',
+      'tg/old',
+    ]);
+    assert.deepEqual(keys(store.listAdminOverviewChats()), ['tg/dm', 'tg/new']);
+  } finally {
+    store.close();
   }
 });

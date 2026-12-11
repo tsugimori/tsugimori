@@ -11,6 +11,7 @@ import {
   timeline,
 } from '../ui/app/lib/chat.ts';
 import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
+import { chatPath } from '../ui/app/lib/format.ts';
 import { catalogs } from '../ui/app/lib/i18n.ts';
 import {
   jobReason,
@@ -465,5 +466,13 @@ test('the re-trigger confirm states the attachments and the LINE paid push', () 
   assert.match(
     catalogs['zh-TW'].chat.write.retrigger.confirmAttachments,
     /下載/,
+  );
+});
+
+test('a ticket work chat links to its ticket, a platform chat to its chat page', () => {
+  assert.equal(chatPath({ adapterId: '~work', chatId: '127' }), '/develop/127');
+  assert.equal(
+    chatPath({ adapterId: 'telegram', chatId: '-100/1' }),
+    '/chats/telegram/-100%2F1',
   );
 });

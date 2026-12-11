@@ -94,7 +94,16 @@ export function platformName(kind: string) {
   return names[kind] ?? kind;
 }
 
+/** The adapter ID of ticket work chats, `workAdapterId` in `@tsugimori/storage`. */
+const workAdapterId = '~work';
+
+/**
+ * A chat's console page. A ticket work chat, whose chat ID is the ticket
+ * number, opens its ticket instead, since the chats page lists only platform chats.
+ */
 export function chatPath({ adapterId, chatId }: ChatRef) {
+  if (adapterId === workAdapterId)
+    return `/develop/${encodeURIComponent(chatId)}`;
   return `/chats/${encodeURIComponent(adapterId)}/${encodeURIComponent(chatId)}`;
 }
 
