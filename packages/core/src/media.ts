@@ -7,7 +7,11 @@ import type {
   MediaUpload,
 } from '@tsugimori/plugin-sdk';
 
-import { HostProgramMissing, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  HostProgramMissing,
+  imageDimensions,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -373,6 +377,37 @@ export async function prepareImage(
       return { data: output.toString('base64'), mime };
   }
   throw new Error('Image could not be encoded within the agent size limit');
+}
+
+/**
+ * Pass a JPEG or PNG through unchanged when it already fits the agent limits,
+ * for hosts without ffmpeg. Anything that needs conversion returns undefined.
+ */
+export function originalImage(
+  input: Uint8Array,
+  attachment: InboundAttachment,
+  { maxBytes, maxEdge, maxPixels }: ImageLimits,
+): AgentImage | undefined {
+  if (
+    attachment.kind === 'video' ||
+    attachment.stickerFormat === 'lottie' ||
+    attachment.stickerFormat === 'video' ||
+    input.byteLength > maxBytes
+  )
+    return;
+  const size = imageDimensions(input);
+  if (
+    (size?.subtype !== 'jpeg' && size?.subtype !== 'png') ||
+    size.width < 1 ||
+    size.height < 1 ||
+    Math.max(size.width, size.height) > maxEdge ||
+    size.width * size.height > (maxPixels ?? Infinity)
+  )
+    return;
+  return {
+    data: Buffer.from(input).toString('base64'),
+    mime: `image/${size.subtype}`,
+  };
 }
 
 /** Assemble one row-major sheet from the same thumbnails used for agent image input. */

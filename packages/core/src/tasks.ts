@@ -134,6 +134,7 @@ import {
   FfmpegMissing,
   findFfmpeg,
   mediaUpload,
+  originalImage,
   prepareImage,
 } from './media.ts';
 import { memoryGuidance, memoryScope } from './memory.ts';
@@ -4713,7 +4714,7 @@ export class Tasks {
         },
         definitions,
       );
-      const images = await this.#images(
+      const { images, notConverted } = await this.#images(
         work,
         agent,
         media,
@@ -4721,6 +4722,11 @@ export class Tasks {
         contextSession === undefined,
         seenImages,
       );
+      if (notConverted) {
+        const notice = contextNotice(notConverted);
+        recorder.newBlock(notice);
+        blocks = [...blocks, notice];
+      }
       // The overlap check's record of the chat files must precede the
       // agent's edits; it is usually done while the context was built.
       await this.#deps.parallelWrites.baseline(work.id);
@@ -4934,9 +4940,10 @@ export class Tasks {
     includeReplies: boolean,
     seen: Set<string>,
   ) {
-    const { store, trace, log } = this.#deps;
+    const { runtime, store, trace, log } = this.#deps;
     const download = adapter.downloadAttachment?.bind(adapter);
-    if (!download || !imageLimits || input.scheduled) return [];
+    const none = { images: [] as AgentImage[], notConverted: undefined };
+    if (!download || !imageLimits || input.scheduled) return none;
     const attachments = turnAttachments(
       store,
       chat,
@@ -4948,18 +4955,19 @@ export class Tasks {
       quotedAttachments,
       input.incognitoThreadId,
     );
-    if (!attachments.length) return [];
+    if (!attachments.length) return none;
     const { signal } = abort;
     return trace.span(
       'media.prepare',
       { ...chat, taskId: id, images: attachments.length },
       async () => {
-        const command = await findFfmpeg();
-        if (!command) {
+        let command = await findFfmpeg();
+        if (!command)
           log({ level: 'warn', event: 'media.ffmpeg_missing', taskId: id });
-          return [];
-        }
+        const { hostPrograms } = systemMessages(runtime.config.locale);
         const ready: AgentImage[] = [];
+        // Without ffmpeg only originals that already fit reach the model.
+        const skipped: string[] = [];
         for (const {
           albumFirstSeq,
           attachment,
@@ -4977,23 +4985,34 @@ export class Tasks {
               signal,
               imageLimits.sourceMaxBytes,
             );
-            const image = await prepareImage(
-              bytes,
-              attachment,
-              imageLimits,
-              signal,
-              command,
-            );
-            ready.push({
-              ...image,
-              source: { messageId, index: attachment.index },
-            });
+            const source = { messageId, index: attachment.index };
+            if (command)
+              try {
+                const image = await prepareImage(
+                  bytes,
+                  attachment,
+                  imageLimits,
+                  signal,
+                  command,
+                );
+                ready.push({ ...image, source });
+                continue;
+              } catch (error) {
+                if (!(error instanceof FfmpegMissing)) throw error;
+                signal.throwIfAborted();
+                log({
+                  level: 'warn',
+                  event: 'media.ffmpeg_missing',
+                  taskId: id,
+                });
+                command = undefined;
+              }
+            const image = originalImage(bytes, attachment, imageLimits);
+            if (image) ready.push({ ...image, source });
+            else
+              skipped.push(hostPrograms.imageRef(messageId, attachment.index));
           } catch (error) {
             signal.throwIfAborted();
-            if (error instanceof FfmpegMissing) {
-              log({ level: 'warn', event: 'media.ffmpeg_missing', taskId: id });
-              break;
-            }
             log({
               level: 'warn',
               event: 'media.prepare_failed',
@@ -5002,7 +5021,12 @@ export class Tasks {
             });
           }
         }
-        return ready;
+        return {
+          images: ready,
+          notConverted: skipped.length
+            ? hostPrograms.imagesNotConverted(skipped)
+            : undefined,
+        };
       },
     );
   }
