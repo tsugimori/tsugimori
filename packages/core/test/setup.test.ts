@@ -15,6 +15,7 @@ import { Auth } from '@tsugimori/auth';
 import { loadSettings, parseConfig } from '@tsugimori/config';
 import {
   chatSetupText,
+  linkPart,
   markdownPart,
   namedCredentialStore,
   plainSetupText,
@@ -1991,6 +1992,60 @@ test('gateway text keeps an agent’s Markdown part as written and escapes the r
       entities: [{ type: 'bold', offset: 6, length: 2 }],
     }),
     { text: '`x` ok', entities: [{ type: 'bold', offset: 4, length: 2 }] },
+  );
+});
+
+test('gateway text sends a marked URL as an autolink that shows the URL', () => {
+  const url = 'https://github.com/o/r/compare/abc...def';
+  const text = `Compare (${linkPart(url)})。next`;
+  assert.deepEqual(chatSetupText(text), {
+    format: 'markdown',
+    text: `Compare \\(<${url}>\\)。next`,
+  });
+  assert.deepEqual(renderMarkdown(chatSetupText(text).text, new Map(), false), {
+    text: `Compare (${url})。next`,
+    entities: [{ type: 'text_link', offset: 9, length: url.length, url }],
+  });
+  // The terminal shows the URL without brackets.
+  assert.equal(plainSetupText(text), `Compare (${url})。next`);
+  // A value that cannot be an autolink stays escaped text.
+  assert.deepEqual(chatSetupText(`see ${linkPart('ftp://x.test/a_b')}`), {
+    format: 'markdown',
+    text: 'see ftp\\:\\/\\/x\\.test\\/a\\_b',
+  });
+  // Markdown text gets an autolink too.
+  assert.deepEqual(
+    renderCodeMarks({ format: 'markdown', text: `**a** ${linkPart(url)}` }),
+    { format: 'markdown', text: `**a** <${url}>` },
+  );
+  // An approval card is not Markdown, so the link becomes an entity.
+  assert.deepEqual(
+    renderCodeMarks({
+      approval: true,
+      text: `Run ${setupCode('x')}\n${linkPart(url)}`,
+    }),
+    {
+      approval: true,
+      text: `Run x\n${url}`,
+      entities: [
+        { type: 'code', offset: 4, length: 1 },
+        { type: 'text_link', offset: 6, length: url.length, url },
+      ],
+    },
+  );
+  // Explicit entities keep their place next to the new link.
+  assert.deepEqual(
+    renderCodeMarks({
+      text: `${linkPart(url)} ok`,
+      entities: [{ type: 'bold', offset: url.length + 3, length: 2 }],
+    }),
+    {
+      text: `${url} ok`,
+      entities: [
+        { type: 'text_link', offset: 0, length: url.length, url },
+        { type: 'bold', offset: url.length + 1, length: 2 },
+      ],
+    },
   );
 });
 

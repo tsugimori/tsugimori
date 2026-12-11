@@ -8,6 +8,7 @@ import type {
 
 import {
   definePlugin,
+  linkPart,
   namedCredentialStore,
   SetupError,
   ToolFailure,
@@ -64,9 +65,9 @@ const questions = {
     localized: { 'zh-TW': '請輸入信箱使用者名稱，通常是完整的電子郵件地址。' },
   },
   password: {
-    text: `Enter the mailbox password. For Gmail, create an app password at ${appPasswordUrl} (2-Step Verification must be on).`,
+    text: `Enter the mailbox password. For Gmail, create an app password at ${linkPart(appPasswordUrl)} (2-Step Verification must be on).`,
     localized: {
-      'zh-TW': `請輸入信箱密碼。Gmail 請在 ${appPasswordUrl} 建立應用程式密碼（需先開啟兩步驟驗證）。`,
+      'zh-TW': `請輸入信箱密碼。Gmail 請在 ${linkPart(appPasswordUrl)} 建立應用程式密碼（需先開啟兩步驟驗證）。`,
     },
   },
 };

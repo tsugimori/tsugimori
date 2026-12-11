@@ -94,6 +94,7 @@ export {
   credentialKey,
   isInstanceId,
   isPlatformInstanceId,
+  linkPart,
   markdownPart,
   plainSetupText,
   platformHome,
@@ -343,6 +344,8 @@ export type TextEntity = TextRange &
     | { type: 'expandableQuote' }
     | { type: 'pre' }
     | { type: 'mention'; userId: string }
+    /** A link on the range. Adapters without links send the text alone. */
+    | { type: 'text_link'; url: string }
   );
 
 export interface SendReceipt {

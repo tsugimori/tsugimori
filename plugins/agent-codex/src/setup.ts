@@ -8,6 +8,7 @@ import type {
 
 import {
   agentHome,
+  linkPart,
   setupCode,
   SetupError,
   stageNativeLogin,
@@ -27,7 +28,7 @@ import { codexBinary, hasCodexCodeModeHost, pinnedVersion } from './install.ts';
 
 const loginMessages = {
   en: {
-    open: (url: string) => `Open ${url} and sign in to ChatGPT.`,
+    open: (url: string) => `Open ${linkPart(url)} and sign in to ChatGPT.`,
     code: 'Enter this one-time device code:',
     incomplete: 'Codex device login did not complete.',
     missingAccount: 'Codex did not report a ChatGPT account to confirm.',
@@ -40,7 +41,7 @@ const loginMessages = {
   },
   'zh-TW': {
     installFailed: `無法安裝 Codex CLI。請檢查網路連線，並在工作區執行 ${setupCode('tsugimori setup')} 查看詳細資訊。`,
-    open: (url: string) => `請開啟 ${url} 並登入 ChatGPT。`,
+    open: (url: string) => `請開啟 ${linkPart(url)} 並登入 ChatGPT。`,
     code: '請輸入以下一次性裝置驗證碼：',
     incomplete: 'Codex 裝置登入未完成。',
     missingAccount: 'Codex 未回報可供確認的 ChatGPT 帳號。',

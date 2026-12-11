@@ -193,13 +193,17 @@ const codeOpen = '\uE000';
 const codeClose = '\uE001';
 const markdownOpen = '\uE002';
 const markdownClose = '\uE003';
-const anyMark = /[\uE000-\uE003]/u;
-const allMarks = /[\uE000-\uE003]/gu;
-const marked = /\uE000([^\uE000-\uE003]*)\uE001/gu;
-// A code value (group 1) or a Markdown part (group 2).
+const linkOpen = '\uE004';
+const linkClose = '\uE005';
+const anyMark = /[\uE000-\uE005]/u;
+const allMarks = /[\uE000-\uE005]/gu;
+const linked = /\uE004([^\uE000-\uE005]*)\uE005/gu;
+// A code value (group 1), a Markdown part (group 2) or a link (group 3).
 const markedPart =
-  /\uE000([^\uE000-\uE003]*)\uE001|\uE002([^\uE000-\uE003]*)\uE003/gu;
+  /\uE000([^\uE000-\uE005]*)\uE001|\uE002([^\uE000-\uE005]*)\uE003|\uE004([^\uE000-\uE005]*)\uE005/gu;
 const hasPart = new RegExp(markedPart.source, 'u');
+// What a Markdown autolink can carry.
+const autolinkTarget = /^(?:https?:\/\/|mailto:)[^\s<>]+$/iu;
 
 /**
  * Mark an ID, command or value the user may copy in setup text. Chat setup
@@ -219,15 +223,33 @@ export function markdownPart(value: string) {
   return markdownOpen + value.replace(allMarks, '') + markdownClose;
 }
 
-/** Setup text for the terminal, without code or Markdown marks. */
+/**
+ * Mark a URL in gateway text. Chat sends it as a Markdown autolink, so the
+ * platform links exactly the URL instead of guessing where it ends, and shows
+ * the URL itself; the terminal shows it as is.
+ */
+export function linkPart(url: string) {
+  return linkOpen + url.replace(allMarks, '') + linkClose;
+}
+
+function canLink(url: string) {
+  return autolinkTarget.test(url) && URL.canParse(url);
+}
+
+/** A marked URL as Markdown: an autolink, or escaped text if it cannot be one. */
+function markdownLink(url: string, escape: (text: string) => string) {
+  return canLink(url) ? `<${url}>` : escape(url);
+}
+
+/** Setup text for the terminal, without code, Markdown or link marks. */
 export function plainSetupText(text: string) {
   return text.replace(allMarks, '');
 }
 
 /**
  * Setup text for chat. Text with marks becomes Markdown: code-marked values
- * turn into inline code, Markdown parts stay as written, and every other
- * character is escaped.
+ * turn into inline code, Markdown parts stay as written, links become
+ * autolinks, and every other character is escaped.
  */
 export function chatSetupText(text: string): {
   format?: 'markdown';
@@ -241,7 +263,8 @@ export function chatSetupText(text: string): {
   for (const match of text.matchAll(markedPart)) {
     output += escape(text.slice(end, match.index));
     const code = match[1];
-    if (code === undefined) output += match[2]!;
+    if (match[3] !== undefined) output += markdownLink(match[3], escape);
+    else if (code === undefined) output += match[2]!;
     else
       output +=
         code.trim() && !code.includes('`') ? `\`${code}\`` : escape(code);
@@ -251,30 +274,46 @@ export function chatSetupText(text: string): {
 }
 
 /**
- * A chat message whose text may carry setupCode() or markdownPart() marks,
- * ready for any platform. Plain text with marks becomes Markdown with inline
- * code and the marked Markdown parts, so adapters render it or fall back to
- * plain text. Text with explicit entities keeps its shape: each code-marked
- * value becomes a `code` entity, Markdown parts stay plain, and the other
- * entities move to the same characters once the marks are gone. Markdown
- * text without entities loses its marks.
+ * A chat message whose text may carry setupCode(), markdownPart() or
+ * linkPart() marks, ready for any platform. Plain text with marks becomes
+ * Markdown with inline code, the marked Markdown parts and autolinks, so
+ * adapters render it or fall back to plain text. Text with explicit entities,
+ * and an approval card, which platforms do not read as Markdown, keep their
+ * shape: each code-marked value becomes a `code` entity and each link a
+ * `text_link` entity, Markdown parts stay plain, and the other entities move
+ * to the same characters once the marks are gone. Markdown text without
+ * entities loses its marks, except that links become autolinks.
  */
 export function renderCodeMarks<
-  T extends Pick<OutboundMessage, 'entities' | 'format' | 'text'>,
+  T extends Pick<OutboundMessage, 'entities' | 'format' | 'text'> & {
+    approval?: boolean;
+  },
 >(message: T): T {
   if (!anyMark.test(message.text)) return message;
-  if (message.entities?.length)
-    return { ...message, ...codeEntities(message.text, message.entities) };
+  // Approval cards are not Markdown, so their marks become entities too.
+  if (message.entities?.length || message.approval)
+    return {
+      ...message,
+      ...codeEntities(message.text, message.entities ?? []),
+    };
   if (message.format === undefined)
     return { ...message, ...chatSetupText(message.text) };
-  return { ...message, text: plainSetupText(message.text) };
+  return {
+    ...message,
+    text: plainSetupText(
+      message.text.replace(linked, (_, url: string) =>
+        markdownLink(url, (text) => text),
+      ),
+    ),
+  };
 }
 
 /**
- * Remove the marks from text that has explicit entities: marked values become
- * `code` entities and the other entities keep covering the same characters. A
- * marked value that overlaps another entity stays plain, because platforms
- * such as Telegram take explicit entities only when they do not overlap.
+ * Remove the marks from text that has explicit entities: code-marked values
+ * become `code` entities, links become `text_link` entities, and the other
+ * entities keep covering the same characters. A marked value that overlaps
+ * another entity stays plain, because platforms such as Telegram take
+ * explicit entities only when they do not overlap.
  */
 function codeEntities(source: string, original: readonly TextEntity[]) {
   // shift[i] is the number of marks before source index i.
@@ -292,10 +331,13 @@ function codeEntities(source: string, original: readonly TextEntity[]) {
     if (length > 0) entities.push({ ...entity, offset, length });
   }
   const moved = [...entities];
-  for (const match of source.matchAll(marked)) {
-    if (!match[1]!.trim()) continue;
+  for (const match of source.matchAll(markedPart)) {
+    const [, code, , url] = match;
+    const value = code ?? url;
+    if (value === undefined || !value.trim()) continue;
+    if (url !== undefined && !canLink(url)) continue;
     const offset = at(match.index + 1);
-    const length = match[1]!.length;
+    const length = value.length;
     if (
       moved.some(
         (entity) =>
@@ -304,7 +346,11 @@ function codeEntities(source: string, original: readonly TextEntity[]) {
       )
     )
       continue;
-    entities.push({ type: 'code', offset, length });
+    entities.push(
+      url === undefined
+        ? { type: 'code', offset, length }
+        : { type: 'text_link', offset, length, url },
+    );
   }
   return {
     text: source.replace(allMarks, ''),

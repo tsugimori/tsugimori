@@ -1,6 +1,6 @@
 import type { TaskToolContext, ToolDefinition } from '@tsugimori/plugin-sdk';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { linkPart, ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { BrowseTask } from './web-browse.ts';
 
@@ -84,7 +84,10 @@ export function webHandoffTool({
             throw new ToolFailure('Browser owner handoff is unavailable');
           handoff.publication = session;
           active.throwIfAborted();
-          await notify(`${prefix}${redact(reason)}\n${session.url}`, active);
+          await notify(
+            `${prefix}${redact(reason)}\n${linkPart(session.url)}`,
+            active,
+          );
         })
         .finally(async () => {
           await handoff.publication?.end();

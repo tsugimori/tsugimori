@@ -111,7 +111,7 @@ test('keeps unsupported or unmatched markup literal and handles escaped punctuat
   const literal = [
     'A snake_case name, **mismatched*, * open, ~~unfinished',
     '[bad](https://example.test ![**alt**](https://example.test/a.webp)',
-    '[local](relative/path) and <https://example.test>',
+    '[local](relative/path) and <relative/path>',
     '---',
     '```ts\n*unclosed fence*',
   ].join('\n');
@@ -406,4 +406,51 @@ test('renders single-column tables next to lists, quotes, and fenced code', () =
       ],
     },
   );
+});
+
+test('links only the URL of an autolink followed by full-width text', () => {
+  const url = 'https://youtu.be/rdGK1zm-PFk';
+  const before = '🎬 日太說（';
+  assert.deepEqual(parts(`${before}<${url}>）。還公開了活動的`), [
+    {
+      text: `${before}${url}）。還公開了活動的`,
+      entities: [
+        // The emoji takes two UTF-16 code units.
+        { type: 'text_link', offset: 7, length: url.length, url },
+      ],
+    },
+  ]);
+  assert.equal(before.length, 7);
+});
+
+test('links only the label of a Markdown link followed by full-width text', () => {
+  const url = 'https://youtu.be/rdGK1zm-PFk';
+  assert.deepEqual(parts(`🎬 [MV](${url})。還公開`), [
+    {
+      text: '🎬 MV。還公開',
+      entities: [{ type: 'text_link', offset: 3, length: 2, url }],
+    },
+  ]);
+});
+
+test('keeps text that only looks like an autolink', () => {
+  for (const text of [
+    'a <b> c',
+    '<ftp://example.test/x>',
+    '< https://example.test >',
+    '`<https://example.test>`',
+  ])
+    assert.equal(
+      parts(text)[0]!.entities?.some((e) => e.type === 'text_link') ?? false,
+      false,
+      text,
+    );
+  assert.deepEqual(parts('\\<https://example.test>'), [
+    { text: '<https://example.test>', entities: undefined },
+  ]);
+});
+
+test('leaves plain URLs uncut for Telegram to detect', () => {
+  const text = '（https://youtu.be/rdGK1zm-PFk）。還公開了活動的';
+  assert.deepEqual(parts(text), [{ text, entities: undefined }]);
 });

@@ -12,6 +12,8 @@ import type { AddressInfo } from 'node:net';
 import type { TestContext } from 'node:test';
 
 import {
+  chatSetupText,
+  plainSetupText,
   PlatformStartError,
   PushWithheld,
   SendFailure,
@@ -2088,7 +2090,10 @@ test('LINE completion sets the endpoint without asking, then tests it', async ()
       credential: () => token,
       prompt: async () => assert.fail('The endpoint is set without asking'),
     });
-    assert.match(summary, scenario.summary);
+    assert.match(plainSetupText(summary), scenario.summary);
+    // Chat links exactly the webhook URL.
+    if (scenario.testSuccess)
+      assert.ok(chatSetupText(summary).text.includes(`<${endpoint}>`));
     assert.deepEqual(
       errors.map(([event]) => event),
       scenario.saveFails ? ['line.webhook_endpoint_failed'] : [],
@@ -2096,8 +2101,13 @@ test('LINE completion sets the endpoint without asking, then tests it', async ()
     if (scenario.saveFails)
       assert.ok(errors[0]?.[1] instanceof Error, 'The full error is logged');
     if (scenario.testSuccess)
-      assert.ok(summary.includes(endpoint + ' （LINE 測試通過）'));
-    assert.equal(summary.includes('Use webhook'), scenario.reminder);
+      assert.ok(
+        plainSetupText(summary).includes(endpoint + ' （LINE 測試通過）'),
+      );
+    assert.equal(
+      plainSetupText(summary).includes('Use webhook'),
+      scenario.reminder,
+    );
     if (!scenario.testSuccess) {
       assert.doesNotMatch(summary, /已接上/);
       assert.match(summary, /已儲存.*\/ingress check/);

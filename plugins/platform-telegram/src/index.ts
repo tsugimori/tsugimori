@@ -220,6 +220,7 @@ export function telegramAgentGuidance(richMessages: boolean) {
       ? 'Telegram renders Markdown tables natively; keep tables to 20 columns or fewer.'
       : 'Telegram shows Markdown tables as bullet lists; prefer short lists or sections over tables.',
     'To tag (mention) someone on Telegram, write [Name](tg://user?id=ID) with the sender id from their message. Tag people only when they need to see the message.',
+    'Write every URL as a Markdown link [text](URL) or as <URL>, never as bare text: Telegram guesses where a bare URL ends and can take in the text that follows it.',
   ].join('\n');
 }
 

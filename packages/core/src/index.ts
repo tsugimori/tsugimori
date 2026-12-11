@@ -71,6 +71,7 @@ import {
   chatSetupText,
   defaultCompactAt,
   isFinalJobStatus,
+  linkPart,
   parseWebhookListen,
   plainSetupText,
   SendFailure,
@@ -368,7 +369,7 @@ function webhookStatusLine(status: WebhookStatus, locale: Config['locale']) {
   return [
     m.probe + ' · ' + m.states[status.state],
     status.provider,
-    status.baseUrl,
+    status.baseUrl && linkPart(status.baseUrl),
     age && m.checked(age),
     status.reason,
   ]
@@ -2787,7 +2788,8 @@ export class Gateway {
             {
               chatId: address.chatId,
               threadId: address.threadId,
-              ...chatSetupText(text),
+              // Outbound renders the marks as entities on an approval card.
+              text,
               approval: true,
               parseTextMentions: false,
               buttons: useButtons
@@ -7441,7 +7443,7 @@ export class Gateway {
                     name,
                     audience,
                     allow.length ? allow.join(', ') : '[]',
-                    url,
+                    url && linkPart(url),
                     state,
                     reason,
                     retryAt !== undefined &&

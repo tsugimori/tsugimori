@@ -4,6 +4,10 @@ This guide explains how the agent's replies reach the chat: silent turns, progre
 
 Platform limits and formatting details live in the platform plugins: [Telegram](../plugins/platform-telegram/README.md), [LINE](../plugins/platform-line/README.md#delivery-and-limits), and [Teams](../plugins/platform-teams-personal/README.md). For what the agent sees and remembers, see [Memory and context](memory-and-context.md).
 
+## Links
+
+Agent replies and the gateway's own messages mark each URL explicitly, so a platform never guesses where a link ends. Agents write a Markdown link `[text](URL)` or an autolink `<URL>`; the Telegram platform's agent guidance asks for this. The gateway's messages that carry a URL, such as the update notice's compare link, setup and login links, the pairing link, `/ingress`, `/status` and `/previews`, send it as an autolink that shows the URL itself. Telegram and Teams link exactly the URL, LINE shows the URL as text, and the terminal shows it without brackets. A bare URL is sent as written, and the platform detects it as before.
+
 ## Reply delivery
 
 The agent's final answer is sent as a reply to the message that started the task. The agent can shape delivery in a few ways.

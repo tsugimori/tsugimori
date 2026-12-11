@@ -267,14 +267,18 @@ export function telegramMessageParts(
           message.text.slice(end, end + 2),
         );
       } else {
-        output.entities.push({
-          type:
-            entity.type === 'expandableQuote'
-              ? 'expandable_blockquote'
-              : entity.type,
-          offset: output.text.length,
-          length,
-        });
+        const range = { offset: output.text.length, length };
+        output.entities.push(
+          entity.type === 'text_link'
+            ? { ...range, type: 'text_link', url: entity.url }
+            : {
+                ...range,
+                type:
+                  entity.type === 'expandableQuote'
+                    ? 'expandable_blockquote'
+                    : entity.type,
+              },
+        );
         output.text += label;
       }
     }

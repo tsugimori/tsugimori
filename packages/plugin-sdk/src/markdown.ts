@@ -105,7 +105,9 @@ function renderInline(
   const link =
     /(!?)\[((?:\\.|[^\[\]\\\r\n])+)\]\((<[^<>\s]+>|(?:[^()\s]|\([^()\s]*\))+)\)/uy;
   const url = /https?:\/\/[^\s<>`]+/iuy;
-  const special = /[\\`*_~[!hH]/u;
+  // A CommonMark autolink: the link and its text are exactly the bracketed URL.
+  const autolink = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/iuy;
+  const special = /[\\`*_~[!hH<]/u;
 
   let plain = '';
   function push(token: Formatted) {
@@ -208,6 +210,26 @@ function renderInline(
           plain += syntax;
         }
         pos = link.lastIndex;
+        continue;
+      }
+    }
+    if (links && char === '<') {
+      autolink.lastIndex = pos;
+      const match = autolink.exec(source);
+      if (match && URL.canParse(match[1]!)) {
+        const target = match[1]!;
+        push({
+          text: target,
+          entities: [
+            {
+              type: 'text_link',
+              offset: 0,
+              length: target.length,
+              url: target,
+            },
+          ],
+        });
+        pos = autolink.lastIndex;
         continue;
       }
     }
