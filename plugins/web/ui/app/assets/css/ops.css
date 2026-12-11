@@ -456,6 +456,10 @@
     gap: 0 6px;
     margin: 0;
   }
+  .alert .meta {
+    color: var(--muted);
+    font-size: 12px;
+  }
   .alert .buttons {
     display: flex;
     flex-wrap: wrap;

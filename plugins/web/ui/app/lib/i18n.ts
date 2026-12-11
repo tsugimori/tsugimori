@@ -1091,10 +1091,6 @@ const en = {
     stateNote: {
       running: (runner: string) => runner,
     },
-    notFound: {
-      title: 'This job no longer exists',
-      body: 'It may have been removed, or the link has a wrong job ID.',
-    },
   },
   runners: {
     title: 'Runner',
@@ -2191,10 +2187,6 @@ const zh: Messages = {
     noSiblings: '這張 ticket 沒有其他工作。',
     stateNote: {
       running: (runner) => runner,
-    },
-    notFound: {
-      title: '這個工作已經不存在',
-      body: '可能已經移除，或連結裡的工作 ID 不對。',
     },
   },
   runners: {
