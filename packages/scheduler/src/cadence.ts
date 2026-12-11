@@ -23,7 +23,7 @@ const weekdays = [
 ];
 const weekdaysZh = ['日', '一', '二', '三', '四', '五', '六'];
 
-function cronDays(field: string, locale: ScheduleLocale) {
+function cronDays(field: string, locale: ScheduleLocale, every: boolean) {
   if (field === '*') return '';
   if (!/^[0-7](?:-[0-7])?(?:,[0-7](?:-[0-7])?)*$/.test(field)) return undefined;
   const days = [
@@ -34,13 +34,22 @@ function cronDays(field: string, locale: ScheduleLocale) {
   if (days.join() === '1,2,3,4,5') return zh ? '平日' : 'on weekdays';
   if (days.join() === '0,6') return zh ? '週末' : 'on weekends';
   return zh
-    ? days.map((day) => `週${weekdaysZh[day]}`).join('、')
-    : `on ${new Intl.ListFormat('en').format(days.map((day) => weekdays[day]!))}`;
+    ? (every ? '每' : '') + days.map((day) => `週${weekdaysZh[day]}`).join('、')
+    : `${every ? 'every' : 'on'} ${new Intl.ListFormat('en').format(days.map((day) => weekdays[day]!))}`;
 }
 
 const twoDigits = (value: string) => value.padStart(2, '0');
 
-export function cronCadence(expression: string, locale: ScheduleLocale) {
+/**
+ * A cron expression in words, or the expression itself when it has no short
+ * wording. `every` names chosen weekdays as repeating ("every Monday"), for a
+ * sentence that does not otherwise say the time repeats.
+ */
+export function cronCadence(
+  expression: string,
+  locale: ScheduleLocale,
+  { every = false }: { every?: boolean } = {},
+) {
   const zh = locale === 'zh-TW';
   const fallback = `${zh ? 'cron 表達式' : 'cron'} ${expression}`;
   const parts = expression.trim().split(/\s+/);
@@ -72,7 +81,7 @@ export function cronCadence(expression: string, locale: ScheduleLocale) {
     return zh ? `每月 ${date} 日 ${time}` : `monthly on day ${date} at ${time}`;
   }
 
-  const days = cronDays(weekday, locale);
+  const days = cronDays(weekday, locale, every);
   if (days === undefined) return fallback;
   const withDays = (cadence: string) =>
     days ? (zh ? days + cadence : `${cadence} ${days}`) : cadence;

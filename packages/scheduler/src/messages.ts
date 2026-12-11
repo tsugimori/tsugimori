@@ -220,10 +220,22 @@ export function scheduleTime(
   return `${label} ${clock}`;
 }
 
-function cadence(repeat: ScheduleRepeat, locale: ScheduleLocale) {
+function cadence(
+  repeat: ScheduleRepeat,
+  locale: ScheduleLocale,
+  every = false,
+) {
   return 'cron' in repeat
-    ? cronCadence(repeat.cron, locale)
+    ? cronCadence(repeat.cron, locale, { every })
     : intervalCadence(repeat.minutes, locale);
+}
+
+/** How often a schedule repeats, worded to lead a sentence: "every Monday at 09:30". */
+export function repeatingCadence(
+  repeat: ScheduleRepeat,
+  locale: ScheduleLocale,
+) {
+  return cadence(repeat, locale, true);
 }
 
 export function scheduleCadence(

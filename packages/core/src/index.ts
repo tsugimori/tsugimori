@@ -225,6 +225,7 @@ import { runnerTools } from './runner-tools.ts';
 import { RunnerHub, runnerLimits } from './runners.ts';
 import { Runtime } from './runtime.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
+import { migrateScheduleApprovalSummaries } from './schedule-summary-migration.ts';
 import { GuidedSetup } from './setup.ts';
 import { buildSpeedReport } from './speed-report.ts';
 import { readStartupState } from './startup-state.ts';
@@ -447,6 +448,8 @@ export class Gateway {
   readonly #runnerRoutes = new AbortController();
   readonly #tickets: Tickets;
   readonly #projects: Projects;
+  /** Removes the secrets that tasks registered, as in progress spans. */
+  readonly #redact: (text: string) => string;
   readonly #memory: Memory;
   readonly #parallelWrites: ParallelWrites;
   readonly #backgroundMemory: BackgroundMemory;
@@ -786,6 +789,7 @@ export class Gateway {
       secrets: () => this.#runtime.credentialValues,
       store,
     });
+    this.#redact = (text) => toolDetails.redactor()(text);
     this.#jobs = new Jobs({
       locale: () => this.#runtime.config.locale,
       log,
@@ -1871,6 +1875,22 @@ export class Gateway {
     this.#scheduleLoginExpiryCheck(0);
     this.#scheduler.start();
     void this.#jobs.deliverPending();
+    try {
+      migrateScheduleApprovalSummaries({
+        locale: this.#runtime.config.locale,
+        log,
+        now: Date.now(),
+        redact: this.#redact,
+        store,
+      });
+    } catch (error) {
+      // Unrecorded, so the next start tries again; the old summaries still show.
+      log({
+        level: 'warn',
+        event: 'approval.schedule_summary_migration_failed',
+        error: this.#describe(error),
+      });
+    }
     // Free-text ticket projects become registered projects once; a failed
     // lookup is logged and retried at the next start.
     void this.#projects.migrateTicketProjects().catch((error: unknown) =>
