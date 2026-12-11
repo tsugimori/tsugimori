@@ -14,6 +14,7 @@ import {
   timeline,
 } from '../ui/app/lib/chat.ts';
 import { hunks, lineDiff } from '../ui/app/lib/diff.ts';
+import { reloadEvents } from '../ui/app/lib/events.ts';
 import { chatPath } from '../ui/app/lib/format.ts';
 import { catalogs } from '../ui/app/lib/i18n.ts';
 import {
@@ -624,4 +625,8 @@ test('the reject confirm states the stored request summary, else ends the senten
     '爸爸在「家庭群組」申請 schedule.create。',
   );
   assert.equal(catalogs['zh-TW'].chat.tasks.more(49), '顯示更多（還有 49 個）');
+});
+
+test('approval events reload page data like task events, so a new approval shows while its task runs', () => {
+  assert.deepEqual([...reloadEvents].sort(), ['approval', 'reset', 'task']);
 });

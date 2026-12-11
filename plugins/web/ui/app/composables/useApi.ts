@@ -1,8 +1,8 @@
 import { ApiError, getJson } from '../lib/api.ts';
 
 /**
- * Loads a console API path on mount, when the path changes, and after task
- * events (debounced). Keeps the last data on a failed reload, with the time
+ * Loads a console API path on mount, when the path changes, and after live
+ * events that change page data (debounced). Keeps the last data on a failed reload, with the time
  * it was loaded, so a page can show stale data with a notice.
  */
 export function useApi<T>(path: () => string | undefined) {
@@ -10,7 +10,7 @@ export function useApi<T>(path: () => string | undefined) {
   const error = shallowRef<ApiError>();
   const pending = ref(true);
   const loadedAt = ref<number>();
-  const { taskEvents } = useConsole();
+  const { dataEvents } = useConsole();
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -46,7 +46,7 @@ export function useApi<T>(path: () => string | undefined) {
     data.value = undefined;
     void refresh();
   });
-  watch(taskEvents, () => {
+  watch(dataEvents, () => {
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 500);
   });
