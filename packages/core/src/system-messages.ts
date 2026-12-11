@@ -30,6 +30,32 @@ const gitFlags = (git: GitIdentity | undefined, prefix: string) =>
 const messages = {
   en: {
     environment: 'Environment checks failed:',
+    hostPrograms: {
+      doctorTitle: (program: string) => `Host program ${program}`,
+      doctorFound: (path: string) => `Found at ${path}.`,
+      doctorMissing: (required: boolean, features: readonly string[]) =>
+        `Not found on PATH. ${required ? 'Required' : 'Optional'}; without it these stop working: ${features.join('; ')}.`,
+      doctorHint: (program: string, url?: string) =>
+        `Install ${program}${url ? ` (${url})` : ''}, then run tsugimori doctor again.`,
+      sendAudio:
+        'Host ffmpeg is missing, so the audio cannot be converted and sent. Run tsugimori doctor on the gateway host for the install command.',
+      imagesNotConverted: (refs: readonly string[]) =>
+        `${refs.length === 1 ? 'An image was' : `${refs.length} images were`} not converted because host ffmpeg is missing, so you cannot see ${refs.length === 1 ? 'it' : 'them'}: ${refs.join(', ')}. If the image matters, say so and mention that the gateway host needs ffmpeg.`,
+      imageRef: (messageId: string, index: number) =>
+        `message ${messageId} attachment ${index + 1}`,
+      downloadedImage:
+        'The downloaded image was not converted for this model because host ffmpeg is missing.',
+      mediaFrames: 'Video frames are unavailable because host ffmpeg is missing.',
+      mediaDownload:
+        'Host ffmpeg is missing, so this media or range cannot be downloaded.',
+      stickerIndex: 'Sticker indexing needs host ffmpeg, which is missing.',
+      previewDefault: (program: string) =>
+        `Sent with the default preview image because host ${program} is missing.`,
+      conversionNeeded: (program: string) =>
+        `Not sent: this format must be converted for the platform, but host ${program} is missing.`,
+      missing: (program: string) =>
+        `Host ${program} is missing. Run tsugimori doctor on the gateway host for the install command.`,
+    },
     loginExpiry: {
       subject: (kind: 'agent' | 'runner', id: string) =>
         `${kind === 'agent' ? 'Agent' : 'Runner'} ${c(id)}`,
@@ -925,6 +951,30 @@ const messages = {
   },
   'zh-TW': {
     environment: '環境檢查有問題：',
+    hostPrograms: {
+      doctorTitle: (program: string) => `主機程式 ${program}`,
+      doctorFound: (path: string) => `位於 ${path}。`,
+      doctorMissing: (required: boolean, features: readonly string[]) =>
+        `PATH 找不到。${required ? '必要' : '選配'}；缺少時無法使用：${features.join('；')}。`,
+      doctorHint: (program: string, url?: string) =>
+        `請安裝 ${program}${url ? `（${url}）` : ''}，再重新執行 tsugimori doctor。`,
+      sendAudio:
+        '主機缺 ffmpeg，無法轉換並傳送音訊。請在 gateway 主機執行 tsugimori doctor 查看安裝指令。',
+      imagesNotConverted: (refs: readonly string[]) =>
+        `${refs.length === 1 ? '有 1 張圖片' : `有 ${refs.length} 張圖片`}因為主機缺 ffmpeg 而未轉換，你看不到：${refs.join('、')}。如果圖片內容重要，請說明這點，並提到 gateway 主機需要安裝 ffmpeg。`,
+      imageRef: (messageId: string, index: number) =>
+        `訊息 ${messageId} 的第 ${index + 1} 個附件`,
+      downloadedImage: '主機缺 ffmpeg，下載的圖片未轉換給這個模型。',
+      mediaFrames: '主機缺 ffmpeg，無法擷取影片影格。',
+      mediaDownload: '主機缺 ffmpeg，無法下載這個媒體或片段。',
+      stickerIndex: '貼圖索引需要主機的 ffmpeg，但主機缺 ffmpeg。',
+      previewDefault: (program: string) =>
+        `預覽改用預設圖，主機缺 ${program}。`,
+      conversionNeeded: (program: string) =>
+        `未傳送：這個格式必須轉換後平台才接受，但主機缺 ${program}。`,
+      missing: (program: string) =>
+        `主機缺 ${program}。請在 gateway 主機執行 tsugimori doctor 查看安裝指令。`,
+    },
     loginExpiry: {
       subject: (kind: 'agent' | 'runner', id: string) =>
         `${kind === 'agent' ? '代理' : 'Runner'} ${c(id)}`,

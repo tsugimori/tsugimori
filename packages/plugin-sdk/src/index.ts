@@ -62,6 +62,8 @@ import type {
   StagedInstall,
 } from './setup.ts';
 
+import type { HostProgram } from './host-programs.ts';
+
 import { compactContextReplies } from './media.ts';
 
 export type {
@@ -107,6 +109,7 @@ export {
 import type { Ingress, IngressProvider } from './ingress.ts';
 import type { WebhookIngress } from './webhooks.ts';
 
+export * from './host-programs.ts';
 export * from './ingress.ts';
 export {
   defaultWebhookListen,
@@ -134,6 +137,7 @@ export {
   attachmentSize,
   compactContextReplies,
   compactReplies,
+  imageDimensions,
   imageLimits,
   sniffImageMime,
 } from './media.ts';
@@ -147,6 +151,7 @@ export type {
   ForwardOrigin,
   HostedMediaReceipt,
   ImageCaption,
+  ImageDimensions,
   ImageGroupUpload,
   ImageLimits,
   ImageUpload,
@@ -2123,6 +2128,11 @@ export interface PluginDefinition {
   deferredTaskTools?: readonly string[];
   execBackends?: readonly SandboxBackend[];
   hooks?: Hooks;
+  /**
+   * Programs the plugin runs from the gateway host's PATH. Doctor checks them
+   * wherever it checks the plugin (docs/operations.md#host-programs).
+   */
+  hostPrograms?: readonly HostProgram[];
   ingressProviders?: readonly IngressProvider[];
   install?(
     ctx: CheckContext,
