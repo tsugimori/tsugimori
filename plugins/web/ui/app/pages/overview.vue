@@ -397,23 +397,23 @@ function summaryText(chat: AdminChat) {
     <div class="ov-split">
       <div class="pn ov-main">
         <div class="ph"><span class="sk w60px" /></div>
-        <div v-for="n in 3" :key="n" class="ov-skel-row">
-          <span class="sk w34" /><span class="grow" /><span
+        <div v-for="w in [38, 30, 34]" :key="w" class="ov-skel-row">
+          <span class="sk" :class="'w' + w" /><span class="grow" /><span
             class="sk w56px tag"
           /><span class="sk w40px" />
         </div>
       </div>
-      <div class="pn ov-side">
+      <div class="pn ov-side-skel">
         <div class="ph"><span class="sk w72px" /></div>
-        <div v-for="n in 5" :key="n" class="ov-skel-recent">
-          <span class="sk w62" /><span class="sk w40" />
+        <div v-for="w in [62, 48, 71, 55, 40]" :key="w" class="ov-skel-recent">
+          <span class="sk" :class="'w' + w" /><span class="sk w40" />
         </div>
       </div>
     </div>
     <div class="pn">
       <div class="ph"><span class="sk w64px" /></div>
-      <div v-for="n in 6" :key="n" class="ov-skel-row">
-        <span class="sk w56px tag" /><span class="sk w40" /><span
+      <div v-for="w in [71, 55, 40, 66, 52, 62]" :key="w" class="ov-skel-row">
+        <span class="sk w56px tag" /><span class="sk" :class="'w' + w" /><span
           class="grow"
         /><span class="sk w64px" /><span class="sk w48px" />
       </div>
@@ -559,7 +559,9 @@ function summaryText(chat: AdminChat) {
             <div class="line wrap">
               <span
                 class="ov-name"
-                :class="{ 'text-bad': platform.state === 'unavailable' }"
+                :class="{
+                  'text-bad ov-down': platform.state === 'unavailable',
+                }"
                 :title="platform.id"
                 >{{ platformName(platform.kind) }}</span
               >
@@ -663,8 +665,9 @@ function summaryText(chat: AdminChat) {
         <span class="hd">{{ m.ov.health.records }}</span>
         <div class="line wrap ov-records">
           <span
-            ><b>{{ bytes(data.records.bytes) }}</b>
-            <span class="muted"
+            ><b>{{ bytes(data.records.bytes) }}</b
+            >{{ ' '
+            }}<span class="muted"
               >/ {{ bytes(data.records.maxBytes) }}</span
             ></span
           >
@@ -1295,6 +1298,13 @@ function summaryText(chat: AdminChat) {
   flex: 0 0 100px;
   font-weight: 500;
 }
+.ov-down {
+  font-weight: 600;
+}
+/* A failed task's note keeps its tone over the muted .sub colour. */
+.sub.text-bad {
+  color: var(--bad);
+}
 .ov-tag {
   min-width: 48px;
   justify-content: center;
@@ -1352,6 +1362,10 @@ pre.ov-indent {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.ov-side-skel {
+  flex: 1 1 380px;
+  min-width: 0;
 }
 .ov-pad {
   padding: 14px;
@@ -1526,11 +1540,18 @@ pre.ov-indent {
 .sk.tag {
   height: 20px;
 }
+/* Skeleton bar widths from the design's loading state. */
+.w30 {
+  width: 30%;
+}
 .w32 {
   width: 32%;
 }
 .w34 {
   width: 34%;
+}
+.w38 {
+  width: 38%;
 }
 .w40 {
   width: 40%;
@@ -1538,11 +1559,23 @@ pre.ov-indent {
 .w48 {
   width: 48%;
 }
+.w52 {
+  width: 52%;
+}
+.w55 {
+  width: 55%;
+}
 .w60 {
   width: 60%;
 }
 .w62 {
   width: 62%;
+}
+.w66 {
+  width: 66%;
+}
+.w71 {
+  width: 71%;
 }
 .w40px {
   width: 40px;
