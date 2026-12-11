@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleAlert,
   Info,
   Check,
   LoaderCircle,
@@ -16,7 +17,6 @@ import {
   MessageSquare,
   MessageSquareText,
   Send,
-  TriangleAlert,
   X,
 } from '@lucide/vue';
 
@@ -220,16 +220,46 @@ function quote(message: ChatMessage) {
 function dayLabel(at: number) {
   const date = new Date(at);
   const today = dayKey(now.value || Date.now()) === dayKey(at);
-  const label = new Intl.DateTimeFormat(locale.value, {
-    timeZone: zone.value,
-    month: 'long',
-    day: 'numeric',
-    weekday: 'short',
-  }).format(date);
+  const part = (options: Intl.DateTimeFormatOptions, type: string) =>
+    new Intl.DateTimeFormat(locale.value, { timeZone: zone.value, ...options })
+      .formatToParts(date)
+      .find((item) => item.type === type)?.value ?? '';
+  const label = t.value.date({
+    day: part({ day: 'numeric' }, 'day'),
+    month: part({ month: 'numeric' }, 'month'),
+    monthName: part({ month: 'long' }, 'month'),
+    weekday: part({ weekday: 'short' }, 'weekday'),
+  });
   return today ? t.value.today(label) : label;
 }
 
 const chat = computed(() => data.value?.chat);
+/** The chat as the list has it, to name it while its own data fails. */
+const listed = computed(() =>
+  rooms.data.value?.find(
+    (room) => selected.value && chatKey(room) === chatKey(selected.value),
+  ),
+);
+const head = computed(() => chat.value ?? listed.value);
+const errorCopied = ref(false);
+async function copyError() {
+  const value = error.value;
+  if (!value) return;
+  await navigator.clipboard.writeText(
+    JSON.stringify(
+      {
+        status: value.status,
+        path: value.path,
+        at: new Date(value.at).toISOString(),
+        error: value.key,
+        body: value.body,
+      },
+      null,
+      2,
+    ),
+  );
+  errorCopied.value = true;
+}
 /** The server-rendered plain history of the chat, readable without scripts. */
 const historyHref = computed(() =>
   selected.value
@@ -272,6 +302,11 @@ const noRooms = computed(
 const ready = computed(() =>
   Boolean(data.value && details.data.value && !error.value),
 );
+/** The chat is still loading: the design's skeleton in the center and the side. */
+const loading = computed(() =>
+  Boolean(selected.value && !error.value && !ready.value),
+);
+const skeletonWidths = ['62%', '48%', '71%', '55%', '40%', '66%', '52%', '58%'];
 function openPending() {
   drawer.value = true;
   void nextTick(() =>
@@ -303,7 +338,7 @@ function openPending() {
       </p>
     </section>
 
-    <div v-else class="chats-grid" :class="{ 'with-side': ready }">
+    <div v-else class="chats-grid" :class="{ 'with-side': ready || loading }">
       <ChatList
         :chats="rooms.data.value"
         :loading="rooms.pending.value"
@@ -321,9 +356,24 @@ function openPending() {
       </section>
 
       <section v-else class="card chats-center">
-        <template v-if="!chat && !error">
-          <LoadingRows :rows="8" />
-        </template>
+        <div v-if="!chat && !error" role="status" :aria-label="m.loading">
+          <div class="chats-sk-head">
+            <span class="skeleton" style="width: 180px; height: 16px" />
+            <span class="skeleton" style="width: 260px; height: 10px" />
+          </div>
+          <div class="chats-sk-tabs">
+            <span class="skeleton" style="width: 64px" />
+            <span class="skeleton" style="width: 56px" />
+          </div>
+          <div v-for="w in skeletonWidths" :key="w" class="chats-sk-msg">
+            <span class="skeleton chats-sk-av" />
+            <span class="chats-sk-lines">
+              <span class="skeleton" style="width: 120px" />
+              <span class="skeleton" :style="{ width: w }" />
+              <span class="skeleton" style="width: 110px; height: 16px" />
+            </span>
+          </div>
+        </div>
         <template v-else>
           <div class="chats-head">
             <NuxtLink
@@ -337,13 +387,13 @@ function openPending() {
             <div class="grow">
               <div class="row nowrap-row">
                 <h2 class="chats-name">
-                  {{ chat?.title || selected.chatId }}
+                  {{ head?.title || selected.chatId }}
                 </h2>
-                <span v-if="chat?.threadId" class="badge chat-outline">{{
-                  chat.threadId
+                <span v-if="head?.threadId" class="badge chat-outline">{{
+                  head.threadId
                 }}</span>
-                <span v-if="chat" class="badge tone-neutral">{{
-                  platformName(chat.platform)
+                <span v-if="head" class="badge tone-neutral">{{
+                  platformName(head.platform)
                 }}</span>
               </div>
               <span class="small muted chats-sub">{{ sub }}</span>
@@ -390,10 +440,10 @@ function openPending() {
           </div>
 
           <div v-if="error" class="chats-error">
-            <div class="notice bad" role="alert">
-              <TriangleAlert :size="18" aria-hidden="true" />
-              <div class="grow">
-                <strong>{{ t.error.title }}</strong>
+            <div class="notice bad chats-error-box" role="alert">
+              <CircleAlert :size="18" aria-hidden="true" />
+              <div class="chats-error-text">
+                <strong class="text-bad">{{ t.error.title }}</strong>
                 <div>
                   {{
                     ['network', 'internal', 'unavailable'].includes(error.key)
@@ -428,9 +478,14 @@ function openPending() {
                   </dd>
                 </dl>
               </div>
-              <button type="button" class="chat-btn primary" @click="retry">
-                {{ m.retry }}
-              </button>
+              <div class="row">
+                <button type="button" class="chat-btn primary" @click="retry">
+                  {{ m.retry }}
+                </button>
+                <button type="button" class="chat-btn" @click="copyError">
+                  {{ errorCopied ? m.copied : m.copyError }}
+                </button>
+              </div>
             </div>
             <p class="empty">{{ t.error.after }}</p>
           </div>
@@ -503,15 +558,23 @@ function openPending() {
                     }}
                   </option>
                 </select>
-                <span id="chat-composer-to" class="grow">{{
-                  t.write.composer.note(
-                    chat.route.agentId ?? t.bot,
-                    chat.title || chat.chatId,
-                  )
-                }}</span>
-                <span class="nowrap chats-composer-keys">{{
-                  t.write.composer.keys
-                }}</span>
+                <span id="chat-composer-to" class="chats-composer-note"
+                  ><template
+                    v-for="(part, index) in t.write.composer.note(
+                      chat.route.agentId ?? t.bot,
+                      chat.title || chat.chatId,
+                    )"
+                    :key="index"
+                    ><b v-if="index % 2">{{ part }}</b
+                    ><template v-else>{{ part }}</template></template
+                  ></span
+                >
+                <span class="grow" />
+                <span class="nowrap chats-composer-keys"
+                  >{{ t.write.composer.keys.newline }}<kbd>Ctrl</kbd> /
+                  <kbd>⌘</kbd> + <kbd>Enter</kbd
+                  >{{ t.write.composer.keys.send }}</span
+                >
               </div>
               <div class="chats-composer-row">
                 <textarea
@@ -569,6 +632,23 @@ function openPending() {
         </template>
       </section>
 
+      <div
+        v-if="loading"
+        class="chats-side-wrap chats-side-loading"
+        role="status"
+        :aria-label="m.loading"
+      >
+        <div v-for="w in ['70%', '60%', '76%', '52%']" :key="w" class="card">
+          <div class="card-head">
+            <span class="skeleton" style="width: 72px" />
+          </div>
+          <div class="chats-sk-lines chats-sk-card">
+            <span class="skeleton" :style="{ width: w }" />
+            <span class="skeleton" style="width: 50%" />
+            <span class="skeleton" style="width: 64%" />
+          </div>
+        </div>
+      </div>
       <div v-if="ready" class="chats-side-wrap">
         <button
           type="button"

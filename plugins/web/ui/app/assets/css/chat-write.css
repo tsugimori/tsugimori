@@ -20,7 +20,7 @@
     margin-top: 2px;
   }
   .chat-actions .chat-btn {
-    height: 32px;
+    height: 28px;
   }
   .chat-ferr {
     display: flex;
@@ -148,14 +148,22 @@
     padding: 0 6px;
     border: 1px solid var(--line2);
     border-radius: 6px;
-    background: var(--card);
+    background: var(--field);
     color: var(--fg);
     font-size: 12px;
     font-weight: 500;
   }
-  .chats-composer-head > .grow {
-    flex: 1 1 240px;
+  .chats-composer-note {
     min-width: 0;
+  }
+  .chats-composer kbd {
+    display: inline-block;
+    padding: 0 4px;
+    border: 1px solid var(--line2);
+    border-radius: 4px;
+    background: var(--hover);
+    color: var(--fg);
+    font: 500 11px/16px var(--sans);
   }
   .chats-composer-head b {
     font-weight: 600;
@@ -174,7 +182,7 @@
     padding: 8px 10px;
     border: 1px solid var(--line2);
     border-radius: 8px;
-    background: var(--card);
+    background: var(--field);
     color: var(--fg);
     font-size: 14px;
     line-height: 20px;
@@ -199,10 +207,6 @@
     font-size: 12px;
     line-height: 18px;
     color: var(--ok);
-  }
-  .chat-msg.is-console .chat-text {
-    border-left: 2px solid var(--line2);
-    padding-left: 8px;
   }
 
   /* Toasts: top right on a desktop, bottom of the screen on a phone. */
@@ -349,7 +353,22 @@
       line-height: 22px;
     }
     .chat-actions .chat-btn {
-      height: 40px;
+      height: 36px;
     }
+  }
+}
+
+/* A pending approval's action and what it asks for. */
+@layer components {
+  .chat-pend-what {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  .chat-pend-label {
+    font-size: 12px;
+    line-height: 18px;
+    font-weight: 500;
   }
 }
