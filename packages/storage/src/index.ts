@@ -519,6 +519,8 @@ export interface ApprovalRecord extends ChatRef {
   requester: string;
   resource: ResourceRef;
   status: 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
+  /** One sentence of what the approval asks for; null for approvals stored before summaries. */
+  summary?: string | null;
   taskId: string;
 }
 
@@ -1015,6 +1017,8 @@ export interface Store {
   adminChatMembers(ref: ChatRef): readonly ChatMember[];
   /** Active and paused schedules, then the latest `ended` that ended. */
   adminChatSchedules(ref: ChatRef, ended?: number): readonly ScheduleRecord[];
+  /** The number of tasks of a chat. */
+  adminChatTaskCount(ref: ChatRef): number;
   adminChatTasks(
     ref: ChatRef,
     page: {
@@ -1032,12 +1036,16 @@ export interface Store {
   ): {
     failedToday: number;
     pendingApprovals: number;
+    /** Tasks created in the range that completed without a reply. */
+    silentToday: number;
     tasksToday: number;
   };
   adminTasks(
     filter: AdminTaskFilter,
     platforms: ReadonlyMap<string, string>,
   ): readonly AdminTaskSummary[];
+  /** Tasks in all chats that are queued or running. */
+  adminTaskStates(): { queued: number; running: number };
   adminToolCall(taskId: string, seq: number): ToolCallRecord | undefined;
   appendTaskEvents(
     taskId: string,
@@ -1357,7 +1365,6 @@ export interface Store {
     options?: { kinds?: readonly JobEvent['kind'][]; limit?: number },
   ): JobEvent[];
   /** Runner jobs in all chats that are waiting to start or running. */
-  jobStatusCounts(): { queued: number; running: number };
   /** The latest console re-trigger of a stored message. */
   lastManualTrigger(
     seq: number,
@@ -1602,6 +1609,11 @@ export interface Store {
     stickers: readonly IndexedSticker[],
   ): boolean;
   saveSummary(summary: ChatSummary): boolean;
+  /**
+   * Saves the task's execution record, and its turn within the agent session
+   * the record names: 1 for a new session, or one more than the latest
+   * recorded turn of the session it resumed or forked.
+   */
   saveTaskExecution(taskId: string, record: TaskExecution): void;
   saveTrigger(decision: TriggerDecision, messageSeq?: number): void;
   scheduleStatus(
@@ -1668,6 +1680,8 @@ export interface Store {
     details?: boolean | 'args',
   ): ToolCallRecord[];
   taskTrace(taskId: string): TraceSpan[];
+  /** The task's turn within its agent session, when one was recorded. */
+  taskTurn(taskId: string): number | undefined;
   /** All versions oldest first, or only the latest version of each kind. */
   ticketArtifacts(ticketId: number, latestOnly?: boolean): TicketArtifact[];
   /** Oldest first. */
@@ -1692,6 +1706,11 @@ export interface Store {
   ticketQuestionsByMessage(messageRef: string): TicketQuestion[];
   ticketRelations(ticketId: number): TicketRelation[];
   triggerForTask(task: TaskRecord): TriggerDecision | undefined;
+  /** Each message's trigger decisions other than `duplicate`, oldest first. */
+  triggerHistory(
+    seqs: readonly number[],
+  ): ReadonlyMap<number, readonly TriggerDecision[]>;
+  /** Each message's newest trigger decision other than `duplicate`. */
   triggersForMessages(
     seqs: readonly number[],
   ): ReadonlyMap<number, TriggerDecision>;

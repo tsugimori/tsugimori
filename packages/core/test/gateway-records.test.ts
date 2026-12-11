@@ -1247,6 +1247,7 @@ test('records and redacts framework and external tool details without changing a
     tasksToday: 1,
     failedToday: 0,
     pendingApprovals: 0,
+    silentToday: 0,
   });
   assert.equal(chats[0]?.messageCount, 2);
 });

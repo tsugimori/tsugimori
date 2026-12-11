@@ -188,7 +188,6 @@ test('job status counts and the tickets of the jobs a task started', () => {
         { ...base, ...runner, id, status, taskId, ticketId },
         limits,
       );
-    assert.deepEqual(store.jobStatusCounts(), { queued: 1, running: 2 });
     assert.deepEqual(store.taskJobTickets('task-1'), [3, 7]);
     assert.deepEqual(store.taskJobTickets('task-2'), [9]);
     assert.deepEqual(store.taskJobTickets('none'), []);

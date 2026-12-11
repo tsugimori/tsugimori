@@ -246,6 +246,7 @@ const schedules: AdminSchedules = {
 const conversation: AdminConversation = {
   chat,
   older: 1265,
+  taskCount: 9,
   tasks: [
     task,
     {
@@ -343,6 +344,8 @@ const agents: AdminAgent[] = [
         chatTitle: chat.title!,
         id: 'fixture-completed',
         status: 'completed',
+        createdAt: now - 4 * minute - 42_500,
+        startedAt: now - 4 * minute - 42_100,
         durationMs: 42_100,
       },
       {
@@ -352,6 +355,8 @@ const agents: AdminAgent[] = [
         chatTitle: dm.title!,
         id: 'fixture-failed',
         status: 'failed',
+        createdAt: now - 9 * minute - 3200,
+        startedAt: now - 9 * minute - 3000,
         durationMs: 3000,
       },
     ],
@@ -397,6 +402,7 @@ const overview: AdminOverview = {
       baseUrl: 'https://hooks.example.test',
       checkedAt: new Date(now - 12_000).toISOString(),
     },
+    checksAt: new Date(now - 3 * minute).toISOString(),
     checks: Array.from({ length: 14 }, (_, index) => ({
       id: 'check-' + index,
       title: 'Check ' + index,
@@ -435,8 +441,14 @@ const overview: AdminOverview = {
     oldestFullTaskAt: now - 6 * 86_400_000,
   },
   chats: [chat, dm],
-  totals: { chats: 2, failedToday: 1, pendingApprovals: 1, tasksToday: 42 },
-  jobs: { running: 2, queued: 1 },
+  totals: {
+    chats: 2,
+    failedToday: 1,
+    pendingApprovals: 1,
+    silentToday: 2,
+    tasksToday: 42,
+  },
+  tasks: { running: 1, queued: 1 },
 };
 const trace: AdminTrace = {
   chat,
@@ -699,13 +711,26 @@ const allTasks = [
   prunedTask,
   ...rooms.tasks,
 ];
+/** The sender of the task's triggering message, as the fixture messages name it. */
+function taskSender(current: AdminTask) {
+  const source = (
+    rooms.conversation(current.chatId)?.messages ?? mainConversation.messages
+  ).find(({ seq }) => seq === current.sourceSeq);
+  return source?.direction === 'inbound' ? source.displayName : null;
+}
 function record(current: AdminTask): AdminTaskRecord {
   const start = current.startedAt ?? current.createdAt;
   const isComplete = current.id === complete.id;
   return {
-    task: current,
+    // Only tasks recorded after turns were show one.
+    task: isComplete
+      ? { ...current, turn: 3 }
+      : current.silent
+        ? { ...current, turn: 12 }
+        : current,
     tickets: isComplete ? [{ id: 60, title: '時間軸改用事件表儲存' }] : [],
     pruned: current.id === 'fixture-pruned',
+    sender: taskSender(current),
     trigger: {
       adapterId: current.adapterId,
       chatId: current.chatId,
@@ -976,6 +1001,9 @@ const summaries = allTasks.map((current, index): AdminTaskSummary => {
         ? null
         : current.finishedAt - (current.startedAt ?? current.createdAt),
     error: current.error ?? null,
+    // The record's outcome code; the list shows its message and code.
+    errorCode: current.error ? 'rate_limit' : null,
+    sender: taskSender(current),
     cachedInputTokens: current.cachedInputTokens ?? null,
     cacheWriteTokens: current.cacheWriteTokens ?? null,
     contextTokens: current.contextTokens ?? null,
@@ -1039,12 +1067,12 @@ export function createFixtureReader(empty = false) {
         ? undefined
         : allChats.find((item) => chatKey(item) === chatKey(ref));
       if (!room) return;
-      if (room.chatId !== chat.chatId)
-        return {
-          chat: room,
-          messages: [],
-          tasks: allTasks.filter((item) => chatKey(item) === chatKey(room)),
-        };
+      if (room.chatId !== chat.chatId) {
+        const tasks = allTasks.filter(
+          (item) => chatKey(item) === chatKey(room),
+        );
+        return { chat: room, messages: [], taskCount: tasks.length, tasks };
+      }
       if (before !== undefined)
         return {
           ...mainConversation,
@@ -1097,10 +1125,16 @@ export function createFixtureReader(empty = false) {
         ...overview,
         chats,
         totals: empty
-          ? { chats: 0, failedToday: 0, pendingApprovals: 0, tasksToday: 0 }
+          ? {
+              chats: 0,
+              failedToday: 0,
+              pendingApprovals: 0,
+              silentToday: 0,
+              tasksToday: 0,
+            }
           : // The overview lists at most 200 chats; the total counts all of them.
             { ...overview.totals, chats: chats.length + (agent ? 0 : 214) },
-        jobs: empty ? { running: 0, queued: 0 } : overview.jobs,
+        tasks: empty ? { running: 0, queued: 0 } : overview.tasks,
       };
     },
     pendingApprovals: () => (empty ? 0 : 1),

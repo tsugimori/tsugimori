@@ -14,6 +14,7 @@ import type {
   ReplyTarget,
   TaskEvent,
   TaskExecution,
+  TaskOutcome,
   TriggerDecision,
 } from '@tsugimori/plugin-sdk';
 import type {
@@ -168,6 +169,7 @@ import {
   taskEvents,
   taskRecords,
   tasks,
+  taskTurns,
   ticketArtifacts,
   ticketEvents,
   ticketPlan,
@@ -2329,24 +2331,42 @@ export class SqliteStore implements Store {
     return this.#db.$count(approvals, currentApproval(now)).sync();
   }
 
-  jobStatusCounts() {
+  adminTaskStates() {
     const rows = this.#db
       .select({
-        status: jobs.status,
+        status: tasks.status,
         count: sql<number>`count(*)`.mapWith(Number),
       })
-      .from(jobs)
-      .where(inArray(jobs.status, ['queued', 'running']))
-      .groupBy(jobs.status)
+      .from(tasks)
+      .where(inArray(tasks.status, ['queued', 'running']))
+      .groupBy(tasks.status)
       .all();
     const count = (status: string) =>
       rows.find((row) => row.status === status)?.count ?? 0;
     return { queued: count('queued'), running: count('running') };
   }
 
+  adminChatTaskCount(ref: ChatRef) {
+    return this.#db.$count(tasks, chatScope(tasks, ref)).sync();
+  }
+
   adminTaskCounts(since: number, now: number) {
     const failedAt = sql`coalesce(${tasks.finishedAt}, ${tasks.createdAt})`;
+    // Silent as the task list decides it. A task's spans start after the task
+    // was created, so the range on `started_at` keeps the scan to today's spans.
+    const silent = this.#db.get<{ count: number }>(sql`
+      select count(distinct ${tasks.id}) as count
+      from ${traceSpans}
+      join ${tasks} on ${tasks.id} = json_extract(${traceSpans.attrs}, '$.taskId')
+      where ${traceSpans.startedAt} >= ${since}
+        and ${traceSpans.name} = 'outbound.silent'
+        and json_extract(${traceSpans.attrs}, '$.reply') = 'silent'
+        and not coalesce(json_extract(${traceSpans.attrs}, '$.fallback'), 0)
+        and ${tasks.status} = 'completed'
+        and ${tasks.createdAt} between ${since} and ${now}
+    `);
     return {
+      silentToday: Number(silent?.count ?? 0),
       tasksToday: this.#db
         .$count(
           tasks,
@@ -2422,6 +2442,7 @@ export class SqliteStore implements Store {
         agentId: tasks.agentId,
         model: tasks.model,
         triggerText: sql<string | null>`substr(${messages.text}, 1, 241)`,
+        sender: users.display,
         triggerReason: sql<AdminTaskSummary['triggerReason']>`coalesce(
           (select ${triggerDecisions.reason} from ${triggerDecisions}
             where ${triggerDecisions.taskId} = ${tasks.id}
@@ -2456,6 +2477,13 @@ export class SqliteStore implements Store {
           ),
         ),
       )
+      .leftJoin(
+        users,
+        and(
+          eq(users.adapterId, messages.adapterId),
+          eq(users.userId, messages.userId),
+        ),
+      )
       .where(
         and(
           chat ? chatScope(tasks, chat) : undefined,
@@ -2485,6 +2513,7 @@ export class SqliteStore implements Store {
         : flat;
     }
     const stats = this.#taskTraceStats(rows.map(({ id }) => id));
+    const errorCodes = this.#taskErrorCodes(rows.map(({ id }) => id));
     return rows.map(({ toolCalls, ...row }) => {
       const trace = stats.get(row.id);
       return {
@@ -2498,11 +2527,27 @@ export class SqliteStore implements Store {
         cacheWriteTokens: trace?.cacheWriteTokens ?? null,
         contextTokens: trace?.contextTokens ?? null,
         error: excerpt(trace?.error ?? null),
+        errorCode: errorCodes.get(row.id) ?? null,
         silent: row.status === 'completed' && Boolean(trace?.silent),
         chatKey: JSON.stringify([row.adapterId, row.chatId]),
         platform: platforms.get(row.adapterId) ?? row.adapterId,
       };
     });
+  }
+
+  /** The error code of each listed task's stored outcome, for one page of tasks. */
+  #taskErrorCodes(ids: readonly string[]) {
+    const codes = new Map<string, string>();
+    if (ids.length === 0) return codes;
+    for (const { taskId, outcome } of this.#db
+      .select({ taskId: taskRecords.taskId, outcome: taskRecords.outcome })
+      .from(taskRecords)
+      .where(inArray(taskRecords.taskId, [...ids]))
+      .all()) {
+      const code = decodeRecord<TaskOutcome>(outcome).error?.code;
+      if (code) codes.set(taskId, code);
+    }
+    return codes;
   }
 
   /**
@@ -6041,11 +6086,44 @@ export class SqliteStore implements Store {
       (sum, value) => sum + (value === null ? 0 : Buffer.byteLength(value)),
       0,
     );
-    this.#db
-      .insert(taskRecords)
-      .values({ taskId, ...data, bytes, createdAt: task.createdAt })
-      .run();
+    const { mode, previousSessionId, sessionId } = record.refs.session;
+    this.#db.transaction((tx) => {
+      tx.insert(taskRecords)
+        .values({ taskId, ...data, bytes, createdAt: task.createdAt })
+        .run();
+      if (!sessionId || mode === 'ephemeral') return;
+      // A resumed or forked session continues the turns of the session it
+      // came from; without a recorded earlier turn the number is unknown.
+      const previous =
+        mode === 'new'
+          ? 0
+          : tx
+              .select({ turn: max(taskTurns.turn) })
+              .from(taskTurns)
+              .where(
+                inArray(
+                  taskTurns.sessionId,
+                  [sessionId, previousSessionId].filter(
+                    (id): id is string => id !== undefined,
+                  ),
+                ),
+              )
+              .get()?.turn;
+      if (previous == null) return;
+      tx.insert(taskTurns)
+        .values({ taskId, sessionId, turn: previous + 1 })
+        .onConflictDoNothing()
+        .run();
+    });
     this.#publishTask(task);
+  }
+
+  taskTurn(taskId: string) {
+    return this.#db
+      .select({ turn: taskTurns.turn })
+      .from(taskTurns)
+      .where(eq(taskTurns.taskId, taskId))
+      .get()?.turn;
   }
 
   getTaskExecution(
@@ -6244,10 +6322,10 @@ export class SqliteStore implements Store {
     return message && this.triggersForMessages([message.seq]).get(message.seq);
   }
 
-  triggersForMessages(
+  triggerHistory(
     seqs: readonly number[],
-  ): ReadonlyMap<number, TriggerDecision> {
-    const result = new Map<number, TriggerDecision>();
+  ): ReadonlyMap<number, readonly TriggerDecision[]> {
+    const result = new Map<number, TriggerDecision[]>();
     if (!seqs.length) return result;
     const { id, ...fields } = getColumns(triggerDecisions);
     const rows = this.#db
@@ -6259,12 +6337,26 @@ export class SqliteStore implements Store {
           sql`${triggerDecisions.reason} <> 'duplicate'`,
         ),
       )
-      .orderBy(desc(id))
+      .orderBy(id)
       .all();
-    for (const { messageSeq, ...row } of rows)
-      if (messageSeq !== null && !result.has(messageSeq))
-        result.set(messageSeq, triggerDecision(row));
+    for (const { messageSeq, ...row } of rows) {
+      if (messageSeq === null) continue;
+      const decisions = result.get(messageSeq);
+      if (decisions) decisions.push(triggerDecision(row));
+      else result.set(messageSeq, [triggerDecision(row)]);
+    }
     return result;
+  }
+
+  triggersForMessages(
+    seqs: readonly number[],
+  ): ReadonlyMap<number, TriggerDecision> {
+    return new Map(
+      Array.from(this.triggerHistory(seqs), ([seq, decisions]) => [
+        seq,
+        decisions.at(-1)!,
+      ]),
+    );
   }
 
   lastManualTrigger(seq: number) {

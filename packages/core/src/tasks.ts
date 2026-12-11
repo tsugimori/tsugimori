@@ -101,6 +101,7 @@ import {
   approvalButtons,
   approvalMessages,
   approvalPrompt,
+  approvalSummary,
   sandboxApprovalPrompt,
 } from './approval-messages.ts';
 import { reviewApproval } from './approval-review.ts';
@@ -5453,6 +5454,22 @@ export class Tasks {
             return { approvedBy: approver };
         }
       }
+      const hideScheduleDestination = Boolean(
+        schedule &&
+        (store.resolveChat(schedule.target).chatId !== chat.chatId ||
+          (continuation?.kind === 'schedule' &&
+            continuation.change.ownerReviewDestination)),
+      );
+      const cardWorkspace = await realpath(workspace);
+      const summary = approvalSummary({
+        chat,
+        hideScheduleDestination,
+        locale: runtime.config.locale,
+        request,
+        schedule,
+        store,
+        workspace: cardWorkspace,
+      });
       const approval = auth.createApproval(
         approvalChat,
         id,
@@ -5461,6 +5478,7 @@ export class Tasks {
         {
           approverId: schedule?.approverId,
           continuation,
+          summary: summary && this.#deps.toolDetails.redactor()(summary),
           ttlMs: sandbox ? sandboxApprovalTtlMs : undefined,
         },
       );
@@ -5530,15 +5548,10 @@ export class Tasks {
               ownerId: owner,
               request,
               schedule,
-              hideScheduleDestination: Boolean(
-                schedule &&
-                (store.resolveChat(schedule.target).chatId !== chat.chatId ||
-                  (continuation?.kind === 'schedule' &&
-                    continuation.change.ownerReviewDestination)),
-              ),
+              hideScheduleDestination,
               store,
               useButtons,
-              workspace: await realpath(workspace),
+              workspace: cardWorkspace,
               requester:
                 input.message.userDisplay ??
                 store.getUserDisplay({ ...chat, userId: input.message.userId }),

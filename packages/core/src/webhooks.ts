@@ -57,6 +57,8 @@ export class Webhooks implements WebhookIngress {
   #lastState?: WebhookStatus['state'];
   #snapshot?: WorkspaceConfig;
   #providerChecks: readonly CheckItem[] = [];
+  /** When `#providerChecks` were last refreshed. */
+  #providerChecksAt?: string;
   #context?: IngressProviderContext;
   #revision = new AbortController();
   #queue = Promise.resolve<unknown>(undefined);
@@ -126,6 +128,7 @@ export class Webhooks implements WebhookIngress {
       publications: this.publications.status(),
       probe: this.status(),
       checks: this.#providerChecks,
+      ...(this.#providerChecksAt && { checksAt: this.#providerChecksAt }),
     };
   }
 
@@ -192,6 +195,7 @@ export class Webhooks implements WebhookIngress {
     }
     this.#revision.abort();
     this.#providerChecks = [];
+    this.#providerChecksAt = undefined;
     this.#revision = new AbortController();
     const signal = AbortSignal.any([this.#stop.signal, this.#revision.signal]);
     this.#context = settings
@@ -293,7 +297,7 @@ export class Webhooks implements WebhookIngress {
               .some(({ reasonCode }) => reasonCode === 'provider_start'));
         if (reconfigure) await this.#configure(snapshot, true);
         else await this.publications.check(true);
-        this.#providerChecks = await this.publications.providerChecks();
+        await this.#refreshProviderChecks();
         this.#deps.onStatus?.();
       }
       return this.#probe();
@@ -449,8 +453,15 @@ export class Webhooks implements WebhookIngress {
     );
   }
 
-  async ingressChecks(): Promise<readonly CheckItem[]> {
+  async #refreshProviderChecks() {
     this.#providerChecks = await this.publications.providerChecks();
+    this.#providerChecksAt = new Date(
+      this.#deps.now?.() ?? Date.now(),
+    ).toISOString();
+  }
+
+  async ingressChecks(): Promise<readonly CheckItem[]> {
+    await this.#refreshProviderChecks();
     return [
       ...this.publications.checks(),
       ...this.#providerChecks,

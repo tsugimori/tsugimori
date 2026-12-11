@@ -166,6 +166,12 @@ const catalogs = {
     separator: ': ',
     reasonSeparator: '; ',
     names: ', ',
+    scheduleSummary: (
+      title: string,
+      when: string,
+      chat: string,
+      content: string,
+    ) => `${title} in ${chat}, ${when}: “${content}”`,
     changes: {
       verbs: { add: 'Add', delete: 'Delete', edit: 'Edit' },
       nouns: {
@@ -322,6 +328,12 @@ const catalogs = {
     separator: '：',
     reasonSeparator: '；',
     names: '、',
+    scheduleSummary: (
+      title: string,
+      when: string,
+      chat: string,
+      content: string,
+    ) => `${title}：${when}在「${chat}」，內容「${content}」`,
     changes: {
       verbs: { add: '新增', delete: '刪除', edit: '修改' },
       nouns: {
@@ -537,6 +549,75 @@ function approvalPath(path: string, workdir: string, workspace: string) {
     }
   }
   return basename(path);
+}
+
+/** Longest stored approval summary, in characters. */
+const summaryLimit = 200;
+
+function oneLine(text: string, limit: number) {
+  const flat = [...text.replace(/\s+/g, ' ').trim()];
+  return flat.length > limit
+    ? flat
+        .slice(0, limit - 1)
+        .join('')
+        .trimEnd() + '…'
+    : flat.join('');
+}
+
+/**
+ * One sentence of what an approval asks for, kept with the approval for the
+ * console: the request's description, or for a schedule its time,
+ * destination and content. Undefined when the request has no description.
+ */
+export function approvalSummary({
+  chat,
+  hideScheduleDestination = false,
+  locale,
+  request,
+  schedule,
+  store,
+  workspace,
+}: {
+  chat: ChatRef;
+  hideScheduleDestination?: boolean;
+  locale: Config['locale'];
+  request: ApprovalRequest;
+  schedule?: ScheduleApprovalRequest;
+  store: Store;
+  workspace: string;
+}): string | undefined {
+  if (!schedule) {
+    const { description } = request;
+    const workdir = chatDirectory(workspace, chat);
+    const content =
+      typeof description === 'function'
+        ? description((path) => approvalPath(path, workdir, workspace))
+        : description;
+    const text = typeof content === 'object' ? content.text : content;
+    return text?.trim() ? oneLine(text, summaryLimit) : undefined;
+  }
+  const m = approvalMessages(locale);
+  const { dueAt, repeat, timezone, until } = schedule;
+  // The summary is read later, so it names the date instead of today or tomorrow.
+  const now = 0;
+  return oneLine(
+    m.scheduleSummary(
+      m[schedule.operation][schedule.kind],
+      repeat
+        ? recurringScheduleTime({ dueAt, repeat, timezone, until }, locale, now)
+        : scheduleTime(dueAt, timezone, locale, now),
+      hideScheduleDestination
+        ? m.privateDestination
+        : scheduleChatName(
+            store,
+            schedule.target,
+            locale,
+            schedule.targetUserId,
+          ),
+      oneLine(schedule.content, 120),
+    ),
+    summaryLimit,
+  );
 }
 
 export function approvalPrompt({

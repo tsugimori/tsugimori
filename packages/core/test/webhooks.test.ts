@@ -285,6 +285,31 @@ test('a config reload read before a verified ingress save does not undo it', asy
   assert.equal(ingress.status().state, 'unconfigured');
 });
 
+test('the overview reports when the provider checks were last refreshed', async (t) => {
+  const listen = await freeAddress();
+  const router = await freeAddress();
+  const registry = new PluginRegistry([fixtureIngress]);
+  const workspace = await workspaceWith(t, {
+    ingress: ingressConfig(router, listen),
+  });
+  let now = Date.UTC(2026, 11, 10, 7);
+  const ingress = new Webhooks({
+    registry,
+    workspace,
+    now: () => now,
+    fetch: (input, init) => forward(router, input, init),
+  });
+  t.after(() => ingress.stop());
+  assert.equal(ingress.overview().checksAt, undefined);
+  await ingress.configure(await loadConfig(workspace, registry));
+  await ingress.ingressChecks();
+  assert.deepEqual(ingress.overview().checks, []);
+  assert.equal(ingress.overview().checksAt, '2026-12-10T07:00:00.000Z');
+  now += 60_000;
+  await ingress.ingressChecks();
+  assert.equal(ingress.overview().checksAt, '2026-12-10T07:01:00.000Z');
+});
+
 test('pending probe nonces expire after 60 seconds and the listener caps concurrent probes', async (t) => {
   const listen = await freeAddress();
   let now = 0;

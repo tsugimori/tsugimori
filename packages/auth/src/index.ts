@@ -199,6 +199,8 @@ export class Auth {
     options: {
       approverId?: string;
       continuation?: ApprovalRecord['continuation'];
+      /** One sentence of what the approval asks for, kept for the console. */
+      summary?: string;
       ttlMs?: number;
     } = {},
   ) {
@@ -225,6 +227,7 @@ export class Auth {
       promptFormat: null,
       approverId: options.approverId ?? null,
       status: 'pending',
+      summary: options.summary ?? null,
       decidedBy: null,
       decidedAt: null,
     };

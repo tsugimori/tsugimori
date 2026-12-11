@@ -66,8 +66,10 @@ export interface AdminAgent {
   model?: string;
   recent: readonly (ChatRef & {
     chatTitle: string;
+    createdAt: number;
     durationMs: number | null;
     id: string;
+    startedAt: number | null;
     status: string;
     threadId: string | null;
   })[];
@@ -159,6 +161,11 @@ export interface AdminTask extends ChatRef {
   startedAt: number | null;
   status: string;
   tools: readonly AdminToolCall[];
+  /**
+   * The task's turn within its agent session, from 1. Recorded when the task
+   * ends; absent for ephemeral turns and for tasks recorded before turns were.
+   */
+  turn?: number;
 }
 
 export type TriggerReason =
@@ -437,6 +444,8 @@ export interface AdminTaskRecord extends Partial<TaskExecution> {
    * details; timing, outcome and trace remain.
    */
   pruned: boolean;
+  /** The display name of the person who sent the triggering message, when known. */
+  sender?: string | null;
   task: AdminTask;
   /**
    * The tickets the task belongs to, ascending by ID: the union of its work
@@ -477,7 +486,13 @@ export interface AdminConversation {
     replyTo?: string | null;
     seq: number;
     text: string;
+    /** The newest trigger decision of the message, other than `duplicate`. */
     trigger?: TriggerDecision;
+    /**
+     * Every trigger decision of the message other than `duplicate`, oldest
+     * first, such as the original decision and each re-trigger.
+     */
+    triggers?: readonly TriggerDecision[];
     userId: string | null;
   }[];
   older?: number;
@@ -487,6 +502,8 @@ export interface AdminConversation {
    */
   recentApprovals?: AdminApprovals['approvals'];
   schedules?: AdminSchedules['schedules'];
+  /** The number of tasks the chat has, of which `tasks` lists a page. */
+  taskCount: number;
   tasks: readonly AdminTask[];
 }
 
@@ -528,6 +545,12 @@ export interface AdminApprovals {
     requesterDisplay?: string | null;
     resource: ResourceRef;
     status: string;
+    /**
+     * One sentence of what the approval asks for, stored when it was
+     * requested: the request's description, or for a schedule its time,
+     * destination and content. Absent for older approvals.
+     */
+    summary?: string | null;
     /** The task that asked for the approval. */
     taskId: string;
   })[];
@@ -563,17 +586,21 @@ export interface AdminOverview {
   chats: readonly AdminChat[];
   ingress: {
     checks?: readonly CheckItem[];
+    /** When `checks` were last refreshed, as an ISO 8601 time. */
+    checksAt?: string;
     probe: WebhookStatus;
     publications: readonly PublicationStatus[];
   };
-  /** Runner jobs in all chats that are queued or running, whatever the agent filter. */
-  jobs: { queued: number; running: number };
   platforms?: readonly AdminPlatform[];
   records: { bytes: number; maxBytes: number; oldestFullTaskAt?: number };
+  /** Tasks in all chats that are queued or running, whatever the agent filter. */
+  tasks: { queued: number; running: number };
   totals: {
     chats: number;
     failedToday: number;
     pendingApprovals: number;
+    /** Tasks created today that completed without a reply. */
+    silentToday: number;
     tasksToday: number;
   };
 }
@@ -780,6 +807,8 @@ export interface AdminTaskSummary extends ChatRef {
   createdAt: number;
   durationMs: number | null;
   error: string | null;
+  /** The code of the task's recorded failure, such as `rate_limit`. */
+  errorCode: string | null;
   finishedAt: number | null;
   id: string;
   inputTokens: number | null;
@@ -787,6 +816,8 @@ export interface AdminTaskSummary extends ChatRef {
   outputTokens: number | null;
   platform: string;
   purpose?: 'memory' | null;
+  /** The display name of the person who sent the triggering message, when known. */
+  sender: string | null;
   silent: boolean;
   startedAt: number | null;
   status: string;
