@@ -344,7 +344,7 @@
       "x": 3040,
       "y": 0,
       "w": 1440,
-      "h": 1220,
+      "h": 3802,
       "page": "chat",
       "title": "聊天室・任務分頁",
       "is_interactive": true
@@ -380,7 +380,7 @@
       "x": 1520,
       "y": 4120,
       "w": 1440,
-      "h": 1080,
+      "h": 2068,
       "page": "chat",
       "title": "聊天室・空（這個聊天室沒有訊息）",
       "is_interactive": true
@@ -551,7 +551,7 @@
       "x": 10640,
       "y": 17490,
       "w": 1440,
-      "h": 4230,
+      "h": 4256,
       "page": "chat",
       "title": "聊天室・排程恢復・成功",
       "is_interactive": true
@@ -632,7 +632,7 @@
       "x": 24320,
       "y": 17490,
       "w": 1440,
-      "h": 4340,
+      "h": 4456,
       "page": "chat",
       "title": "聊天室・白名單・移出成功",
       "is_interactive": true
@@ -641,7 +641,7 @@
       "x": 25840,
       "y": 17490,
       "w": 1440,
-      "h": 2130,
+      "h": 2183,
       "page": "chat",
       "title": "聊天室・白名單・加入成功",
       "is_interactive": true
@@ -693,7 +693,7 @@
     },
     "ChatApproveOkMobile.dc.html": {
       "x": 0,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -702,7 +702,7 @@
     },
     "ChatApproveFailMobile.dc.html": {
       "x": 470,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -711,7 +711,7 @@
     },
     "ChatRejectConfirmMobile.dc.html": {
       "x": 940,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -720,7 +720,7 @@
     },
     "ChatRejectOkMobile.dc.html": {
       "x": 1410,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -729,7 +729,7 @@
     },
     "ChatRejectFailMobile.dc.html": {
       "x": 1880,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -738,7 +738,7 @@
     },
     "ChatSchedPauseOkMobile.dc.html": {
       "x": 2350,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -747,7 +747,7 @@
     },
     "ChatSchedPauseFailMobile.dc.html": {
       "x": 2820,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -756,7 +756,7 @@
     },
     "ChatSchedResumeOkMobile.dc.html": {
       "x": 3290,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -765,7 +765,7 @@
     },
     "ChatSchedResumeFailMobile.dc.html": {
       "x": 3760,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -774,7 +774,7 @@
     },
     "ChatSchedCancelConfirmMobile.dc.html": {
       "x": 4230,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -783,7 +783,7 @@
     },
     "ChatSchedCancelOkMobile.dc.html": {
       "x": 4700,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -792,7 +792,7 @@
     },
     "ChatSchedCancelFailMobile.dc.html": {
       "x": 5170,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -801,7 +801,7 @@
     },
     "ChatRevokeConfirmGlobalMobile.dc.html": {
       "x": 5640,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -810,7 +810,7 @@
     },
     "ChatRevokeConfirmOperatorMobile.dc.html": {
       "x": 6110,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -819,7 +819,7 @@
     },
     "ChatRevokeOkMobile.dc.html": {
       "x": 6580,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -828,7 +828,7 @@
     },
     "ChatRevokeFailMobile.dc.html": {
       "x": 7050,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -837,7 +837,7 @@
     },
     "ChatAllowRemoveOkMobile.dc.html": {
       "x": 7520,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -846,7 +846,7 @@
     },
     "ChatAllowAddOkMobile.dc.html": {
       "x": 7990,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -855,7 +855,7 @@
     },
     "ChatAllowFailMobile.dc.html": {
       "x": 8460,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -864,7 +864,7 @@
     },
     "ChatRetriggerRunningMobile.dc.html": {
       "x": 8930,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -873,7 +873,7 @@
     },
     "ChatRetriggerOkMobile.dc.html": {
       "x": 9400,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 910,
       "page": "chat",
@@ -882,7 +882,7 @@
     },
     "ChatRetriggerFailMobile.dc.html": {
       "x": 9870,
-      "y": 22040,
+      "y": 22066,
       "w": 390,
       "h": 1110,
       "page": "chat",
@@ -891,7 +891,7 @@
     },
     "ChatRejectConfirmDark.dc.html": {
       "x": 0,
-      "y": 23270,
+      "y": 23296,
       "w": 1440,
       "h": 4290,
       "page": "chat",
@@ -900,7 +900,7 @@
     },
     "ChatApproveOkDark.dc.html": {
       "x": 1520,
-      "y": 23270,
+      "y": 23296,
       "w": 1440,
       "h": 4450,
       "page": "chat",
@@ -909,7 +909,7 @@
     },
     "ChatApproveFailDark.dc.html": {
       "x": 3040,
-      "y": 23270,
+      "y": 23296,
       "w": 1440,
       "h": 4350,
       "page": "chat",
@@ -918,16 +918,16 @@
     },
     "ChatAllowRemoveOkDark.dc.html": {
       "x": 4560,
-      "y": 23270,
+      "y": 23296,
       "w": 1440,
-      "h": 4340,
+      "h": 4456,
       "page": "chat",
       "title": "聊天室・白名單・移出成功・深色",
       "is_interactive": true
     },
     "ChatRetriggerOkDark.dc.html": {
       "x": 6080,
-      "y": 23270,
+      "y": 23296,
       "w": 1440,
       "h": 1000,
       "page": "chat",
@@ -936,7 +936,7 @@
     },
     "ChatRejectConfirmMobileDark.dc.html": {
       "x": 7600,
-      "y": 23270,
+      "y": 23296,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -945,7 +945,7 @@
     },
     "ChatApproveOkMobileDark.dc.html": {
       "x": 8070,
-      "y": 23270,
+      "y": 23296,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -954,7 +954,7 @@
     },
     "ChatApproveFailMobileDark.dc.html": {
       "x": 8540,
-      "y": 23270,
+      "y": 23296,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -981,7 +981,7 @@
     },
     "ChatQ11Pending.dc.html": {
       "x": 0,
-      "y": 27740,
+      "y": 27872,
       "w": 1440,
       "h": 2650,
       "title": "聊天室・Q11 重新觸發・待核准",
@@ -989,7 +989,7 @@
     },
     "ChatQ11ApproveOk.dc.html": {
       "x": 1520,
-      "y": 27740,
+      "y": 27872,
       "w": 1440,
       "h": 2680,
       "title": "聊天室・Q11 重新觸發・同意・成功",
@@ -997,7 +997,7 @@
     },
     "ChatQ11ApproveFail.dc.html": {
       "x": 3040,
-      "y": 27740,
+      "y": 27872,
       "w": 1440,
       "h": 2700,
       "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）",
@@ -1005,7 +1005,7 @@
     },
     "ChatQ11PendingViewer.dc.html": {
       "x": 4560,
-      "y": 27740,
+      "y": 27872,
       "w": 1440,
       "h": 2600,
       "title": "聊天室・Q11 重新觸發・待核准・viewer",
@@ -1013,7 +1013,7 @@
     },
     "ChatQ11PendingMobile.dc.html": {
       "x": 0,
-      "y": 30560,
+      "y": 30692,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・待核准・手機",
@@ -1021,7 +1021,7 @@
     },
     "ChatQ11ApproveOkMobile.dc.html": {
       "x": 470,
-      "y": 30560,
+      "y": 30692,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・同意・成功・手機",
@@ -1029,7 +1029,7 @@
     },
     "ChatQ11ApproveFailMobile.dc.html": {
       "x": 940,
-      "y": 30560,
+      "y": 30692,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機",
@@ -1037,7 +1037,7 @@
     },
     "ChatQ11PendingViewerMobile.dc.html": {
       "x": 1410,
-      "y": 30560,
+      "y": 30692,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・待核准・viewer・手機",
@@ -1045,7 +1045,7 @@
     },
     "ChatQ11PendingDark.dc.html": {
       "x": 0,
-      "y": 31524,
+      "y": 31656,
       "w": 1440,
       "h": 2650,
       "title": "聊天室・Q11 重新觸發・待核准・深色",
@@ -1053,7 +1053,7 @@
     },
     "ChatQ11ApproveOkDark.dc.html": {
       "x": 1520,
-      "y": 31524,
+      "y": 31656,
       "w": 1440,
       "h": 2680,
       "title": "聊天室・Q11 重新觸發・同意・成功・深色",
@@ -1061,7 +1061,7 @@
     },
     "ChatQ11ApproveFailDark.dc.html": {
       "x": 3040,
-      "y": 31524,
+      "y": 31656,
       "w": 1440,
       "h": 2700,
       "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・深色",
@@ -1069,7 +1069,7 @@
     },
     "ChatQ11PendingViewerDark.dc.html": {
       "x": 4560,
-      "y": 31524,
+      "y": 31656,
       "w": 1440,
       "h": 2600,
       "title": "聊天室・Q11 重新觸發・待核准・viewer・深色",
@@ -1077,7 +1077,7 @@
     },
     "ChatQ11PendingMobileDark.dc.html": {
       "x": 0,
-      "y": 34344,
+      "y": 34476,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・待核准・手機深色",
@@ -1085,7 +1085,7 @@
     },
     "ChatQ11ApproveOkMobileDark.dc.html": {
       "x": 470,
-      "y": 34344,
+      "y": 34476,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・同意・成功・手機深色",
@@ -1093,7 +1093,7 @@
     },
     "ChatQ11ApproveFailMobileDark.dc.html": {
       "x": 940,
-      "y": 34344,
+      "y": 34476,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・同意・失敗（已逾時）・手機深色",
@@ -1101,7 +1101,7 @@
     },
     "ChatQ11PendingViewerMobileDark.dc.html": {
       "x": 1410,
-      "y": 34344,
+      "y": 34476,
       "w": 390,
       "h": 844,
       "title": "聊天室・Q11 重新觸發・待核准・viewer・手機深色",
@@ -1109,7 +1109,7 @@
     },
     "ChatRejectOkDark.dc.html": {
       "x": 0,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4450,
       "page": "chat",
@@ -1118,7 +1118,7 @@
     },
     "ChatRejectFailDark.dc.html": {
       "x": 1520,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4350,
       "page": "chat",
@@ -1127,7 +1127,7 @@
     },
     "ChatSchedPauseOkDark.dc.html": {
       "x": 3040,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4290,
       "page": "chat",
@@ -1136,7 +1136,7 @@
     },
     "ChatSchedPauseFailDark.dc.html": {
       "x": 4560,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4420,
       "page": "chat",
@@ -1145,16 +1145,16 @@
     },
     "ChatSchedResumeOkDark.dc.html": {
       "x": 6080,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
-      "h": 4230,
+      "h": 4256,
       "page": "chat",
       "title": "聊天室・排程恢復・成功・深色",
       "is_interactive": true
     },
     "ChatSchedResumeFailDark.dc.html": {
       "x": 7600,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4430,
       "page": "chat",
@@ -1163,7 +1163,7 @@
     },
     "ChatSchedCancelConfirmDark.dc.html": {
       "x": 9120,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4290,
       "page": "chat",
@@ -1172,7 +1172,7 @@
     },
     "ChatSchedCancelOkDark.dc.html": {
       "x": 10640,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4160,
       "page": "chat",
@@ -1181,7 +1181,7 @@
     },
     "ChatSchedCancelFailDark.dc.html": {
       "x": 12160,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4400,
       "page": "chat",
@@ -1190,7 +1190,7 @@
     },
     "ChatRevokeConfirmGlobalDark.dc.html": {
       "x": 13680,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4290,
       "page": "chat",
@@ -1199,7 +1199,7 @@
     },
     "ChatRevokeConfirmOperatorDark.dc.html": {
       "x": 15200,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4290,
       "page": "chat",
@@ -1208,7 +1208,7 @@
     },
     "ChatRevokeOkDark.dc.html": {
       "x": 16720,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4000,
       "page": "chat",
@@ -1217,7 +1217,7 @@
     },
     "ChatRevokeFailDark.dc.html": {
       "x": 18240,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4340,
       "page": "chat",
@@ -1226,16 +1226,16 @@
     },
     "ChatAllowAddOkDark.dc.html": {
       "x": 19760,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
-      "h": 2130,
+      "h": 2183,
       "page": "chat",
       "title": "聊天室・白名單・加入成功・深色",
       "is_interactive": true
     },
     "ChatAllowFailDark.dc.html": {
       "x": 21280,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 4370,
       "page": "chat",
@@ -1244,7 +1244,7 @@
     },
     "ChatRetriggerRunningDark.dc.html": {
       "x": 22800,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 1000,
       "page": "chat",
@@ -1253,7 +1253,7 @@
     },
     "ChatRetriggerFailDark.dc.html": {
       "x": 24320,
-      "y": 35308,
+      "y": 35440,
       "w": 1440,
       "h": 1000,
       "page": "chat",
@@ -1262,7 +1262,7 @@
     },
     "ChatRejectOkMobileDark.dc.html": {
       "x": 0,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1271,7 +1271,7 @@
     },
     "ChatRejectFailMobileDark.dc.html": {
       "x": 470,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1280,7 +1280,7 @@
     },
     "ChatSchedPauseOkMobileDark.dc.html": {
       "x": 940,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1289,7 +1289,7 @@
     },
     "ChatSchedPauseFailMobileDark.dc.html": {
       "x": 1410,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1298,7 +1298,7 @@
     },
     "ChatSchedResumeOkMobileDark.dc.html": {
       "x": 1880,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1307,7 +1307,7 @@
     },
     "ChatSchedResumeFailMobileDark.dc.html": {
       "x": 2350,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1316,7 +1316,7 @@
     },
     "ChatSchedCancelConfirmMobileDark.dc.html": {
       "x": 2820,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1325,7 +1325,7 @@
     },
     "ChatSchedCancelOkMobileDark.dc.html": {
       "x": 3290,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1334,7 +1334,7 @@
     },
     "ChatSchedCancelFailMobileDark.dc.html": {
       "x": 3760,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1343,7 +1343,7 @@
     },
     "ChatRevokeConfirmGlobalMobileDark.dc.html": {
       "x": 4230,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1352,7 +1352,7 @@
     },
     "ChatRevokeConfirmOperatorMobileDark.dc.html": {
       "x": 4700,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1361,7 +1361,7 @@
     },
     "ChatRevokeOkMobileDark.dc.html": {
       "x": 5170,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1370,7 +1370,7 @@
     },
     "ChatRevokeFailMobileDark.dc.html": {
       "x": 5640,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1379,7 +1379,7 @@
     },
     "ChatAllowRemoveOkMobileDark.dc.html": {
       "x": 6110,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1388,7 +1388,7 @@
     },
     "ChatAllowAddOkMobileDark.dc.html": {
       "x": 6580,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1397,7 +1397,7 @@
     },
     "ChatAllowFailMobileDark.dc.html": {
       "x": 7050,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1406,7 +1406,7 @@
     },
     "ChatRetriggerRunningMobileDark.dc.html": {
       "x": 7520,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 844,
       "page": "chat",
@@ -1415,7 +1415,7 @@
     },
     "ChatRetriggerOkMobileDark.dc.html": {
       "x": 7990,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 910,
       "page": "chat",
@@ -1424,7 +1424,7 @@
     },
     "ChatRetriggerFailMobileDark.dc.html": {
       "x": 8460,
-      "y": 39858,
+      "y": 40010,
       "w": 390,
       "h": 1110,
       "page": "chat",
@@ -2162,7 +2162,7 @@
     },
     "ChatRecentOpen.dc.html": {
       "x": 0,
-      "y": 41088,
+      "y": 41240,
       "w": 1440,
       "h": 4780,
       "title": "聊天室・最近已處理・展開（owner）",
@@ -2171,7 +2171,7 @@
     },
     "ChatRecentOpenViewer.dc.html": {
       "x": 1520,
-      "y": 41088,
+      "y": 41240,
       "w": 1440,
       "h": 4780,
       "title": "聊天室・最近已處理・展開・viewer",
@@ -2180,16 +2180,16 @@
     },
     "ChatRecentEmpty.dc.html": {
       "x": 3040,
-      "y": 41088,
+      "y": 41240,
       "w": 1440,
-      "h": 1300,
+      "h": 2256,
       "title": "聊天室・最近已處理・空狀態（還沒有處理過的核准）",
       "page": "chat",
       "is_interactive": true
     },
     "ChatRecentOpenMobile.dc.html": {
       "x": 0,
-      "y": 45988,
+      "y": 46140,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・展開（owner）・手機",
@@ -2198,7 +2198,7 @@
     },
     "ChatRecentOpenViewerMobile.dc.html": {
       "x": 470,
-      "y": 45988,
+      "y": 46140,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・展開・viewer・手機",
@@ -2207,7 +2207,7 @@
     },
     "ChatRecentEmptyMobile.dc.html": {
       "x": 940,
-      "y": 45988,
+      "y": 46140,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・空狀態（還沒有處理過的核准）・手機",
@@ -2216,7 +2216,7 @@
     },
     "ChatRecentOpenDark.dc.html": {
       "x": 0,
-      "y": 46952,
+      "y": 47104,
       "w": 1440,
       "h": 4780,
       "title": "聊天室・最近已處理・展開（owner）・深色",
@@ -2225,7 +2225,7 @@
     },
     "ChatRecentOpenViewerDark.dc.html": {
       "x": 1520,
-      "y": 46952,
+      "y": 47104,
       "w": 1440,
       "h": 4780,
       "title": "聊天室・最近已處理・展開・viewer・深色",
@@ -2234,16 +2234,16 @@
     },
     "ChatRecentEmptyDark.dc.html": {
       "x": 3040,
-      "y": 46952,
+      "y": 47104,
       "w": 1440,
-      "h": 1300,
+      "h": 2256,
       "title": "聊天室・最近已處理・空狀態（還沒有處理過的核准）・深色",
       "page": "chat",
       "is_interactive": true
     },
     "ChatRecentOpenMobileDark.dc.html": {
       "x": 0,
-      "y": 51852,
+      "y": 52004,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・展開（owner）・手機深色",
@@ -2252,7 +2252,7 @@
     },
     "ChatRecentOpenViewerMobileDark.dc.html": {
       "x": 470,
-      "y": 51852,
+      "y": 52004,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・展開・viewer・手機深色",
@@ -2261,7 +2261,7 @@
     },
     "ChatRecentEmptyMobileDark.dc.html": {
       "x": 940,
-      "y": 51852,
+      "y": 52004,
       "w": 390,
       "h": 844,
       "title": "聊天室・最近已處理・空狀態（還沒有處理過的核准）・手機深色",
@@ -2577,7 +2577,7 @@
     },
     "tfbmob": {
       "x": -1960,
-      "y": 22040,
+      "y": 22066,
       "text": "回饋狀態・手機 390",
       "kind": "title1",
       "maxW": 1880,
@@ -2585,7 +2585,7 @@
     },
     "tfbdark": {
       "x": -1960,
-      "y": 23270,
+      "y": 23296,
       "text": "回饋狀態・深色代表（桌機＋手機）",
       "kind": "title1",
       "maxW": 1880,
@@ -2593,7 +2593,7 @@
     },
     "tq11": {
       "x": -1960,
-      "y": 27740,
+      "y": 27872,
       "text": "Q11：不在白名單的聊天室重新觸發後，owner 在後台當場核准",
       "kind": "title1",
       "maxW": 1880,
@@ -2601,7 +2601,7 @@
     },
     "tfbdarkdesk": {
       "x": -1960,
-      "y": 35308,
+      "y": 35440,
       "text": "回饋狀態・深色・桌機 1440（補齊）",
       "kind": "title1",
       "maxW": 1880,
@@ -2609,7 +2609,7 @@
     },
     "tfbdarkmob": {
       "x": -1960,
-      "y": 39858,
+      "y": 40010,
       "text": "回饋狀態・深色・手機 390（補齊）",
       "kind": "title1",
       "maxW": 1880,
@@ -2694,7 +2694,7 @@
     },
     "trecent": {
       "x": -1960,
-      "y": 41088,
+      "y": 41240,
       "text": "最近已處理（待核准下方，預設收起）",
       "kind": "title1",
       "maxW": 1880,
