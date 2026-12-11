@@ -1,12 +1,16 @@
 import type { CheckContext, CheckItem } from '@tsugimori/plugin-sdk';
 
 import { SetupError } from '@tsugimori/plugin-sdk';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   browserCache,
   browserStartupWarning,
   headedBrowserMissing,
+  headedBrowserPath,
   launchBrowser,
 } from './browser-session.ts';
 import { browserOptions } from './config.ts';
@@ -53,10 +57,73 @@ async function dependenciesAvailable(ctx: CheckContext) {
   return result?.exitCode === 0;
 }
 
+/**
+ * Launches the full build that the logged-in browser uses once, headless and
+ * with a new temporary user data directory, so the check neither opens a
+ * window on the display nor touches the persistent profile and its lock.
+ */
+async function headedBrowserLaunch(runtimeDir: string, timeout: number) {
+  const { chromium } = await import('playwright-core');
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-chromium-check-'));
+  try {
+    const context = await chromium.launchPersistentContext(directory, {
+      chromiumSandbox: true,
+      env: { HOME: process.env.HOME, LANG: 'C.UTF-8', PATH: process.env.PATH },
+      executablePath: headedBrowserPath(runtimeDir),
+      headless: true,
+      timeout,
+    });
+    await context.close();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function headedLaunchCheck(ctx: CheckContext): Promise<CheckItem[]> {
+  let failure: unknown;
+  const running = await headedBrowserLaunch(ctx.runtimeDir, 8_000).then(
+    () => true,
+    (error: unknown) => {
+      failure = error;
+      return false;
+    },
+  );
+  return [
+    {
+      id: 'headed-browser-launch',
+      title: 'Chromium launch for logged-in browsing',
+      status: running ? 'ok' : 'fail',
+      detail: running
+        ? 'The Chromium build for logged-in browsing can launch.'
+        : 'The Chromium build for logged-in browsing could not launch.',
+      ...(!running && {
+        error: failure,
+        fix: {
+          hint: 'Install the Chromium system libraries with tsugimori setup --yes as the gateway service user, then check again.',
+        },
+      }),
+      localized: {
+        'zh-TW': {
+          title: '登入瀏覽用的 Chromium 啟動',
+          detail: running
+            ? '登入瀏覽用的 Chromium 可以啟動。'
+            : '登入瀏覽用的 Chromium 無法啟動。',
+          ...(!running && {
+            hint: '請以 gateway 服務使用者身分執行 tsugimori setup --yes 安裝 Chromium 系統函式庫，再檢查一次。',
+          }),
+        },
+      },
+    },
+  ];
+}
+
 // Logged-in browsing launches the full build; anonymous tools keep working without it.
 async function headedBrowserCheck(ctx: CheckContext): Promise<CheckItem[]> {
   if (!browserOptions(ctx.entry.options ?? {}).display) return [];
   const missing = await headedBrowserMissing(ctx.runtimeDir);
+  // The persistent browser itself launches at gateway startup and reports
+  // its own failure, so only doctor and later rechecks launch this build.
+  const launch = missing || ctx.startup ? [] : await headedLaunchCheck(ctx);
   return [
     {
       id: 'headed-browser',
@@ -83,11 +150,51 @@ async function headedBrowserCheck(ctx: CheckContext): Promise<CheckItem[]> {
         },
       },
     },
+    ...launch,
+  ];
+}
+
+/**
+ * Setup installs CJK fonts with the Chromium libraries, so Chinese, Japanese,
+ * and Korean pages do not render as empty boxes in screenshots.
+ */
+async function cjkFontCheck(ctx: CheckContext): Promise<CheckItem[]> {
+  if (ctx.platform !== 'linux') return [];
+  const result = await ctx
+    .runCommand(['fc-list', ':lang=zh-tw', 'family'], { timeoutMs: 5_000 })
+    .catch(() => undefined);
+  const found = result?.exitCode === 0 && result.stdout.trim() !== '';
+  return [
+    {
+      id: 'cjk-fonts',
+      title: 'CJK fonts',
+      status: found ? 'ok' : 'fail',
+      detail: found
+        ? 'Chromium has fonts for Chinese text.'
+        : 'No font for Chinese text was found (fc-list :lang=zh-tw), so Chinese, Japanese, and Korean pages render as empty boxes.',
+      ...(!found && {
+        fix: {
+          hint: 'Install fonts-noto-cjk with apt-get, or google-noto-sans-cjk-fonts with dnf.',
+        },
+      }),
+      localized: {
+        'zh-TW': {
+          title: 'CJK 字型',
+          detail: found
+            ? 'Chromium 有可顯示中文的字型。'
+            : '找不到可顯示中文的字型（fc-list :lang=zh-tw），中日韓文頁面會顯示成空白方框。',
+          ...(!found && {
+            hint: '請用 apt-get 安裝 fonts-noto-cjk，或用 dnf 安裝 google-noto-sans-cjk-fonts。',
+          }),
+        },
+      },
+    },
   ];
 }
 
 export async function browserChecks(ctx: CheckContext): Promise<CheckItem[]> {
   const headed = headedBrowserCheck(ctx);
+  const fonts = cjkFontCheck(ctx);
   let running = false;
   let failure: unknown;
   try {
@@ -127,6 +234,7 @@ export async function browserChecks(ctx: CheckContext): Promise<CheckItem[]> {
       },
     },
     ...(await headed),
+    ...(await fonts),
   ];
 }
 

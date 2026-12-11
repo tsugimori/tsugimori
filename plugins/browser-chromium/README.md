@@ -34,6 +34,15 @@ A new Playwright release needs new builds. The same install runs as the gateway 
 
 At startup the gateway tries to launch the shell. If the launch fails, the gateway hides the browser tools, logs the full launch error, and `/status` shows the fix command until a health check passes. A missing full build fails the **Chromium for logged-in browsing** check, which the owner sees with the startup report, while the anonymous tools stay available. When the startup install fixes a failed check, the gateway checks again without waiting for `/doctor`.
 
+`doctor` also checks the rest of what setup installs. Like the full build, these checks report a failure without hiding the anonymous tools:
+
+| Check                                  | What it verifies                                                                                                                                                                                                   | Fix                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| CJK fonts                              | On Linux, `fc-list :lang=zh-tw` finds a font, so Chinese, Japanese, and Korean pages do not render as empty boxes.                                                                                                 | Install `fonts-noto-cjk` with apt-get or `google-noto-sans-cjk-fonts` with dnf. |
+| Chromium launch for logged-in browsing | With `display` set and the full build installed, the build launches once, headless and with a new temporary user data directory, so the check does not open a window or touch the persistent profile and its lock. | Run setup as above, which installs the system libraries.                        |
+
+The headless shell check already launches the anonymous browser's build, also with a temporary profile. The launch of the full build runs in `doctor` and later rechecks, not at startup, where the logged-in browser itself starts and reports its own failure.
+
 Set `enabled: false` on the plugin entry to disable it. `web.fetch` and `web.download` remain available to agents allowed to fetch from the web, and `web.media` can use any other enabled extractor, such as [yt-dlp](../yt-dlp/README.md).
 
 ### Logged-in browsing

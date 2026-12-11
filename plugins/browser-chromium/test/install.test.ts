@@ -4,11 +4,15 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   rm,
+  stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -169,3 +173,125 @@ test('checks leave the headed build out without a display', async (t) => {
     ['headless-shell'],
   );
 });
+
+test('checks report missing CJK fonts with the packages that provide them', async (t) => {
+  const { ctx } = await fixture(t, { sites: [] });
+  const fonts = { stdout: '' };
+  const linux = {
+    ...ctx,
+    platform: 'linux',
+    async runCommand(command: readonly string[]) {
+      return command[0] === 'fc-list'
+        ? { exitCode: 0, stdout: fonts.stdout, stderr: '' }
+        : { exitCode: 1, stdout: '', stderr: '' };
+    },
+  } as CheckContext;
+  const missing = (await browserChecks(linux)).find(
+    ({ id }) => id === 'cjk-fonts',
+  );
+  assert.equal(missing?.status, 'fail');
+  assert.equal(missing?.startup, undefined);
+  assert.match(missing?.fix?.hint ?? '', /fonts-noto-cjk.*apt-get/u);
+  assert.match(missing?.fix?.hint ?? '', /google-noto-sans-cjk-fonts.*dnf/u);
+  assert.match(
+    missing?.localized?.['zh-TW']?.hint ?? '',
+    /fonts-noto-cjk.*google-noto-sans-cjk-fonts/u,
+  );
+  fonts.stdout = 'Noto Sans CJK TC\n';
+  const found = (await browserChecks(linux)).find(
+    ({ id }) => id === 'cjk-fonts',
+  );
+  assert.equal(found?.status, 'ok');
+});
+
+test('the headless shell check keeps its report and comes first', async (t) => {
+  const { ctx } = await fixture(t, { sites: [] });
+  const items = await browserChecks({ ...ctx, platform: 'linux' });
+  assert.deepEqual(
+    items.map(({ id }) => id),
+    ['headless-shell', 'cjk-fonts'],
+  );
+  const { error, fix, ...shell } = items[0]!;
+  assert.ok(error instanceof Error);
+  assert.deepEqual(fix?.command?.slice(-3), [
+    'install',
+    'chromium',
+    '--only-shell',
+  ]);
+  assert.deepEqual(shell, {
+    id: 'headless-shell',
+    title: 'Chromium headless shell',
+    startup: true,
+    status: 'fail',
+    detail: 'Chromium could not launch.',
+    localized: {
+      'zh-TW': {
+        title: 'Chromium headless shell',
+        detail: 'Chromium 無法啟動。',
+        hint: '請以 gateway 服務使用者身分執行 tsugimori setup --yes。',
+      },
+    },
+  });
+});
+
+test('checks launch the logged-in build once with a temporary profile and leave the persistent profile and its lock alone', async (t) => {
+  const { ctx, runtimeDir } = await fixture(t, { display: ':99', sites });
+  const profile = join(runtimeDir, 'profile');
+  const cookies = join(profile, 'Default', 'Cookies');
+  await mkdir(dirname(cookies), { recursive: true });
+  await writeFile(cookies, 'signed-in');
+  await symlink('host-1234', join(profile, 'SingletonLock'));
+  const before = await snapshot(profile);
+  // The fake build records its arguments and exits, so the launch fails.
+  const record = join(runtimeDir, 'arguments');
+  const headed = headedBrowserPath(runtimeDir);
+  await mkdir(dirname(headed), { recursive: true });
+  await writeFile(
+    headed,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nexit 1\n`,
+  );
+  await chmod(headed, 0o755);
+
+  const items = await browserChecks(ctx);
+  const launch = items.find(({ id }) => id === 'headed-browser-launch');
+  assert.equal(launch?.status, 'fail');
+  assert.equal(launch?.startup, undefined);
+  assert.ok(launch?.error instanceof Error);
+  const args = (await readFile(record, 'utf8')).split('\n');
+  const userDataDir = args
+    .find((arg) => arg.startsWith('--user-data-dir='))
+    ?.slice('--user-data-dir='.length);
+  assert.ok(
+    userDataDir?.startsWith(join(tmpdir(), 'tsugimori-chromium-check-')),
+  );
+  assert.ok(args.includes('--headless'));
+  await assert.rejects(stat(userDataDir!));
+  assert.deepEqual(await snapshot(profile), before);
+
+  const startup = await browserChecks({ ...ctx, startup: true });
+  assert.ok(!startup.some(({ id }) => id === 'headed-browser-launch'));
+});
+
+async function snapshot(directory: string) {
+  const entries = await readdir(directory, {
+    recursive: true,
+    withFileTypes: true,
+  });
+  return Promise.all(
+    entries
+      .map((entry) => join(entry.parentPath, entry.name))
+      .sort()
+      .map(async (path) => {
+        const info = await lstat(path);
+        return [
+          relative(directory, path),
+          info.isSymbolicLink()
+            ? await readlink(path)
+            : info.isFile()
+              ? await readFile(path, 'utf8')
+              : 'directory',
+          info.mtimeMs,
+        ];
+      }),
+  );
+}
