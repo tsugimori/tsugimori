@@ -7,7 +7,7 @@ The browser tools follow the workspace's [web policy](../../docs/web-tools.md#ch
 ## Requirements
 
 - Linux with unprivileged user namespaces for the Chromium sandbox.
-- The Chromium headless shell and its system libraries, installed by setup.
+- The Chromium headless shell and its system libraries and fonts, including CJK fonts, installed by setup.
 - For logged-in browsing: a local X display (1920×1080) and the full Chromium build in the gateway service user's Playwright cache.
 
 ## Setup

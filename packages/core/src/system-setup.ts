@@ -55,7 +55,8 @@ const podman = [
 type Sandbox = 'podman' | 'bubblewrap' | '';
 
 // Chromium headless shell libraries and fonts for the supported Linux package
-// managers. Debian 13 and Ubuntu 24.04 renamed the time64 packages.
+// managers. Debian 13 and Ubuntu 24.04 renamed the time64 packages. The CJK
+// fonts keep Chinese, Japanese, and Korean pages from rendering as empty boxes.
 const aptChromium = [
   'libasound2',
   'libatk-bridge2.0-0',
@@ -83,6 +84,7 @@ const aptChromium = [
   'libfreetype6',
   'fonts-liberation',
   'fonts-noto-color-emoji',
+  'fonts-noto-cjk',
 ];
 const time64Packages = new Set([
   'libasound2',
@@ -116,6 +118,7 @@ const dnfChromium = [
   'freetype',
   'liberation-fonts',
   'google-noto-color-emoji-fonts',
+  'google-noto-sans-cjk-fonts',
 ];
 
 type Manager = (typeof packageManagers)[number]['executable'];

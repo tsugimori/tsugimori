@@ -14,7 +14,7 @@ The installer prints one plan covering the system packages, Chromium, sandbox ba
 
 ### System packages
 
-Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, and the selected Chromium libraries in one `apt-get` or `dnf` install command. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
+Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, and the selected Chromium libraries and fonts in one `apt-get` or `dnf` install command. The fonts include emoji and CJK fonts (`fonts-noto-cjk`, or `google-noto-sans-cjk-fonts` on dnf), so Chinese, Japanese, and Korean pages render as text instead of empty boxes. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
 
 The package plan comes from `packages/core/src/system-setup.ts` of the version being installed:
 

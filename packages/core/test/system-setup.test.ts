@@ -70,6 +70,45 @@ test('installer omits sandbox packages that are installed or unsupported', async
   assert.deepEqual(probes, ['git']);
 });
 
+test('installer plans Chromium libraries with emoji and CJK fonts', async () => {
+  for (const [manager, expected] of [
+    [
+      'apt-get',
+      [
+        'libnss3',
+        'fonts-liberation',
+        'fonts-noto-color-emoji',
+        'fonts-noto-cjk',
+      ],
+    ],
+    [
+      'dnf',
+      [
+        'nss',
+        'liberation-fonts',
+        'google-noto-color-emoji-fonts',
+        'google-noto-sans-cjk-fonts',
+      ],
+    ],
+  ] as const) {
+    const plan = await systemInstallPlan(
+      {
+        platform: 'linux',
+        runCommand: async ([bin]) =>
+          bin === 'git' || bin === manager ? ok : missing,
+      },
+      [],
+      { browser: true, sandbox: '' },
+    );
+    const names = plan.missing.map(({ name }) => name);
+    for (const name of expected) assert.ok(names.includes(name), name);
+    assert.ok(
+      plan.missing.every(({ target }) => target === 'plugin/browser-chromium'),
+    );
+    assert.deepEqual(plan.command?.slice(-names.length), names);
+  }
+});
+
 test('installer starts the user D-Bus socket only when it is missing', async (t) => {
   const runtime = await mkdtemp(join(tmpdir(), 'tsugimori-runtime-'));
   t.after(() => rm(runtime, { recursive: true, force: true }));
