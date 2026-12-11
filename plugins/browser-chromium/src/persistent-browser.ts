@@ -131,7 +131,7 @@ async function launchHeadedBrowser(
     proxy.close();
     signal.throwIfAborted();
     throw new ToolFailure(
-      `Headed Chromium could not start on DISPLAY=${display}. Check the X display and install Chromium for the gateway service user.`,
+      `Headed Chromium could not start on DISPLAY=${display}. Check the X display, or run tsugimori setup --yes as the gateway service user to install Chromium.`,
       { cause: error },
     );
   }

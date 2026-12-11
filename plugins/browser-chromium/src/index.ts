@@ -94,7 +94,7 @@ export default function browserChromium({
       ctx.logError('web.headed_browser_failed', error);
       ctx.warn(
         'web.headed_browser_unavailable',
-        'Headed Chromium could not start. Check the X display and install Chromium for the gateway service user.',
+        'Headed Chromium could not start. Check the X display, or run tsugimori setup --yes as the gateway service user to install Chromium.',
       );
     });
   };
