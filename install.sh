@@ -272,6 +272,7 @@ add_system_package() {
   system_packages="${system_packages:+$system_packages, }$1"
 }
 git --version >/dev/null 2>&1 || add_system_package git
+ffmpeg -version >/dev/null 2>&1 || add_system_package ffmpeg
 case "$sandbox" in
   podman)
     podman --version >/dev/null 2>&1 || add_system_package podman

@@ -8664,7 +8664,8 @@ export type { RemovalPlan } from './removal.ts';
 export type { RemovalTarget } from '@tsugimori/storage';
 export type { SetupIO, SetupRequest } from './setup.ts';
 
-export { systemInstallPlan } from './system-setup.ts';
+export { coreHostPrograms, findProgram } from './host-programs.ts';
+export { installerPackages, systemInstallPlan } from './system-setup.ts';
 
 /** The CLI entry of this build, for commands the gateway runs itself. */
 const cliEntry = fileURLToPath(

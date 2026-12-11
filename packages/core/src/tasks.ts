@@ -3439,6 +3439,7 @@ export class Tasks {
             webFetchTool(),
             webDownloadTool({
               imageLimits,
+              locale: this.#deps.runtime.config.locale,
               workdir: webWorkdir,
               task: work && {
                 signal: work.abort.signal,
@@ -3488,6 +3489,7 @@ export class Tasks {
                 ),
               extractors: this.#deps.mediaExtractors(),
               imageLimits,
+              locale: this.#deps.runtime.config.locale,
               workdir: webWorkdir,
               task: work && {
                 signal: work.abort.signal,

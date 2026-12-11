@@ -47,6 +47,9 @@ import type { Logger } from '../src/index.ts';
 import bitwarden from '../../../plugins/bitwarden/src/index.ts';
 import { Gateway, GuidedSetup, PluginRegistry } from '../src/index.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 const adapterId = 'chat-main';
 const ownerId = '42';
 const group = {
@@ -205,6 +208,7 @@ async function fixture(
   const gateway = new Gateway({
     delegatedSetupCheckMs: 20,
     setup: {
+      findProgram: present,
       runCommand: async (command) => {
         assert.deepEqual(command, ['git', '--version']);
         return { exitCode: 1, stdout: '', stderr: '' };

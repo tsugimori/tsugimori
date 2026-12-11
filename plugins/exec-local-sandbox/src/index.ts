@@ -513,6 +513,15 @@ class Environment implements SandboxEnvironment {
 
 export default definePlugin({
   name: 'exec-local-sandbox',
+  hostPrograms: [
+    {
+      program: 'bwrap',
+      debian: 'bubblewrap',
+      required: true,
+      installUrl: 'https://github.com/containers/bubblewrap',
+      features: [{ en: 'the local sandbox backend', 'zh-TW': '本機沙箱後端' }],
+    },
+  ],
   async checks({ platform, runCommand }) {
     const capabilities = ['exec'];
     if (platform !== 'linux')

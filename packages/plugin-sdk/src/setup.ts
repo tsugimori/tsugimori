@@ -40,6 +40,8 @@ export type CommandRunner = (
 export interface SetupDependencies {
   arch?: string;
   fetch?: typeof globalThis.fetch;
+  /** Find a host program on PATH by name, returning its path. */
+  findProgram?(program: string): Promise<string | undefined>;
   platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
   testAgent?(

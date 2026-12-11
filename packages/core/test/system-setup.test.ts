@@ -20,7 +20,9 @@ test('installer plans only the selected sandbox packages that are missing', asyn
     const probes: string[] = [];
     const runCommand: CheckContext['runCommand'] = async ([bin]) => {
       probes.push(bin);
-      return bin === 'git' || bin === manager ? ok : missing;
+      return bin === 'git' || bin === 'ffmpeg' || bin === manager
+        ? ok
+        : missing;
     };
     const plan = await systemInstallPlan(
       { platform: 'linux', runCommand },
@@ -67,7 +69,7 @@ test('installer omits sandbox packages that are installed or unsupported', async
     { sandbox: 'podman' },
   );
   assert.deepEqual(nonLinux.missing, []);
-  assert.deepEqual(probes, ['git']);
+  assert.deepEqual(probes, ['git', 'ffmpeg']);
 });
 
 test('installer plans Chromium libraries with emoji and CJK fonts', async () => {
@@ -95,7 +97,7 @@ test('installer plans Chromium libraries with emoji and CJK fonts', async () => 
       {
         platform: 'linux',
         runCommand: async ([bin]) =>
-          bin === 'git' || bin === manager ? ok : missing,
+          bin === 'git' || bin === 'ffmpeg' || bin === manager ? ok : missing,
       },
       [],
       { browser: true, sandbox: '' },

@@ -1,5 +1,4 @@
 import type { MediaFile } from '@tsugimori/plugin-sdk';
-
 import type { ImageDimensions } from '@tsugimori/plugin-sdk';
 
 import { imageDimensions, ToolFailure } from '@tsugimori/plugin-sdk';

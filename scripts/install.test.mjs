@@ -203,6 +203,7 @@ async function fixture(
     badChecksum = false,
     arch = 'x64',
     gitMissing = false,
+    ffmpegMissing = false,
     bubblewrapMissing = false,
     podmanMissing = false,
     subidsMissing = [],
@@ -319,6 +320,7 @@ async function fixture(
     'id',
     'case "$1" in -un) printf "fixture\\n";; -u) printf "1234\\n";; esac\n',
   );
+  if (!ffmpegMissing) await executable('ffmpeg', 'exit 0\n');
   if (!bubblewrapMissing) await executable('bwrap', 'exit 0\n');
   if (!podmanMissing)
     for (const name of ['podman', 'newuidmap', 'passt'])
@@ -355,6 +357,9 @@ async function fixture(
     for package in "$@"; do
       case "$package" in
         git) ln -s ${quote(commandPath('git'))} "$INSTALL_BIN/git" ;;
+        ffmpeg)
+          printf '#!/bin/sh\\nexit 0\\n' >"$INSTALL_BIN/ffmpeg"
+          chmod +x "$INSTALL_BIN/ffmpeg" ;;
         bubblewrap)
           printf '#!/bin/sh\\nexit 0\\n' >"$INSTALL_BIN/bwrap"
           chmod +x "$INSTALL_BIN/bwrap" ;;
@@ -747,6 +752,31 @@ test('without Git, the installer installs Git alone, then batches the rest with 
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /System packages installed: none/);
   assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 2);
+});
+
+test('without ffmpeg, the installer lists it in the plan, installs it with the other packages, and reruns without it', async (t) => {
+  const f = await fixture(t, { ffmpegMissing: true, bubblewrapMissing: true });
+  const result = f.run([
+    '--no-browser',
+    '--no-onboard',
+    '--sandbox',
+    'bubblewrap',
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /System packages: ffmpeg, bubblewrap\n/);
+  assert.match(result.stdout, /System packages installed: ffmpeg, bubblewrap/);
+  assert.deepEqual((await f.calls()).match(/^apt-get install .*$/gm), [
+    'apt-get install -y ffmpeg bubblewrap (noninteractive)',
+  ]);
+  assert.equal(
+    spawnSync('ffmpeg', ['-version'], { env: { PATH: f.bin } }).status,
+    0,
+  );
+  const again = f.run(['--no-browser', '--no-onboard']);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /System packages: none missing/);
+  assert.match(again.stdout, /System packages installed: none/);
+  assert.equal((await f.calls()).match(/^apt-get install /gm)?.length, 1);
 });
 
 test('installer batches Podman and Chromium packages with dnf on an RPM system', async (t) => {

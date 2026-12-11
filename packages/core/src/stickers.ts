@@ -14,7 +14,11 @@ import type {
 import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { setupCode as c, untilAborted } from '@tsugimori/plugin-sdk';
+import {
+  setupCode as c,
+  HostProgramMissing,
+  untilAborted,
+} from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,6 +34,7 @@ import { modelThinkingLevels } from './agent-settings.ts';
 import { attachmentDownloadable } from './attachments.ts';
 import { describeStickerError } from './errors.ts';
 import { findFfmpeg, prepareImage, prepareStickerGrid } from './media.ts';
+import { systemMessages } from './system-messages.ts';
 
 interface Dependencies {
   log: Logger;
@@ -299,10 +304,20 @@ export class StickerIndex {
             limit?: number;
             query: string;
           };
-          return (
-            adapter.searchStickers?.(query, limit) ??
-            this.#deps.store.searchStickers(botId(adapter), query, limit)
+          if (adapter.searchStickers)
+            return adapter.searchStickers(query, limit);
+          const stickers = this.#deps.store.searchStickers(
+            botId(adapter),
+            query,
+            limit,
           );
+          // New stickers stay unindexed, and unsearchable, without ffmpeg.
+          if (await findFfmpeg()) return stickers;
+          return {
+            stickers,
+            note: systemMessages(this.#deps.runtime.config.locale).hostPrograms
+              .stickerIndex,
+          };
         },
       },
     ];
@@ -426,7 +441,7 @@ export class StickerIndex {
     if (missing.length) {
       const { agent, limits, settings } = await this.#indexAgent(signal);
       const ffmpeg = await findFfmpeg();
-      if (!ffmpeg) throw new Error('Sticker indexing requires ffmpeg');
+      if (!ffmpeg) throw new HostProgramMissing('ffmpeg');
       const workdir = await mkdtemp(join(tmpdir(), 'tsugimori-stickers-'));
       try {
         for (let i = 0; i < missing.length; i += stickersPerGrid) {
@@ -512,7 +527,7 @@ export class StickerIndex {
     const { agent, limits, settings } = await this.#indexAgent(signal);
     const attrs = { adapterId: adapter.id, jobId, stickerId };
     const ffmpeg = await findFfmpeg();
-    if (!ffmpeg) throw new Error('Sticker indexing requires ffmpeg');
+    if (!ffmpeg) throw new HostProgramMissing('ffmpeg');
     const image = await trace.span('sticker.index.fetch', attrs, () =>
       this.#stickerImage(adapter, attachment, limits, ffmpeg, signal),
     );

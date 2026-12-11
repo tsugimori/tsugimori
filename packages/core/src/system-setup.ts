@@ -1,4 +1,8 @@
-import type { CheckContext } from '@tsugimori/plugin-sdk';
+import type {
+  CheckContext,
+  HostProgram,
+  PackageManager,
+} from '@tsugimori/plugin-sdk';
 
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -19,11 +23,20 @@ const packageManagers = [
   { executable: 'brew', install: ['install'], sudo: false },
 ] as const;
 
+// The installer runs this file before the app is checked out, so it cannot
+// read the host program declarations. A test keeps these lists equal to the
+// required programs that core and the bundled plugins declare.
 const git = {
   id: 'git',
   target: 'core',
   name: 'git',
   probe: ['git', '--version'],
+} as const;
+const ffmpeg = {
+  id: 'ffmpeg',
+  target: 'core',
+  name: 'ffmpeg',
+  probe: ['ffmpeg', '-version'],
 } as const;
 const bubblewrap = {
   id: 'bubblewrap',
@@ -42,6 +55,7 @@ const podman = [
     id: 'uidmap',
     target: 'exec/podman',
     name: 'uidmap',
+    packages: { dnf: 'shadow-utils' },
     probe: ['sh', '-c', 'command -v newuidmap'],
   },
   {
@@ -53,6 +67,9 @@ const podman = [
 ] as const;
 
 type Sandbox = 'podman' | 'bubblewrap' | '';
+
+/** The packages the installer adds for each choice, keyed by check target. */
+export const installerPackages = { git, ffmpeg, bubblewrap, podman };
 
 // Chromium headless shell libraries and fonts for the supported Linux package
 // managers. Debian 13 and Ubuntu 24.04 renamed the time64 packages. The CJK
@@ -121,10 +138,21 @@ const dnfChromium = [
   'google-noto-sans-cjk-fonts',
 ];
 
-type Manager = (typeof packageManagers)[number]['executable'];
+type Manager = (typeof packageManagers)[number]['executable'] & PackageManager;
 type SystemContext = Pick<CheckContext, 'platform' | 'runCommand'>;
-type PackageReport = Pick<CheckReport, 'id' | 'target' | 'status' | 'fix'>;
-type Package = { id: string; name: string; target: string };
+type PackageReport = Pick<CheckReport, 'id' | 'target' | 'status' | 'fix'> &
+  Pick<CheckReport, 'hostProgram'>;
+type Package = {
+  id: string;
+  name: string;
+  packages?: HostProgram['packages'];
+  target: string;
+};
+
+/** The package name that `manager` installs for a missing program. */
+function packageName({ name, packages }: Package, manager: Manager) {
+  return (manager !== 'apt-get' && packages?.[manager]) || name;
+}
 
 async function available(ctx: SystemContext, command: [string, ...string[]]) {
   return (await ctx.runCommand(command).catch(() => undefined))?.exitCode === 0;
@@ -168,26 +196,40 @@ export async function systemInstallPlan(
 ) {
   const linux = ctx.platform === 'linux';
   const installer = sandbox !== undefined;
-  const candidates = [
+  const candidates: (Package & { probe: readonly string[] })[] = [
     git,
+    ffmpeg,
     ...(linux && sandbox === 'podman' ? podman : []),
     ...(linux && (sandbox === 'bubblewrap' || !installer) ? [bubblewrap] : []),
   ];
   const missing: Package[] = (
     await Promise.all(
-      candidates.map(async ({ id, target, name, probe }) => {
+      candidates.map(async ({ probe, ...entry }) => {
         const needed = installer
-          ? !(await available(ctx, [...probe]))
+          ? !(await available(ctx, probe as [string, ...string[]]))
           : reports.some(
               (item) =>
-                item.id === id &&
-                item.target === target &&
+                item.id === entry.id &&
+                item.target === entry.target &&
                 item.status === 'fail',
             );
-        return needed ? [{ id, target, name }] : [];
+        return needed ? [entry] : [];
       }),
     )
   ).flat();
+  // Doctor also gives commands for every missing declared host program.
+  for (const { hostProgram, id, status, target } of reports)
+    if (
+      hostProgram &&
+      status !== 'ok' &&
+      !missing.some((entry) => entry.id === id && entry.target === target)
+    )
+      missing.push({
+        id,
+        target,
+        name: hostProgram.debian,
+        ...(hostProgram.packages && { packages: hostProgram.packages }),
+      });
   const chromium = browser && linux;
   if (!missing.length && !chromium) return { missing };
   for (const manager of packageManagers) {
@@ -199,10 +241,7 @@ export async function systemInstallPlan(
     )
       continue;
     if (!(await available(ctx, [executable, '--version']))) continue;
-    if (executable === 'dnf') {
-      const uidmap = missing.find(({ id }) => id === 'uidmap');
-      if (uidmap) uidmap.name = 'shadow-utils';
-    }
+    for (const entry of missing) entry.name = packageName(entry, executable);
     if (chromium) missing.push(...(await chromiumPackages(ctx, executable)));
     if (!missing.length) return { missing };
     const sudo = manager.sudo && process.getuid?.() !== 0;

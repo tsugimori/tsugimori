@@ -1,4 +1,4 @@
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { HostProgramMissing } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ function ffmpeg(args: string[], input?: Uint8Array) {
   );
 }
 
-test('audio preparation reports a missing ffmpeg as a tool failure', async () => {
+test('audio preparation reports a missing ffmpeg as a missing host program', async () => {
   const path = process.env.PATH;
   delete process.env.PATH;
   try {
@@ -32,8 +32,7 @@ test('audio preparation reports a missing ffmpeg as a tool failure', async () =>
         signal,
       ),
       (error: unknown) =>
-        error instanceof ToolFailure &&
-        /ffmpeg is required to send audio/.test(error.message),
+        error instanceof HostProgramMissing && error.program === 'ffmpeg',
     );
   } finally {
     if (path !== undefined) process.env.PATH = path;
