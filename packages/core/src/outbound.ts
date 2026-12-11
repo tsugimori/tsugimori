@@ -213,7 +213,7 @@ export class Outbound {
     message: OutboundMessage,
     kind: BotNoticeKind,
   ) {
-    const address = this.#address(adapter, message);
+    const address = this.#address(adapter, renderCodeMarks(message));
     const receipt = await adapter.send(address);
     this.#noticeParts(adapter.id, address, receipt, kind, address.text);
     return receipt;

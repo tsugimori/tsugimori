@@ -13,6 +13,7 @@ import { test, type TestContext } from 'node:test';
 
 import type { RunnerJobActivity } from '../src/runner-protocol.ts';
 
+import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import {
   progressTitle,
   RunnerJobProgress,
@@ -143,6 +144,26 @@ test('a runner job’s progress shows its ID as inline code when sent and when e
   );
   assert.match(edits[0]!.text, /\nCloning$/);
   assert.doesNotMatch(edits[0]!.text, codeMarks);
+});
+
+test('a lead’s progress line keeps its Markdown, so Telegram shows its code', async (t) => {
+  const { edits, job, nextEdit, progress, sent } = setup(t);
+  progress.update(job);
+  await t.waitFor(() => assert.equal(sent.length, 1));
+  progress.update(job, 'Running `pnpm check_all` on *main*');
+  await nextEdit();
+  assert.equal(edits[0]!.format, 'markdown');
+  assert.match(edits[0]!.text, /\nRunning `pnpm check_all` on \*main\*$/u);
+  const [part] = telegramMessageParts({ chatId: 'room', ...edits[0]! });
+  assert.match(part!.text, /\nRunning pnpm check_all on main$/u);
+  const offset = part!.text.indexOf('pnpm check_all');
+  assert.deepEqual(
+    part!.entities?.filter(({ offset: at }) => at >= offset),
+    [
+      { type: 'code', offset, length: 'pnpm check_all'.length },
+      { type: 'italic', offset: part!.text.length - 4, length: 4 },
+    ],
+  );
 });
 
 test('code marks become Markdown only in plain text', () => {
@@ -283,7 +304,8 @@ test('a runner job’s progress header names its ticket and clipped label once',
 
 const minute = 60_000;
 /** The text without the Markdown escapes the platform receives. */
-const plain = (text: string) => text.replace(/\\(.)/gu, '$1');
+const plain = (text: string) =>
+  text.replace(/[\uE002\uE003]/gu, '').replace(/\\(.)/gu, '$1');
 const quiet = (minutes: number, extra: Partial<Activity> = {}): Activity => ({
   quietMs: minutes * minute,
   stallId: '7',
@@ -543,7 +565,7 @@ test('a failed edit of a runner job’s progress records the failure and its err
     assert.equal(failed?.status, 'error');
     assert.match(String(failed.attrs.error), /edit refused/);
     assert.equal(failed.attrs.messageId, 'm1');
-    assert.match(String(failed.attrs.text), /\nCloning$/);
+    assert.match(plain(String(failed.attrs.text)), /\nCloning$/);
   });
 });
 

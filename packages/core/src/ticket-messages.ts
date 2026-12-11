@@ -11,7 +11,7 @@ import type {
   TicketStatus,
 } from '@tsugimori/storage';
 
-import { setupCode as c } from '@tsugimori/plugin-sdk';
+import { setupCode as c, markdownPart } from '@tsugimori/plugin-sdk';
 
 import type { ReviewedAction } from './decision-review.ts';
 
@@ -667,20 +667,26 @@ export function questionsMessage(
         : status === 'deferred'
           ? m.questions.deferred(answer)
           : (answer ?? '');
+  // Questions, proposals and options are the agent's Markdown.
   return [
     m.questions.header(ticket.id, ticket.title),
     ...questions.map((question) => {
       const recorded = answer(question);
       const id = `#${question.ticketId}-Q${question.n}`;
+      const text = markdownPart(question.text);
       return (
         (question.options
           ? [
-              `${id} ${question.text}`,
+              `${id} ${text}`,
               ...question.options.map(({ label, text }, index) =>
-                m.option(label, text, index === 0),
+                m.option(label, markdownPart(text), index === 0),
               ),
             ].join('\n')
-          : m.question(id, question.text, question.proposal)) +
+          : m.question(
+              id,
+              text,
+              question.proposal && markdownPart(question.proposal),
+            )) +
         (recorded === undefined ? '' : `\n${m.questions.answered(recorded)}`)
       );
     }),

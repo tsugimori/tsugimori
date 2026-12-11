@@ -15,9 +15,11 @@ import { Auth } from '@tsugimori/auth';
 import { loadSettings, parseConfig } from '@tsugimori/config';
 import {
   chatSetupText,
+  markdownPart,
   namedCredentialStore,
   plainSetupText,
   PlatformStartError,
+  renderCodeMarks,
   renderMarkdown,
   setupCode,
   SetupError,
@@ -1951,6 +1953,56 @@ test('setup text marks values as inline code and escapes the rest for chat', () 
     format: 'markdown',
     text: 'id a\\`b',
   });
+});
+
+test('gateway text keeps an agent’s Markdown part as written and escapes the rest', () => {
+  const part = 'Run `a_b *c* [d]`\n\n```sh\necho "x_y"\n```';
+  const text = `#1-Q1 ${markdownPart(part)}\nProposal: ${markdownPart('**yes**')} (id ${setupCode('a_b')})`;
+  assert.deepEqual(chatSetupText(text), {
+    format: 'markdown',
+    text: `\\#1\\-Q1 ${part}\nProposal\\: **yes** \\(id \`a_b\`\\)`,
+  });
+  assert.equal(
+    plainSetupText(text),
+    `#1-Q1 ${part}\nProposal: **yes** (id a_b)`,
+  );
+  // Marks inside a part are dropped, so it never nests.
+  assert.equal(
+    markdownPart(`x ${setupCode('y')} ${markdownPart('z')}`),
+    markdownPart('x y z'),
+  );
+  // A send or an edit renders the marks the same way.
+  assert.deepEqual(renderCodeMarks({ chatId: 'c', text }), {
+    chatId: 'c',
+    ...chatSetupText(text),
+  });
+  // Text that is Markdown already keeps the part as written, without marks.
+  assert.deepEqual(
+    renderCodeMarks({
+      format: 'markdown',
+      text: `**a** ${markdownPart('`b`')}`,
+    }),
+    { format: 'markdown', text: '**a** `b`' },
+  );
+  // Text with explicit entities keeps them on the same characters.
+  assert.deepEqual(
+    renderCodeMarks({
+      text: `${markdownPart('`x`')} ok`,
+      entities: [{ type: 'bold', offset: 6, length: 2 }],
+    }),
+    { text: '`x` ok', entities: [{ type: 'bold', offset: 4, length: 2 }] },
+  );
+});
+
+test('an agent reply without marks reaches the platform unchanged', () => {
+  const reply = {
+    chatId: 'c',
+    format: 'markdown' as const,
+    text: '**Done**: run `a_b` \\* see [docs](https://example.test)',
+  };
+  assert.equal(renderCodeMarks(reply), reply);
+  const plain = { chatId: 'c', text: 'plain *text* `x`' };
+  assert.equal(renderCodeMarks(plain), plain);
 });
 
 test('chat setup edits one status message and removes it after the result', async (t) => {

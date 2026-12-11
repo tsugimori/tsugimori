@@ -94,6 +94,7 @@ export {
   credentialKey,
   isInstanceId,
   isPlatformInstanceId,
+  markdownPart,
   plainSetupText,
   platformHome,
   platformInstanceId,

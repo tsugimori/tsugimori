@@ -191,58 +191,78 @@ export class SetupError extends Error {}
 
 const codeOpen = '\uE000';
 const codeClose = '\uE001';
-const codeMarks = /[\uE000\uE001]/gu;
-const marked = /\uE000([^\uE000\uE001]*)\uE001/gu;
+const markdownOpen = '\uE002';
+const markdownClose = '\uE003';
+const anyMark = /[\uE000-\uE003]/u;
+const allMarks = /[\uE000-\uE003]/gu;
+const marked = /\uE000([^\uE000-\uE003]*)\uE001/gu;
+// A code value (group 1) or a Markdown part (group 2).
+const markedPart =
+  /\uE000([^\uE000-\uE003]*)\uE001|\uE002([^\uE000-\uE003]*)\uE003/gu;
+const hasPart = new RegExp(markedPart.source, 'u');
 
 /**
  * Mark an ID, command or value the user may copy in setup text. Chat setup
  * shows it as inline code; the terminal shows it as is.
  */
 export function setupCode(value: string) {
-  return codeOpen + value.replace(codeMarks, '') + codeClose;
-}
-
-/** Setup text for the terminal, without code marks. */
-export function plainSetupText(text: string) {
-  return text.replace(marked, '$1').replace(codeMarks, '');
+  return codeOpen + value.replace(allMarks, '') + codeClose;
 }
 
 /**
- * Setup text for chat. Text with code marks becomes Markdown: marked values
- * turn into inline code and every other character is escaped.
+ * Mark Markdown that an agent wrote, such as a ticket question or a job's
+ * proposal, inside gateway text. Chat keeps it as Markdown and formats it
+ * like an agent reply, while the gateway's own text around it stays literal;
+ * the terminal shows it as is.
+ */
+export function markdownPart(value: string) {
+  return markdownOpen + value.replace(allMarks, '') + markdownClose;
+}
+
+/** Setup text for the terminal, without code or Markdown marks. */
+export function plainSetupText(text: string) {
+  return text.replace(allMarks, '');
+}
+
+/**
+ * Setup text for chat. Text with marks becomes Markdown: code-marked values
+ * turn into inline code, Markdown parts stay as written, and every other
+ * character is escaped.
  */
 export function chatSetupText(text: string): {
   format?: 'markdown';
   text: string;
 } {
-  if (!/\uE000[^\uE000\uE001]*\uE001/u.test(text))
-    return { text: plainSetupText(text) };
+  if (!hasPart.test(text)) return { text: plainSetupText(text) };
   const escape = (part: string) =>
-    part.replace(codeMarks, '').replace(/[!-/:-@[-`{-~]/gu, '\\$&');
+    part.replace(allMarks, '').replace(/[!-/:-@[-`{-~]/gu, '\\$&');
   let output = '';
   let end = 0;
-  for (const match of text.matchAll(marked)) {
-    const value = match[1]!;
+  for (const match of text.matchAll(markedPart)) {
     output += escape(text.slice(end, match.index));
-    output +=
-      value.trim() && !value.includes('`') ? `\`${value}\`` : escape(value);
+    const code = match[1];
+    if (code === undefined) output += match[2]!;
+    else
+      output +=
+        code.trim() && !code.includes('`') ? `\`${code}\`` : escape(code);
     end = match.index + match[0].length;
   }
   return { format: 'markdown', text: output + escape(text.slice(end)) };
 }
 
 /**
- * A chat message whose text may carry setupCode() marks, ready for any
- * platform. Plain text with marks becomes Markdown with inline code, so
- * adapters render it or fall back to plain text. Text with explicit entities
- * keeps its shape: each marked value becomes a `code` entity, and the other
- * entities move to the same characters once the marks are gone. Markdown text
- * without entities loses its marks.
+ * A chat message whose text may carry setupCode() or markdownPart() marks,
+ * ready for any platform. Plain text with marks becomes Markdown with inline
+ * code and the marked Markdown parts, so adapters render it or fall back to
+ * plain text. Text with explicit entities keeps its shape: each code-marked
+ * value becomes a `code` entity, Markdown parts stay plain, and the other
+ * entities move to the same characters once the marks are gone. Markdown
+ * text without entities loses its marks.
  */
 export function renderCodeMarks<
   T extends Pick<OutboundMessage, 'entities' | 'format' | 'text'>,
 >(message: T): T {
-  if (!/[\uE000\uE001]/u.test(message.text)) return message;
+  if (!anyMark.test(message.text)) return message;
   if (message.entities?.length)
     return { ...message, ...codeEntities(message.text, message.entities) };
   if (message.format === undefined)
@@ -262,7 +282,7 @@ function codeEntities(source: string, original: readonly TextEntity[]) {
   let marks = 0;
   for (let index = 0; index <= source.length; index++) {
     shift.push(marks);
-    if (/[\uE000\uE001]/u.test(source[index] ?? '')) marks++;
+    if (anyMark.test(source[index] ?? '')) marks++;
   }
   const at = (index: number) => index - shift[index]!;
   const entities: TextEntity[] = [];
@@ -287,7 +307,7 @@ function codeEntities(source: string, original: readonly TextEntity[]) {
     entities.push({ type: 'code', offset, length });
   }
   return {
-    text: source.replace(codeMarks, ''),
+    text: source.replace(allMarks, ''),
     entities: entities.sort((a, b) => a.offset - b.offset),
   };
 }

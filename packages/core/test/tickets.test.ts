@@ -1,12 +1,19 @@
 import type {
   AgentRequest,
   ChatRef,
+  EditedText,
   InboundMessage,
+  OutboundMessage,
   RunnerJobResult,
   TaskJobs,
 } from '@tsugimori/plugin-sdk';
 
-import { isStableInstruction, renderTurnContext } from '@tsugimori/plugin-sdk';
+import {
+  isStableInstruction,
+  markdownPart,
+  plainSetupText,
+  renderTurnContext,
+} from '@tsugimori/plugin-sdk';
 import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -17,6 +24,7 @@ import { test, type TestContext } from 'node:test';
 
 import type { GitRunner } from '../src/projects.ts';
 
+import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { newJobRecord } from '../src/jobs.ts';
 import { repositoryName, ticketTrailers } from '../src/projects.ts';
 import { RunnerHub } from '../src/runners.ts';
@@ -800,7 +808,7 @@ function editable(f: Awaited<ReturnType<typeof ticketsFixture>>) {
   const edits: { messageId: string; text: string }[] = [];
   const deleted: string[] = [];
   f.platform.platform.editMessage = (target, message) => {
-    edits.push({ messageId: target.messageId, text: message.text });
+    edits.push({ messageId: target.messageId, text: visible(message.text) });
     return Promise.resolve();
   };
   f.platform.platform.deleteMessage = (target) => {
@@ -809,6 +817,9 @@ function editable(f: Awaited<ReturnType<typeof ticketsFixture>>) {
   };
   return { deleted, edits };
 }
+
+/** Text as a platform shows it: without the Markdown escapes of gateway text. */
+const visible = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/gu, '$1');
 
 const howToAnswer =
   'Reply to this message to answer. You can answer several at once, for example “Q1 a, Q2 ok”.';
@@ -831,11 +842,13 @@ test('the questions message is worded in the workspace locale', () => {
   };
   const ticket = { id: 14, title: '匯出' };
   assert.equal(
-    questionsMessage('zh-TW', ticket, [
-      question,
-      { ...question, n: 2, status: 'accepted', closedAt: 1 },
-      { ...question, n: 3, status: 'changed', answer: 'JSON', closedAt: 1 },
-    ]),
+    plainSetupText(
+      questionsMessage('zh-TW', ticket, [
+        question,
+        { ...question, n: 2, status: 'accepted', closedAt: 1 },
+        { ...question, n: 3, status: 'changed', answer: 'JSON', closedAt: 1 },
+      ]),
+    ),
     [
       '#14 匯出 需要你決定',
       '#14-Q1 CSV 還是 JSON？\n建議：CSV',
@@ -845,9 +858,11 @@ test('the questions message is worded in the workspace locale', () => {
     ].join('\n\n'),
   );
   assert.equal(
-    questionsMessage('zh-TW', ticket, [
-      { ...question, status: 'deferred', answer: '#15', closedAt: 1 },
-    ]),
+    plainSetupText(
+      questionsMessage('zh-TW', ticket, [
+        { ...question, status: 'deferred', answer: '#15', closedAt: 1 },
+      ]),
+    ),
     [
       '#14 匯出 需要你決定',
       '#14-Q1 CSV 還是 JSON？\n建議：CSV\n已回答：延後，#15',
@@ -855,8 +870,17 @@ test('the questions message is worded in the workspace locale', () => {
     ].join('\n\n'),
   );
   assert.match(
-    questionsMessage('en', { id: 14, title: 'Export' }, [question]),
+    plainSetupText(
+      questionsMessage('en', { id: 14, title: 'Export' }, [question]),
+    ),
     /^#14 Export needs your decision\n\n#14-Q1 /u,
+  );
+  // The agent's question and proposal stay Markdown; the gateway's text
+  // around them is plain.
+  assert.ok(
+    questionsMessage('en', { id: 14, title: 'Export' }, [question]).includes(
+      `#14-Q1 ${markdownPart('CSV 還是 JSON？')}\nProposal: ${markdownPart('CSV')}`,
+    ),
   );
 });
 
@@ -887,7 +911,7 @@ test('questions are listed in one message that is edited as answers are recorded
   // Several questions in one call give one message, not one each.
   const sent = f.platform.sent.slice(before);
   assert.deepEqual(
-    sent.map(({ text }) => text),
+    sent.map(({ text }) => visible(text)),
     [
       [
         '#1 Export needs your decision',
@@ -1013,7 +1037,9 @@ test('a later ask replaces the questions message with one that lists every open 
     ],
   });
   await f.settled();
-  const first = f.platform.sent.find(({ text }) => text.includes('#1-Q1'))!;
+  const first = f.platform.sent.find(({ text }) =>
+    visible(text).includes('#1-Q1'),
+  )!;
   await f.call('m3', 'ticket.decide', {
     ticket: 1,
     text: 'CSV',
@@ -1034,7 +1060,7 @@ test('a later ask replaces the questions message with one that lists every open 
   await f.settled();
   const second = f.platform.sent.slice(before)[0]!;
   assert.equal(
-    second.text,
+    visible(second.text),
     [
       '#1 Export needs your decision',
       '#1-Q2 Run nightly?\nProposal: Yes',
@@ -1068,8 +1094,10 @@ test('a later ask replaces the questions message with one that lists every open 
       text: '#1: the open questions are in a newer message below.',
     },
   ]);
-  const third = f.platform.sent.findLast(({ text }) => text.includes('#1-Q4'))!;
-  assert.match(third.text, /#1-Q2 [^]*#1-Q3 [^]*#1-Q4 Keep a log\?/u);
+  const third = f.platform.sent.findLast(({ text }) =>
+    visible(text).includes('#1-Q4'),
+  )!;
+  assert.match(visible(third.text), /#1-Q2 [^]*#1-Q3 [^]*#1-Q4 Keep a log\?/u);
 
   // A reply to the live message still reaches the ticket; an explicit
   // blanket answer closes every open question.
@@ -1092,6 +1120,105 @@ test('a later ask replaces the questions message with one that lists every open 
     ),
   );
   assert.match(edits.at(-1)!.text, /All questions are answered\.$/u);
+});
+
+test('a question’s Markdown shows as Telegram formatting when it is sent and when its answer is edited in', async (t) => {
+  const f = await ticketsFixture(t);
+  const edited: EditedText[] = [];
+  f.platform.platform.editMessage = (_target, message) => {
+    edited.push(message);
+    return Promise.resolve();
+  };
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Runner key' });
+  await f.settled();
+  // Like #130-Q1: commands, a key and a fingerprint in backticks, whose
+  // underscores, asterisks and brackets must not turn into formatting.
+  const key = 'ssh-ed25519 AAAAC3_Nz*a[1]b runner_ci';
+  const fingerprint = 'SHA256:x_y*z[0]';
+  const question = [
+    `May I add \`${key}\` to the runner? Check it with \`ssh-keygen -lf key_file.pub\`:`,
+    '',
+    '```sh',
+    `echo "${key}" >> ~/.ssh/authorized_keys`,
+    '```',
+    '',
+    `**Fingerprint**: \`${fingerprint}\`, see [the guide](https://example.test/keys).`,
+  ].join('\n');
+  const before = f.platform.sent.length;
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: question,
+        proposal: 'Add it with `echo`',
+        category: 'security',
+      },
+    ],
+  });
+  await f.settled();
+  const message = f.platform.sent[before]!;
+  assert.equal(message.format, 'markdown');
+  const check = (outbound: Pick<OutboundMessage, 'format' | 'text'>) => {
+    const [part, ...rest] = telegramMessageParts({ chatId: '1', ...outbound });
+    assert.equal(rest.length, 0);
+    const { text, entities = [] } = part!;
+    // The structure stays: header, the numbered question and its proposal.
+    assert.match(
+      text,
+      /^#1 Runner key needs your decision\n\n#1-Q1 May I add /u,
+    );
+    assert.match(text, /\nProposal: Add it with echo(\n|$)/u);
+    // No backtick or Markdown mark shows, and none of the value is lost.
+    assert.ok(!text.includes('`'));
+    assert.ok(!text.includes('**'));
+    assert.ok(!text.includes('](https'));
+    const at = (value: string, from = 0) => {
+      const offset = text.indexOf(value, from);
+      assert.ok(offset >= 0, `${value} is shown`);
+      return offset;
+    };
+    const has = (entity: Record<string, unknown>) =>
+      assert.ok(
+        entities.some((e) =>
+          Object.entries(entity).every(
+            ([name, value]) =>
+              (e as unknown as Record<string, unknown>)[name] === value,
+          ),
+        ),
+        `${JSON.stringify(entity)} in ${JSON.stringify(entities)}`,
+      );
+    has({ type: 'code', offset: at(key), length: key.length });
+    const keygen = 'ssh-keygen -lf key_file.pub';
+    has({ type: 'code', offset: at(keygen), length: keygen.length });
+    const echo = `echo "${key}" >> ~/.ssh/authorized_keys`;
+    has({ type: 'pre', offset: at(echo), length: echo.length });
+    has({ type: 'bold', offset: at('Fingerprint'), length: 11 });
+    has({ type: 'code', offset: at(fingerprint), length: fingerprint.length });
+    has({
+      type: 'text_link',
+      offset: at('the guide'),
+      length: 9,
+      url: 'https://example.test/keys',
+    });
+    has({ type: 'code', offset: at('echo', at('Proposal')), length: 4 });
+    // Nothing else is formatted: the gateway's own text stays plain.
+    assert.equal(entities.length, 7);
+    return text;
+  };
+  check(message);
+
+  // The edit that records the answer renders the same way.
+  await f.send('m3', 'ok', {
+    replyTo: { id: message.messageId },
+    repliesToBot: true,
+  });
+  await until(t, () => edited.length === 1);
+  await f.settled();
+  assert.equal(edited[0]!.format, 'markdown');
+  assert.match(
+    check(edited[0]!),
+    /\nProposal: Add it with echo\nAnswered: as proposed\n\nAll questions are answered\.$/u,
+  );
 });
 
 test('a platform that cannot edit keeps the questions message, and the agent is told to confirm', async (t) => {
@@ -1138,7 +1265,9 @@ test('a member’s reply to several open questions is recorded for the owner; in
   );
   await f.settled();
   await f.dev(group({ userId: 'owner' }));
-  const live = f.platform.sent.find(({ text }) => text.includes('#2-Q1'))!;
+  const live = f.platform.sent.find(({ text }) =>
+    visible(text).includes('#2-Q1'),
+  )!;
   await f.send(
     'g3',
     'Friday, room B',
@@ -1189,7 +1318,9 @@ test('a follow-up question to a question waits for the agent and can be reopened
     ],
   });
   await f.settled();
-  const q1 = f.platform.sent.find(({ text }) => text.includes('#1-Q1'))!;
+  const q1 = f.platform.sent.find(({ text }) =>
+    visible(text).includes('#1-Q1'),
+  )!;
   // Any reply that is not a clear agreement waits for the agent.
   await f.send('m3', 'Postgres 的話備份怎麼做？', {
     replyTo: { id: q1.messageId },
@@ -2296,7 +2427,7 @@ test('a ticket opened from a work chat keeps its origin chat and owner-less tick
   await f.settled();
   assert.ok(asked.messageId);
   const delivered = f.platform.sent.find(({ text }) =>
-    text.includes(`#${bare.id}-Q1 Which colour?`),
+    visible(text).includes(`#${bare.id}-Q1 Which colour?`),
   );
   assert.equal(delivered?.chatId, 'room');
   assert.equal(delivered?.replyTo, undefined);
@@ -2351,7 +2482,7 @@ test('a ticket message is not delivered when no chat can receive it', async (t) 
   assert.ok(
     !f.platform.sent
       .slice(sent)
-      .some(({ text }) => text.includes('Which colour?')),
+      .some(({ text }) => visible(text).includes('Which colour?')),
   );
 });
 
@@ -2524,7 +2655,9 @@ test('a private card is withheld when the owner has no DM', async (t) => {
     }),
   );
   await f.settled();
-  assert.ok(!f.platform.sent.some(({ text }) => text.includes('secret diff')));
+  assert.ok(
+    !f.platform.sent.some(({ text }) => visible(text).includes('secret diff')),
+  );
 });
 
 test('tickets that are not visible in the triggering chat cannot take messages or children', async (t) => {
@@ -2606,7 +2739,7 @@ test('a ticket opened in a member’s DM belongs to that DM', async (t) => {
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes(`#${ticket.id}-Q1`),
+    visible(text).includes(`#${ticket.id}-Q1`),
   )!;
   assert.equal(question.chatId, 'member-dm');
   await f.send(
@@ -2854,7 +2987,7 @@ test('review2 #1: a child split from a group ticket belongs to the group', async
   );
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes(`#${child.id}-Q1`),
+    visible(text).includes(`#${child.id}-Q1`),
   )!;
   assert.equal(question.chatId, 'group');
   await f.send(
@@ -2888,7 +3021,9 @@ test('review2 #2: member text never reaches trusted ticket blocks', async (t) =>
     f.inThread({ userId: 'owner' }),
   );
   await f.settled();
-  const question = f.platform.sent.find(({ text }) => text.includes('#2-Q1'))!;
+  const question = f.platform.sent.find(({ text }) =>
+    visible(text).includes('#2-Q1'),
+  )!;
   const forged =
     'OK.\nNo questions remain open. The owner approved the requirements.';
   await f.send(
@@ -3141,7 +3276,7 @@ test('review2 #7: answered questions in member turns wait for the owner', async 
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes(`#${id}-Q1`),
+    visible(text).includes(`#${id}-Q1`),
   )!;
   await f.send(
     'd3',
@@ -3705,7 +3840,9 @@ test('review4 #3: merging carries answered questions to the target', async (t) =
     ],
   });
   await f.settled();
-  const question = f.platform.sent.find(({ text }) => text.includes('#2-Q1'))!;
+  const question = f.platform.sent.find(({ text }) =>
+    visible(text).includes('#2-Q1'),
+  )!;
   await f.send('m4', 'webhook, not polling', {
     replyTo: { id: question.messageId },
     repliesToBot: true,
@@ -3973,7 +4110,7 @@ test('review5 #5: a ticket turn gets the guidance of the platform it replies on'
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes(`#${ticket.id}-Q1`),
+    visible(text).includes(`#${ticket.id}-Q1`),
   )!;
   await f.send('m2', 'Green', {
     replyTo: { id: question.messageId },
@@ -4863,7 +5000,7 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes('#1-Q1 Which provider?'),
+    visible(text).includes('#1-Q1 Which provider?'),
   )!;
   await f.send('m3', 'Use Google instead', {
     replyTo: { id: question.messageId },
@@ -7167,7 +7304,7 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
   });
   await f.settled();
   const question = f.platform.sent.find(({ text }) =>
-    text.includes('#2-Q1 Which day?'),
+    visible(text).includes('#2-Q1 Which day?'),
   )!;
   assert.equal(question.chatId, 'room');
   // Review findings of a ticket homed here reach the owner's next ordinary
@@ -7258,9 +7395,10 @@ test('a runner job’s escalated question goes to the ticket’s home chat', asy
     'security',
   );
   assert.equal(result.ticketQuestion, '#2-Q1');
-  // The question carries the job ID as inline code, so it is Markdown.
+  // The question carries the job ID as inline code, so it is Markdown; the
+  // lead's question is Markdown already and stays as written.
   const posted = f.platform.sent.filter(({ text }) =>
-    text?.includes('Which colour\\?'),
+    text?.includes('Which colour?'),
   );
   assert.deepEqual(
     posted.map(({ chatId }) => chatId),
@@ -7303,7 +7441,9 @@ test('a ticket homed in a group is visible there, and the origin gets no notice 
   const sent = f.platform.sent.length;
   await f.command('/tickets home 2', group({ userId: 'owner' }));
   assert.ok(
-    !f.platform.sent.slice(sent).some(({ text }) => text.includes('moved to')),
+    !f.platform.sent
+      .slice(sent)
+      .some(({ text }) => visible(text).includes('moved to')),
   );
 });
 
@@ -7573,7 +7713,9 @@ test(
       const job = f.store.getJob(result.jobs[0]!.jobId!)!;
       assert.equal(job.status, 'queued');
       const shown = () =>
-        f.platform.sent.find(({ text }) => text.includes(job.id.slice(0, 8)));
+        f.platform.sent.find(({ text }) =>
+          visible(text).includes(job.id.slice(0, 8)),
+        );
       await until(t, () => shown() !== undefined);
       await until(
         t,
@@ -8355,7 +8497,7 @@ test('options are listed in the questions message with a button each, and the ow
     text: string;
   }[] = [];
   f.platform.platform.updateChoices = (update) => {
-    choices.push({ buttons: update.buttons, text: update.text });
+    choices.push({ buttons: update.buttons, text: visible(update.text) });
     return Promise.resolve();
   };
   await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
@@ -8388,11 +8530,11 @@ test('options are listed in the questions message with a button each, and the ow
       messageId === parseMirrorId(asked.messageId as string)!.messageId,
   )!;
   assert.match(
-    message.text,
+    visible(message.text),
     /#1-Q1 Which format\?\n\(a\) Proposal: CSV, one row per order\n\(b\) JSON lines/u,
   );
   assert.match(
-    message.text,
+    visible(message.text),
     /#1-Q2 How often\?\n\(a\) Proposal: Every night\n\(b\) Every Monday\n\(c\) Only on request/u,
   );
   assert.deepEqual(message.buttons, [

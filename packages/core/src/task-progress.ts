@@ -6,7 +6,11 @@ import type {
 import type { TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { outboundRetryAfterMs, untilAborted } from '@tsugimori/plugin-sdk';
+import {
+  outboundRetryAfterMs,
+  plainSetupText,
+  untilAborted,
+} from '@tsugimori/plugin-sdk';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Logger } from './hooks.ts';
@@ -133,7 +137,8 @@ export class TaskProgress {
 
   /** The newest progress line. */
   get latest(): string | undefined {
-    return this.#slots.at(-1)?.lines.at(-1);
+    const line = this.#slots.at(-1)?.lines.at(-1);
+    return line === undefined ? undefined : plainSetupText(line);
   }
 
   /**
@@ -316,12 +321,12 @@ export class TaskProgress {
       const shown = lines.join('\n');
       if (!shown || shown === slot.recordedText) return;
       slot.recordedText = shown;
-      this.#record(shown, messageId);
+      this.#record(plainSetupText(shown), messageId);
       return;
     }
     const added = lines.slice(slot.recorded);
     slot.recorded = Math.max(slot.recorded, lines.length);
-    if (added.length) this.#record(added.join('\n'), messageId);
+    if (added.length) this.#record(plainSetupText(added.join('\n')), messageId);
   }
 
   /**
@@ -335,7 +340,7 @@ export class TaskProgress {
       this.#adapter.id,
       slot.targets,
       status ? 'progress-status' : 'progress',
-      status ? text : null,
+      status ? plainSetupText(text) : null,
     );
   }
 

@@ -13,7 +13,7 @@ import type {
 } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
+import { isFinalJobStatus, markdownPart } from '@tsugimori/plugin-sdk';
 
 import type { ChatChoices } from './chat-choices.ts';
 import type { Logger } from './hooks.ts';
@@ -138,8 +138,9 @@ export class RunnerRelay {
     const text = m.question(
       shortJobId(job.id),
       job.ticketId === null ? '' : `#${job.ticketId}`,
-      this.#deps.redact(question.text),
-      this.#deps.redact(proposal),
+      // The lead's question and proposal are Markdown.
+      markdownPart(this.#deps.redact(question.text)),
+      markdownPart(this.#deps.redact(proposal)),
     );
     const { adapter, address } = target;
     const message = { ...address, text, parseTextMentions: false };

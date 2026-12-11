@@ -51,6 +51,7 @@ import { removeTemporaryFiles } from '@tsugimori/egress/download-file';
 import {
   AgentFailure,
   isStableInstruction,
+  markdownPart,
   pendingApprovalResult,
   PushWithheld,
   ToolFailure,
@@ -3048,7 +3049,8 @@ export class Tasks {
     const progress = this.#progressMessage(work, adapter, message);
     if ('reason' in progress)
       return Promise.resolve({ skipped: true, reason: progress.reason });
-    const result = progress.update(text, signal);
+    // The agent's progress line is Markdown, like its replies.
+    const result = progress.update(markdownPart(text), signal);
     work.status?.agentUpdated();
     this.#statusEdits.release(work);
     return result;

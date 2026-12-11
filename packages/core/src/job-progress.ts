@@ -7,7 +7,7 @@ import type {
 import type { TraceSpan } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { isFinalJobStatus } from '@tsugimori/plugin-sdk';
+import { isFinalJobStatus, markdownPart } from '@tsugimori/plugin-sdk';
 
 import type { Logger } from './hooks.ts';
 import type { Outbound } from './outbound.ts';
@@ -246,7 +246,8 @@ export class RunnerJobProgress {
     const current = this.#deps.get(job.id) ?? job;
     const shown = this.#shown.get(job.id) ?? this.#open(current);
     if (!shown) return;
-    if (text !== undefined) shown.text = this.#deps.redact(text);
+    // The lead's progress line is Markdown.
+    if (text !== undefined) shown.text = markdownPart(this.#deps.redact(text));
     const header = this.#header(current);
     const keep = this.#deps.keep(current);
     const line =

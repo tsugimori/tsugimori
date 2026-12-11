@@ -1,10 +1,16 @@
 import type { Config } from '@tsugimori/config';
-import type { AgentConnector, AgentEvent } from '@tsugimori/plugin-sdk';
+import type {
+  AgentConnector,
+  AgentEvent,
+  OutboundMessage,
+} from '@tsugimori/plugin-sdk';
 import type { TestContext } from 'node:test';
 
+import { plainSetupText } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { newJobRecord, runnerJobProvider } from '../src/jobs.ts';
 import { formatElapsed, TurnStatus } from '../src/turn-status.ts';
 import {
@@ -14,6 +20,9 @@ import {
   manualClock,
   until,
 } from './fixtures/gateway.ts';
+
+/** Text as a platform shows it: without the Markdown escapes of gateway text. */
+const visible = (text: string) => text.replace(/\\([!-/:-@[-`{-~])/gu, '$1');
 
 type Step =
   AgentEvent | { progress: string } | { wait: PromiseWithResolvers<void> };
@@ -62,11 +71,11 @@ async function statusFixture(
   platform.capabilities.outboundRate = { minIntervalMs: 0, editIntervalMs: 0 };
   const send = platform.send.bind(platform);
   platform.send = (message, sendOptions) => {
-    calls.push(`send ${message.text}`);
+    calls.push(`send ${visible(message.text)}`);
     return send(message, sendOptions);
   };
   platform.editMessage = async (target, { text }) => {
-    calls.push(`edit ${target.messageId} ${text}`);
+    calls.push(`edit ${target.messageId} ${visible(text)}`);
   };
   platform.deleteMessage = async ({ messageId }) => {
     calls.push(`delete ${messageId}`);
@@ -579,7 +588,11 @@ async function progressSpans(f: Awaited<ReturnType<typeof fixture>>) {
       step: `${name.slice('outbound.progress_'.length)} ${status}`,
       kind: attrs.kind,
       messageId: attrs.messageId,
-      text: attrs.text,
+      // The text before platform formatting, without its marks.
+      text:
+        typeof attrs.text === 'string'
+          ? plainSetupText(attrs.text)
+          : attrs.text,
       ...(attrs.error !== undefined && { error: attrs.error }),
     }));
 }
@@ -753,6 +766,43 @@ test('a progress message whose edit fails records the failure and its error', as
   // The full error through describeError: message, stack, and cause chain.
   assert.match(String(edit.error), /^Error: message to edit not found\n\s+at /);
   assert.match(String(edit.error), /Bad Request: MESSAGE_ID_INVALID/);
+});
+
+test('the agent’s progress line keeps its Markdown, so Telegram shows its code', async (t) => {
+  const { f, ask } = await statusFixture(
+    t,
+    [
+      { progress: 'Reading `a_b*.ts` and **c**' },
+      { type: 'text.final', text: 'Answer' },
+    ],
+    { locale: 'en' },
+  );
+  const { platform } = f.platform;
+  const sent: OutboundMessage[] = [];
+  const send = platform.send.bind(platform);
+  platform.send = (message, sendOptions) => {
+    sent.push(message);
+    return send(message, sendOptions);
+  };
+  await ask();
+  await f.gateway.idle();
+  const progress = sent.find(({ text }) => text.startsWith('Reading'))!;
+  assert.deepEqual(
+    { format: progress.format, text: progress.text },
+    { format: 'markdown', text: 'Reading `a_b*.ts` and **c**' },
+  );
+  assert.deepEqual(telegramMessageParts(progress), [
+    {
+      text: 'Reading a_b*.ts and c',
+      entities: [
+        { type: 'code', offset: 8, length: 7 },
+        { type: 'bold', offset: 20, length: 1 },
+      ],
+    },
+  ]);
+  // The agent's reply is formatted as before.
+  const reply = sent.find(({ text }) => text === 'Answer')!;
+  assert.equal(reply.format, 'markdown');
 });
 
 test('a progress message records its text with secrets redacted', async (t) => {
