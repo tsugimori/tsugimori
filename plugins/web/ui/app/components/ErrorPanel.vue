@@ -5,6 +5,7 @@ import type { ApiError } from '../lib/api.ts';
 
 import { dateTime } from '../lib/time.ts';
 
+/** A failed load on the /develop pages, which keep the #60 design. */
 const props = defineProps<{ error: ApiError }>();
 const emit = defineEmits<{ retry: [] }>();
 const { m, zone } = useConsole();

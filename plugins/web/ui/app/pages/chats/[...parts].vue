@@ -7,9 +7,7 @@ import type {
 
 import {
   ChevronLeft,
-  ChevronRight,
   ChevronUp,
-  CircleAlert,
   Info,
   Check,
   LoaderCircle,
@@ -63,7 +61,6 @@ const feedback = provideChatFeedback(() =>
 
 const tab = ref<'messages' | 'tasks'>('messages');
 const drawer = ref(false);
-const errorOpen = ref(true);
 // Only a different chat resets the view, not a hash change such as #ch-pend.
 watch(
   () => selected.value && chatKey(selected.value),
@@ -253,25 +250,6 @@ const listed = computed(() =>
   ),
 );
 const head = computed(() => chat.value ?? listed.value);
-const errorCopied = ref(false);
-async function copyError() {
-  const value = error.value;
-  if (!value) return;
-  await navigator.clipboard.writeText(
-    JSON.stringify(
-      {
-        status: value.status,
-        path: value.path,
-        at: new Date(value.at).toISOString(),
-        error: value.key,
-        body: value.body,
-      },
-      null,
-      2,
-    ),
-  );
-  errorCopied.value = true;
-}
 const pendingCount = computed(
   () =>
     (data.value?.approvals ?? []).filter(({ status }) => status === 'pending')
@@ -352,7 +330,7 @@ function openPending() {
       <span class="small muted">{{ updated }}</span>
     </div>
 
-    <ErrorPanel
+    <LoadError
       v-if="rooms.error.value && !rooms.data.value"
       :error="rooms.error.value"
       @retry="rooms.refresh()"
@@ -470,53 +448,16 @@ function openPending() {
           </div>
 
           <div v-if="error" class="chats-error">
-            <div class="notice bad chats-error-box" role="alert">
-              <CircleAlert :size="18" aria-hidden="true" />
-              <div class="chats-error-text">
-                <strong class="text-bad">{{ t.error.title }}</strong>
-                <div>
-                  {{
-                    ['network', 'internal', 'unavailable'].includes(error.key)
-                      ? t.error.unavailable
-                      : (m.error.keys[error.key] ?? m.error.keys.internal)
-                  }}
-                </div>
-                <button
-                  type="button"
-                  class="chat-link small fg"
-                  :aria-expanded="errorOpen"
-                  @click="errorOpen = !errorOpen"
-                >
-                  <ChevronRight
-                    :size="12"
-                    aria-hidden="true"
-                    :class="{ 'chat-rot90': errorOpen }"
-                  />
-                  {{ t.error.detail }}
-                </button>
-                <dl v-if="errorOpen" class="chat-dl wide">
-                  <dt>{{ t.error.request }}</dt>
-                  <dd class="mono wrap-any">GET {{ error.path }}</dd>
-                  <dt>{{ t.error.code }}</dt>
-                  <dd class="mono">
-                    {{ error.status || m.error.network }} · {{ error.key }}
-                  </dd>
-                  <dt>{{ t.error.time }}</dt>
-                  <dd>
-                    {{ dateTime(error.at, zone) }} ·
-                    {{ zoneName(zone, locale) }}
-                  </dd>
-                </dl>
-              </div>
-              <div class="row">
-                <button type="button" class="chat-btn primary" @click="retry">
-                  {{ m.retry }}
-                </button>
-                <button type="button" class="chat-btn" @click="copyError">
-                  {{ errorCopied ? m.copied : m.copyError }}
-                </button>
-              </div>
-            </div>
+            <LoadError
+              :error="error"
+              :title="t.error.title"
+              :message="
+                ['network', 'internal', 'unavailable'].includes(error.key)
+                  ? t.error.unavailable
+                  : undefined
+              "
+              @retry="retry"
+            />
             <p class="empty">{{ t.error.after }}</p>
           </div>
 

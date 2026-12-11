@@ -573,35 +573,6 @@
   .sk-w260 {
     width: 260px;
   }
-  .job-error {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    padding: 32px 16px;
-  }
-  .job-error h1 {
-    font-size: 16px;
-    line-height: 24px;
-    color: var(--fg);
-  }
-  .job-error p {
-    max-width: 460px;
-  }
-  .error-id {
-    font-size: 24px;
-    color: var(--line2);
-  }
-  .error-line {
-    max-width: 560px;
-    padding: 8px 12px;
-    border-radius: 6px;
-    background: var(--bad-bg);
-    color: var(--bad);
-    font-size: 12px;
-    line-height: 18px;
-    overflow-wrap: anywhere;
-  }
   .job-header {
     display: flex;
     flex-direction: column;

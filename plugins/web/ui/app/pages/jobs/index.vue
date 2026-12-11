@@ -343,7 +343,7 @@ const cardTime = (job: DevelopJobListItem) => {
 
     <section class="jobs-main" :aria-label="m.jobs.title">
       <div v-if="!data && list.error.value" class="jobs-pad">
-        <ErrorPanel :error="list.error.value" @retry="list.refresh()" />
+        <LoadError :error="list.error.value" @retry="list.refresh()" />
       </div>
       <div
         v-else-if="!data"

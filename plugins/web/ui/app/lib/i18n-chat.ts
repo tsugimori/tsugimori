@@ -56,10 +56,6 @@ const en = {
     title: 'Could not load this chat’s messages',
     unavailable:
       'The console service is not responding; it may be restarting. The chat list still works; it usually recovers within a minute, so try “Retry” shortly.',
-    request: 'Request',
-    code: 'Error code',
-    time: 'Time',
-    detail: 'Technical details',
     after:
       'Messages, tasks and the chat details all need this data and appear together once it loads.',
   },
@@ -576,10 +572,6 @@ const zh: ChatMessages = {
     title: '這個聊天室的訊息載入失敗',
     unavailable:
       '後台服務暫時沒有回應，可能正在重新啟動。聊天室清單還是可以用；通常一分鐘內會恢復，請稍後按「重試」。',
-    request: '請求',
-    code: '錯誤代碼',
-    time: '時間',
-    detail: '技術細節',
     after: '訊息、任務和右側的聊天室詳情都需要這份資料，恢復後會一起顯示。',
   },
   empty: {

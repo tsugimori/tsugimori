@@ -10,13 +10,7 @@ import {
   runnerJobTone,
 } from '../../lib/jobs.ts';
 import { activeJobStatuses, shortJobId, shortSha } from '../../lib/status.ts';
-import {
-  clock,
-  dateTime,
-  duration,
-  monthDay,
-  shortTime,
-} from '../../lib/time.ts';
+import { clock, duration, monthDay, shortTime } from '../../lib/time.ts';
 
 const route = useRoute();
 const { locale, m, now, owner, zone } = useConsole();
@@ -266,27 +260,6 @@ const noChanges = computed(() =>
       ? m.value.job.noChangesCancelled
       : m.value.job.noChanges,
 );
-
-/* Error */
-const copied = ref(false);
-async function copyError() {
-  const error = page.error.value;
-  if (!error) return;
-  await navigator.clipboard.writeText(
-    JSON.stringify(
-      {
-        status: error.status,
-        path: error.path,
-        at: new Date(error.at).toISOString(),
-        error: error.key,
-        body: error.body,
-      },
-      null,
-      2,
-    ),
-  );
-  copied.value = true;
-}
 </script>
 
 <template>
@@ -297,35 +270,17 @@ async function copyError() {
       <span class="mono">{{ job ? shortJobId(job.id) : shortJobId(id) }}</span>
     </nav>
 
-    <div v-if="!job && page.error.value" class="empty job-error">
-      <span class="mono error-id">{{ shortJobId(id) }}</span>
-      <h1>
-        {{
-          page.error.value.status === 404 ? m.job.notFound.title : m.error.title
-        }}
-      </h1>
-      <p>
-        {{
-          page.error.value.status === 404
-            ? m.job.notFound.body
-            : (m.error.keys[page.error.value.key] ?? m.error.keys.internal)
-        }}
-      </p>
-      <div role="alert" class="error-line mono">
-        {{ m.error.status }} {{ page.error.value.status || m.error.network }} ·
-        {{ m.error.path }} GET {{ page.error.value.path }} · {{ m.error.time }}
-        {{ dateTime(page.error.value.at, zone) }}
-      </div>
-      <div class="row center">
-        <Button :label="m.retry" @click="page.refresh()" />
-        <Button
-          severity="secondary"
-          outlined
-          :label="copied ? m.copied : m.copyError"
-          @click="copyError"
-        />
-      </div>
-    </div>
+    <LoadError
+      v-if="!job && page.error.value"
+      :error="page.error.value"
+      :title="
+        page.error.value.status === 404 ? m.job.notFound.title : undefined
+      "
+      :message="
+        page.error.value.status === 404 ? m.job.notFound.body : undefined
+      "
+      @retry="page.refresh()"
+    />
 
     <div v-else-if="!job" class="stack" role="status" :aria-label="m.loading">
       <div class="sk-head">
