@@ -517,6 +517,20 @@
         }
       }
     },
+    "runners": {
+      "type": "object",
+      "description": "Per-runner settings, by runner ID.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "shareHostGh": {
+            "type": "boolean",
+            "description": "Give this runner's delivery pr jobs the gateway host's gh token (gh auth token) as GH_TOKEN. Off unless set."
+          }
+        }
+      }
+    },
     "tickets": {
       "type": "object",
       "additionalProperties": false,

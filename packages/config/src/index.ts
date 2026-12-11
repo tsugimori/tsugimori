@@ -117,6 +117,11 @@ export interface Config {
     maxTtlMinutes?: number;
   };
   records?: { maxBytes?: number };
+  /**
+   * Per-runner settings by runner ID. `shareHostGh` gives the runner's
+   * `pr` jobs the gateway host's `gh` token; off unless set.
+   */
+  runners?: Record<string, { shareHostGh?: boolean }>;
   scheduler?: {
     highCostModels?: string[];
     maxActivePerUser?: number;

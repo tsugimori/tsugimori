@@ -444,6 +444,27 @@ export class Outbound {
   }
 
   async sendSecret(adapter: PlatformAdapter, message: OutboundMessage) {
+    const receipt = await this.sendSecretReceipt(adapter, message).catch(
+      () => undefined,
+    );
+    if (!receipt) return false;
+    const chatId = conversationId(message);
+    const parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[] = receipt
+      .parts?.length
+      ? receipt.parts
+      : [receipt];
+    // The sent message IDs, so a reply to the prompt can be recognized.
+    return parts.map((part) => ({
+      chatId: part.chatId ?? chatId,
+      messageId: part.messageId,
+    }));
+  }
+
+  /**
+   * `sendSecret` that returns the provider receipt, as a choice prompt needs
+   * it, and throws when the send failed.
+   */
+  async sendSecretReceipt(adapter: PlatformAdapter, message: OutboundMessage) {
     const { log, store, trace } = this.#deps;
     const chat = { adapterId: adapter.id, chatId: conversationId(message) };
     const mark = (parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[]) => {
@@ -462,19 +483,11 @@ export class Outbound {
     } catch (error) {
       if (error instanceof SendFailure) mark(error.parts);
       log({ level: 'warn', event: 'outbound.secret_failed', ...chat });
-      return false;
+      throw error;
     }
-    const parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[] = receipt
-      .parts?.length
-      ? receipt.parts
-      : [receipt];
-    mark(parts);
+    mark(receipt.parts?.length ? receipt.parts : [receipt]);
     this.#noticeParts(adapter.id, message, receipt, 'setup-secret');
-    // The sent message IDs, so a reply to the prompt can be recognized.
-    return parts.map(({ chatId, messageId }) => ({
-      chatId: chatId ?? chat.chatId,
-      messageId,
-    }));
+    return receipt;
   }
 
   #address<T extends MediaDestination>(

@@ -108,6 +108,7 @@ import type { JobWake, JobWakeText, RunningJobWake } from './jobs.ts';
 import type { OperatorTarget } from './operators.ts';
 import type { GitRunner } from './projects.ts';
 import type { RemovalPlan } from './removal.ts';
+import type { OwnerButton } from './runner-gh.ts';
 import type { PlatformNotice } from './runtime.ts';
 import type { TaskInput } from './supplements.ts';
 import type { StatusClock } from './turn-status.ts';
@@ -215,6 +216,7 @@ import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
+import { hostGhToken, RunnerGh } from './runner-gh.ts';
 import { formatGitIdentity, parseGitIdentity } from './runner-protocol.ts';
 import { RunnerRelay } from './runner-relay.ts';
 import { RunnerSetup } from './runner-setup.ts';
@@ -438,6 +440,7 @@ export class Gateway {
   /** The latest job wake-up task of each chat and thread while it has not ended. */
   readonly #jobWakes = new Map<string, RunningJobWake>();
   readonly #runners: RunnerHub;
+  readonly #runnerGh: RunnerGh;
   readonly #runnerJobProgress: RunnerJobProgress;
   #runnerRelay!: RunnerRelay;
   readonly #runnerRoutes = new AbortController();
@@ -816,6 +819,9 @@ export class Gateway {
       activity: (job) => {
         if (this.#runtime.started) this.#runnerJobProgress.activity(job);
       },
+      deliveryNote: (job, result) => this.#runnerGh.deliveryNote(job, result),
+      ghToken: (runnerId, request) =>
+        this.#runnerGh.jobToken(runnerId, request),
       jobs: this.#jobs,
       locale: () => this.#runtime.config.locale,
       log,
@@ -870,8 +876,22 @@ export class Gateway {
           }
         },
         loginPrompt: (runner, prompt, answer) =>
-          void this.#runnerLoginPrompt(runner, prompt, answer),
+          void (prompt.tool === 'gh'
+            ? this.#runnerGhStep('prompt', runner.id, () =>
+                this.#runnerGh.prompt(runner, prompt),
+              )
+            : this.#runnerLoginPrompt(runner, prompt, answer)),
+        toolsChanged: (runner, before, after) =>
+          void this.#runnerGhStep('tools', runner.id, () =>
+            this.#runnerGh.toolsChanged(runner, before, after),
+          ),
         loginResult: (runner, result) => {
+          if (result.tool === 'gh') {
+            void this.#runnerGhStep('result', runner.id, () =>
+              this.#runnerGh.result(runner, result),
+            );
+            return;
+          }
           const m = systemMessages(this.#runtime.config.locale).runners;
           void this.#notifyOwner(
             result.ok
@@ -896,6 +916,19 @@ export class Gateway {
       progress: (job, text) => this.#runnerProgress(job, text),
       redact: (text) => toolDetails.redactor()(text),
       revision: () => this.#deps.updates?.connection.hello.sha ?? '',
+      store,
+      trace: this.#trace,
+    });
+    this.#runnerGh = new RunnerGh({
+      config: () => this.#runtime.config,
+      hostToken: hostGhToken,
+      hub: this.#runners,
+      log,
+      now,
+      notify: (text, target, buttons) =>
+        this.#sendOwnerButtons(text, target, buttons),
+      redact: (text) => toolDetails.redactor()(text),
+      startedAt: now(),
       store,
       trace: this.#trace,
     });
@@ -1042,6 +1075,16 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#runnerSetup = new RunnerSetup({
+      forgetSettings: async (id) => {
+        if (!this.#runtime.config.runners?.[id]) return;
+        await updateSettings(this.#deps.workspace, this.#registry, (config) => {
+          const runners = { ...config.runners };
+          delete runners[id];
+          if (Object.keys(runners).length) config.runners = runners;
+          else delete config.runners;
+        });
+        await this.#reload();
+      },
       hostGitIdentity: async () => {
         const read = (key: string) =>
           git(['config', '--global', key], { timeoutMs: 10_000 }).then(
@@ -1662,6 +1705,7 @@ export class Gateway {
         ...this.#execution.workspaceTools(),
         ...this.#jobs.tools(),
         ...runnerTools({
+          gh: this.#runnerGh,
           hub: this.#runners,
           isOwner: (principal) => this.#auth.isOwner(principal),
           jobs: this.#jobs,
@@ -1982,7 +2026,14 @@ export class Gateway {
           ownerId,
           [{ value: 'login', label: m.button }],
           (_choice, finish, event) =>
-            this.#loginButton(adapter, address, event, target.id, finish),
+            this.#setupButton(
+              adapter,
+              address,
+              event,
+              `login ${target.id}`,
+              finish,
+              'login_expiry',
+            ),
           { owners: true },
         );
       },
@@ -1992,15 +2043,15 @@ export class Gateway {
       : 'undelivered';
   }
 
-  /** Runs `/setup login <id>` for the owner who pressed a reminder's button. */
-  async #loginButton(
+  /** Runs `/setup <args>` for the owner who pressed a DM button. */
+  async #setupButton(
     adapter: PlatformAdapter,
     address: { chatId: string; threadId?: string },
     event: Extract<PlatformInboundEvent, { type: 'callback' }>,
-    id: string,
+    args: string,
     finish: (text: FinishText) => Promise<void>,
+    source: string,
   ) {
-    const args = `login ${id}`;
     const message: InboundMessage = {
       type: 'message',
       chatId: address.chatId,
@@ -2014,7 +2065,7 @@ export class Gateway {
     const chat = { adapterId: adapter.id, chatId: address.chatId };
     await this.#trace.span(
       'trigger.command',
-      { ...chat, command: 'setup', source: 'login_expiry' },
+      { ...chat, command: 'setup', source },
       () =>
         this.#command(
           adapter,
@@ -5067,6 +5118,160 @@ export class Gateway {
     return 'reason' in shown ? undefined : shown;
   }
 
+  /**
+   * `/setup runner <runner> host-gh [on|off]`: shows or changes whether the
+   * runner's `pr` jobs get the gateway host's `gh` token, stored as
+   * `runners.<id>.shareHostGh` in tsugimori.json.
+   */
+  async #hostGhCommand(
+    args: string,
+    send: (text: string, choices?: PromptChoice[]) => Promise<void>,
+  ) {
+    const m = systemMessages(this.#runtime.config.locale).runners;
+    const match = /^(\S+)\s+host-gh(?:\s+(on|off))?$/iu.exec(args);
+    if (!match) return send(m.hostGh.usage);
+    const id = match[1]!;
+    if (!this.#deps.store.getRunner(id)) return send(m.notFound(id));
+    const value = match[2]?.toLowerCase();
+    if (!value)
+      return send(m.hostGh.status(id, this.#runnerGh.sharesHostGh(id)), [
+        { value: `runner ${id} host-gh on`, label: m.hostGh.on },
+        { value: `runner ${id} host-gh off`, label: m.hostGh.off },
+      ]);
+    const on = value === 'on';
+    await updateSettings(this.#deps.workspace, this.#registry, (config) => {
+      const runners = { ...config.runners };
+      const rest = { ...runners[id] };
+      delete rest.shareHostGh;
+      if (on) runners[id] = { ...rest, shareHostGh: true };
+      else if (Object.keys(rest).length) runners[id] = rest;
+      else delete runners[id];
+      if (Object.keys(runners).length) config.runners = runners;
+      else delete config.runners;
+    });
+    await this.#reload();
+    this.#trace.record('runner.host_gh', { runnerId: id, on });
+    await send(m.hostGh.changed(id, on));
+  }
+
+  /** `/setup login <runner> gh [cancel]`: the runner's `gh` device flow. */
+  async #runnerGhLogin(
+    id: string,
+    cancel: boolean,
+    send: (text: string) => Promise<void>,
+  ) {
+    const m = systemMessages(this.#runtime.config.locale).runners;
+    try {
+      if (cancel) {
+        const protocol = this.#runners.protocol(id);
+        if (protocol === undefined) return send(m.gh.offline(id));
+        return send(
+          (await this.#runnerGh.cancel(id))
+            ? m.gh.cancelSent(id)
+            : m.gh.noneRunning(id),
+        );
+      }
+      const outcome = await this.#runnerGh.login(id, 'command');
+      await send(
+        {
+          started: m.gh.started,
+          running: m.gh.running,
+          logged_in: m.gh.alreadyLoggedIn,
+          not_installed: m.gh.notInstalled,
+          needs_update: m.gh.needsUpdate,
+          offline: m.gh.offline,
+        }[outcome](id),
+      );
+    } catch (error) {
+      this.logError('runner.gh_login_command_failed', error);
+      await send(
+        m.gh.failed(id, error instanceof Error ? error.message : String(error)),
+      );
+    }
+  }
+
+  /** Runs a step of a runner's `gh` login and logs its failure in full. */
+  async #runnerGhStep(
+    step: string,
+    runnerId: string,
+    run: () => Promise<void>,
+  ) {
+    await run().catch((error: unknown) =>
+      this.#deps.log({
+        level: 'error',
+        event: `runner.gh_${step}_failed`,
+        runnerId,
+        error: this.#describe(error),
+      }),
+    );
+  }
+
+  /**
+   * Sends a private message to the owner's DM with buttons that run
+   * `/setup <args>`; where the platform has no buttons, the text names the
+   * commands instead. Kept out of history like `#sendOwnerSecret`.
+   */
+  async #sendOwnerButtons(
+    text: string,
+    target: string,
+    buttons: readonly OwnerButton[] = [],
+  ) {
+    const delivery = await this.#deliverToOwner(
+      target,
+      async ({ adapter, address, ownerId }) => {
+        const withButtons = buttons.length > 0 && supportsChoices(adapter);
+        const message = {
+          chatId: address.chatId,
+          threadId: address.threadId,
+          parseTextMentions: false,
+          ...chatSetupText(
+            withButtons || !buttons.length
+              ? text
+              : [
+                  text,
+                  ...buttons.map(
+                    ({ args, label }) => `${label}: \`/setup ${args}\``,
+                  ),
+                ].join('\n'),
+          ),
+        };
+        if (!withButtons) {
+          if (!(await this.#outbound.sendSecret(adapter, message)))
+            throw new Error(
+              `The private message to the owner on ${adapter.id} failed`,
+            );
+          return;
+        }
+        await this.#chatChoices.send(
+          adapter,
+          message,
+          ownerId,
+          buttons.map(({ args, label }) => ({ value: args, label })),
+          (choice, finish, event) =>
+            this.#setupButton(
+              adapter,
+              address,
+              event,
+              String(choice.value),
+              finish,
+              'owner_dm',
+            ),
+          {
+            owners: true,
+            deliver: (outbound) =>
+              this.#outbound.sendSecretReceipt(adapter, outbound),
+          },
+        );
+      },
+    );
+    if (delivery.status !== 'sent' && delivery.status !== 'delivery_unknown')
+      this.#deps.log({
+        level: 'warn',
+        event: 'runner.owner_dm_undelivered',
+        target,
+      });
+  }
+
   /** Relays a runner's login prompt to the owner's DM. */
   async #runnerLoginPrompt(...args: Parameters<RunnerRelay['loginPrompt']>) {
     await this.#runnerRelay.loginPrompt(...args).catch((error: unknown) =>
@@ -7024,6 +7229,10 @@ export class Gateway {
       ) {
         name = setupAction;
         args = rest.trim();
+      } else if (setupAction === 'runner') {
+        if (!owner) await send(m.setup.ownerStep);
+        else await this.#hostGhCommand(rest.trim(), send);
+        return;
       } else if (setupAction !== 'pair') {
         if (owner || holdsGrant(name, operatorGrant, args))
           await send(m.setupUsage, [
@@ -7414,6 +7623,10 @@ export class Gateway {
           !this.#runtime.config.agents.some(({ id }) => id === loginId);
         if (runnerLogin) {
           if (!owner) await send(m.setup.ownerStep);
+          else if (loginMethod === 'gh' && extra.join(' ') === 'cancel')
+            await this.#runnerGhLogin(loginId, true, send);
+          else if (loginMethod === 'gh' && !extra.length)
+            await this.#runnerGhLogin(loginId, false, send);
           else if (extra.length)
             await send(systemMessages(locale).runners.loginUsage);
           else await this.#runnerSetup.login(loginId, loginMethod, send);

@@ -4,7 +4,7 @@ import type {
 } from '@tsugimori/core/runner-protocol';
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFile, chmod, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -12,12 +12,14 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
+import type { Backend } from '../src/backends.ts';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
 import { readRunnerConfig, writeRunnerConfig } from '../src/config.ts';
-import { driverLimits } from '../src/driver-claude.ts';
+import { ClaudeJob, driverLimits } from '../src/driver-claude.ts';
 import { directRunMinTimeoutMs } from '../src/exec.ts';
+import { GhLogin } from '../src/gh-login.ts';
 import { type LoopDeps, loopLimits, RunnerLoop } from '../src/loop.ts';
 import { Redactor } from '../src/redact.ts';
 import {
@@ -1202,6 +1204,326 @@ test('a relayed login that changes the agent status is reported once as agents',
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(gw.received.filter((m) => m.type === 'agents').length, 1);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a gh login relayed through the loop reports the new tools once', async () => {
+  const gw = await gateway();
+  let loggedIn: ('gh' | 'glab')[] = [];
+  const backend = {
+    exec: async () => ({ code: 1, stdout: '', stderr: '' }),
+    interactive: async () =>
+      spawn(
+        'sh',
+        [
+          '-c',
+          `printf '! First copy your one-time code: 42A2-C06A\\nOpen this URL to continue in your web browser: https://github.com/login/device\\n'
+sleep 0.1
+exit 0`,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      ),
+  } as unknown as Backend;
+  const ghLogin = new GhLogin({
+    backend,
+    env: async () => ({}),
+    log: () => {},
+    loggedInTools: async () => {
+      loggedIn = ['gh'];
+      return loggedIn;
+    },
+  });
+  const { loop } = await loopFixture(gw.url, {
+    ghLogin,
+    loggedInTools: async () => loggedIn,
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    const hello = gw.received.find((m) => m.type === 'hello');
+    assert.deepEqual(
+      hello?.type === 'hello' && hello.capabilities.loggedInTools,
+      [],
+    );
+    gw.send({
+      type: 'login.start',
+      requestId: 'gh-1',
+      method: 'login',
+      tool: 'gh',
+    });
+    await until(() => gw.received.some((m) => m.type === 'tools'));
+    const kinds = gw.received
+      .filter((m) => 'requestId' in m || m.type.startsWith('login.'))
+      .map((m) => m.type);
+    assert.deepEqual(kinds, ['done', 'login.prompt', 'login.result']);
+    const result = gw.received.find((m) => m.type === 'login.result');
+    assert.equal(result?.type === 'login.result' && result.ok, true);
+    assert.deepEqual(
+      gw.received.filter((m) => m.type === 'tools'),
+      [{ type: 'tools', loggedInTools: ['gh'] }],
+    );
+    // Another login with the same outcome reports nothing new.
+    gw.send({
+      type: 'login.start',
+      requestId: 'gh-2',
+      method: 'login',
+      tool: 'gh',
+    });
+    await until(
+      () => gw.received.filter((m) => m.type === 'login.result').length === 2,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(gw.received.filter((m) => m.type === 'tools').length, 1);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('gh login requests that cannot run are answered with their reason', async () => {
+  const gw = await gateway();
+  const { loop } = await loopFixture(gw.url);
+  const exit = loop.run(() => {}, 'cleanup');
+  const error = (requestId: string) =>
+    gw.received.find(
+      (m): m is Extract<RunnerMessage, { type: 'error' }> =>
+        m.type === 'error' && m.requestId === requestId,
+    );
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'login.start',
+      requestId: 'gh-token',
+      method: 'token',
+      tool: 'gh',
+    });
+    gw.send({
+      type: 'login.start',
+      requestId: 'gh-missing',
+      method: 'login',
+      tool: 'gh',
+    });
+    gw.send({ type: 'login.cancel', requestId: 'gh-cancel', tool: 'gh' });
+    await until(() =>
+      ['gh-token', 'gh-missing', 'gh-cancel'].every((request) =>
+        error(request),
+      ),
+    );
+    assert.equal(error('gh-token')?.code, 'bad_method');
+    assert.equal(error('gh-missing')?.code, 'no_gh');
+    assert.equal(error('gh-cancel')?.code, 'no_login');
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a Claude login.start without a tool still starts the Claude login', async () => {
+  const gw = await gateway();
+  const methods: string[] = [];
+  const { loop } = await loopFixture(gw.url, {
+    login: {
+      answer: async () => {},
+      start: async (method) => {
+        methods.push(method);
+      },
+    },
+    ghLogin: {
+      cancel: () => {},
+      start: async () => assert.fail('the gh login must not start'),
+    },
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'login.start',
+      requestId: 'claude-1',
+      method: 'token',
+    } as unknown as GatewayMessage);
+    gw.send({
+      type: 'login.start',
+      requestId: 'claude-2',
+      method: 'login',
+      tool: 'claude',
+    });
+    await until(() => methods.length === 2);
+    assert.deepEqual(methods, ['token', 'login']);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('pr.find lists the branch pull requests with gh', async () => {
+  const gw = await gateway();
+  const scripts: string[] = [];
+  let reply: { code: number; stderr: string; stdout: string } = {
+    code: 0,
+    stdout: JSON.stringify([
+      { url: 'https://github.com/o/app/pull/7', state: 'MERGED' },
+      { url: 'https://github.com/o/app/pull/5', state: 'CLOSED' },
+    ]),
+    stderr: '',
+  };
+  const envs: Record<string, string>[] = [];
+  const backend = {
+    kind: 'host',
+    exec: async (script: string, options: { env: Record<string, string> }) => {
+      scripts.push(script);
+      envs.push(options.env);
+      return reply;
+    },
+  } as unknown as Backend;
+  const { loop } = await loopFixture(gw.url, { backend });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'pr.find',
+      requestId: 'pr-1',
+      repo: 'o/app',
+      branch: "tsugimori/7-it's",
+    });
+    await until(() => gw.received.some((m) => m.type === 'pr.found'));
+    assert.deepEqual(
+      gw.received.find((m) => m.type === 'pr.found'),
+      {
+        type: 'pr.found',
+        requestId: 'pr-1',
+        prs: [
+          { url: 'https://github.com/o/app/pull/7', state: 'MERGED' },
+          { url: 'https://github.com/o/app/pull/5', state: 'CLOSED' },
+        ],
+      },
+    );
+    assert.equal(
+      scripts[0],
+      `gh pr list --repo 'o/app' --head 'tsugimori/7-it'\\''s' --state all --json url,state --limit 10`,
+    );
+    assert.equal(envs[0]?.SECRET_VALUE, 'env-value-to-hide');
+    reply = {
+      code: 1,
+      stdout: '',
+      stderr: 'HTTP 401: Bad credentials, token env-value-to-hide',
+    };
+    gw.send({
+      type: 'pr.find',
+      requestId: 'pr-2',
+      repo: 'o/app',
+      branch: 'tsugimori/8',
+    });
+    await until(() =>
+      gw.received.some((m) => m.type === 'error' && m.requestId === 'pr-2'),
+    );
+    const error = gw.received.find(
+      (m) => m.type === 'error' && m.requestId === 'pr-2',
+    );
+    assert.ok(error?.type === 'error');
+    assert.equal(error.code, 'pr_find_failed');
+    assert.match(error.detail ?? '', /HTTP 401: Bad credentials/);
+    assert.doesNotMatch(error.detail ?? '', /env-value-to-hide/);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test("a job's ghToken reaches its lead as GH_TOKEN but never disk or the gateway", async () => {
+  const gw = await gateway();
+  const token = 'gho_jobtoken0123456789abcdefghij';
+  const redactor = new Redactor();
+  const { fixture, loop } = await loopFixture(gw.url, {
+    redactor,
+    // The runner never starts a gh login by itself, also not for a job.
+    ghLogin: {
+      cancel: () => assert.fail('no gh login runs'),
+      start: async () => assert.fail('the gh login must not start'),
+    },
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  const jobId = id('gh-token');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      ...(dispatch(fixture.repo, jobId, 'Add the feature') as Extract<
+        GatewayMessage,
+        { type: 'job.dispatch' }
+      >),
+      ghToken: token,
+    });
+    await until(() => jobEvent(gw.received, jobId, 'job.result'));
+    const job = loop.jobs.get(jobId)!;
+    const meta = await readFile(join(job.dir, 'meta.json'), 'utf8');
+    assert.doesNotMatch(meta, new RegExp(token));
+    assert.equal('ghToken' in job.meta.dispatch, false);
+    const call = JSON.parse(
+      (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
+    ) as { ghToken?: string };
+    assert.equal(call.ghToken, token);
+    assert.equal(redactor.redact(`x ${token} y`), 'x [REDACTED] y');
+    assert.doesNotMatch(JSON.stringify(gw.received), new RegExp(token));
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('welcome.ghTokens gives a kept job its ghToken again after a restart', async () => {
+  const gw = await gateway();
+  const token = 'gho_restoredtoken0123456789abcdef';
+  const fixture = await runnerFixture();
+  const jobId = id('gh-restore');
+  // A job the runner held before it restarted, still queued.
+  const job = new ClaudeJob(
+    { jobsDir: fixture.paths.jobs } as never,
+    ClaudeJob.newMeta(
+      dispatch(fixture.repo, jobId, 'Add the feature') as Extract<
+        GatewayMessage,
+        { type: 'job.dispatch' }
+      >,
+      0,
+    ),
+  );
+  await job.save();
+  const redactor = new Redactor();
+  const { loop } = await loopFixture(gw.url, { redactor }, fixture);
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send({
+      ...(welcome() as Extract<GatewayMessage, { type: 'welcome' }>),
+      reconcile: { keep: [jobId], cancel: [] },
+      ghTokens: [
+        { jobId, ghToken: token },
+        { jobId: 'unknown-job', ghToken: 'gho_unknownjob0123456789abcdef' },
+      ],
+    });
+    await until(() => jobEvent(gw.received, jobId, 'job.result'));
+    const call = JSON.parse(
+      (await readFile(join(job.dir, 'calls.jsonl'), 'utf8')).split('\n')[0]!,
+    ) as { ghToken?: string };
+    assert.equal(call.ghToken, token);
+    assert.equal(redactor.redact(token), '[REDACTED]');
   } finally {
     loop.stop();
     await exit;

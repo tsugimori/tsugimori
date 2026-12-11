@@ -128,6 +128,7 @@ export function driverDeps(
     frameworkIdentity: () => frameworkIdentity,
     git: fixture.git,
     hostIdentity: async () => hostIdentity,
+    jobSecrets: () => ({}),
     jobsDir: fixture.paths.jobs,
     // The real environment: a file:// remote gets no URL rewrites, so only
     // the job's own configuration (core.hooksPath) is set.

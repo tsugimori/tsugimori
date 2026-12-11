@@ -7,15 +7,24 @@
 /**
  * Bumped whenever a message changes incompatibly or a new request is added.
  * 2 added `runner.exec`; the gateway refuses it on an older runner. 3 added
- * `job.pause`. 4 added `job.supplement`.
+ * `job.pause`. 4 added `job.supplement`. 5 added the `gh` login
+ * (`login.start` and `login.prompt` with `tool: 'gh'`, `login.cancel`), the
+ * `tools` report, `pr.find` and the job's `ghToken`.
  */
-export const runnerProtocol = 4;
+export const runnerProtocol = 5;
 /** The first protocol whose runners answer `runner.exec`. */
 export const runnerExecProtocol = 2;
 /** The first protocol whose runners answer `job.pause`. */
 export const runnerPauseProtocol = 3;
 /** The first protocol whose runners answer `job.supplement`. */
 export const runnerSupplementProtocol = 4;
+/**
+ * The first protocol whose runners log `gh` in (`login.start` with
+ * `tool: 'gh'`), answer `login.cancel` and `pr.find`, and keep a job's
+ * `ghToken` in memory only. An older runner ignores `tool` and would start a
+ * Claude login, and would write `ghToken` into the job's `meta.json`.
+ */
+export const runnerGhProtocol = 5;
 /** The oldest runner protocol the gateway still accepts. */
 export const minRunnerProtocol = 1;
 
@@ -119,8 +128,9 @@ export type RunnerBackendKind = 'podman' | 'docker' | 'host';
 
 /**
  * Command-line tools a runner can install in its image when it is set up:
- * `gh` (GitHub) and `glab` (GitLab). Their logins stay in `runner.share` or
- * `runner.env`.
+ * `gh` (GitHub) and `glab` (GitLab). Their logins come from `runner.share`
+ * or `runner.env`; `gh` can also log in with a relayed device flow
+ * (`login.start` with `tool: 'gh'`).
  */
 export const runnerTools = ['gh', 'glab'] as const;
 export type RunnerTool = (typeof runnerTools)[number];
@@ -153,6 +163,28 @@ export function forgeOf(repo: null | string): 'github' | 'gitlab' | undefined {
   if (host.includes('github')) return 'github';
   if (host.includes('gitlab')) return 'gitlab';
 }
+
+/**
+ * `OWNER/REPO` of a GitHub remote, as `gh --repo` takes it; undefined for
+ * anything else.
+ */
+export function githubRepo(repo: null | string) {
+  if (forgeOf(repo) !== 'github') return;
+  const path =
+    /^[\w.-]+@[\w.-]+:(.+)$/u.exec(repo!)?.[1] ??
+    /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/iu.exec(repo!)?.[1];
+  const match = path && /^([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/u.exec(path);
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
+/** The tools a runner can log in through the owner's DM. */
+export type RunnerLoginTool = 'claude' | 'gh';
+
+/**
+ * How long a `gh` device code stays valid: GitHub's device flow gives 15
+ * minutes (`expires_in: 900`).
+ */
+export const ghDeviceCodeMs = 15 * 60_000;
 
 /** The CLI that opens a pull or merge request on a forge. */
 export const forgeTools = {
@@ -473,17 +505,36 @@ export type RunnerMessage =
       expiresAt: number;
       loginId: string;
       needsCode: boolean;
-      tool: 'claude';
+      tool: RunnerLoginTool;
       type: 'login.prompt';
       url: string;
       userCode?: string;
     }
+  /**
+   * How a login ended. A `gh` login that failed has `error.code`
+   * `login_cancelled` (`login.cancel`), `login_expired` (the device code ran
+   * out before the owner authorized it) or another code. Absent `tool` is
+   * `claude` (protocol 4 and older).
+   */
   | {
       account?: string;
       error?: RunnerError;
       loginId: string;
       ok: boolean;
+      tool?: RunnerLoginTool;
       type: 'login.result';
+    }
+  /**
+   * The logged-in tools (`RunnerCapabilities.loggedInTools`), sent when they
+   * changed since the last report, such as after a `gh` login, also one the
+   * runner found a lead running itself.
+   */
+  | { loggedInTools: RunnerTool[]; type: 'tools' }
+  /** The pull requests `pr.find` found, newest first. */
+  | {
+      prs: { state: string; url: string }[];
+      requestId: string;
+      type: 'pr.found';
     }
   | {
       detail?: string;
@@ -520,6 +571,12 @@ export interface RunnerDispatch {
   continue?: { branch: null | string; sessionId: null | string };
   /** How the lead delivers a change job; null for a query. */
   delivery: null | RunnerDeliveryMode;
+  /**
+   * The gateway host's `gh` token for a `pr` job on a runner with
+   * `shareHostGh` on: the job's `GH_TOKEN`. The runner keeps it in memory
+   * only and redacts it; it never goes into `meta.json`, logs or results.
+   */
+  ghToken?: string;
   isolated: boolean;
   jobId: string;
   label: string;
@@ -535,6 +592,11 @@ export type GatewayMessage =
   | RunnerDispatch
   | {
       gatewaySha: string;
+      /**
+       * `ghToken` again for kept jobs that get one (see `RunnerDispatch`),
+       * because a restarted runner no longer has it.
+       */
+      ghTokens?: { ghToken: string; jobId: string }[];
       heartbeatSec: number;
       locale: 'en' | 'zh-TW';
       minProtocol: number;
@@ -597,12 +659,24 @@ export type GatewayMessage =
       requestId: string;
       type: 'job.diff';
     }
+  /**
+   * Starts a login relayed through the owner's DM. `gh` takes only `login`
+   * (the device flow) and is refused with `login_running` while any
+   * `gh auth login` waits on the runner, also one a lead started.
+   */
   | {
       method: 'api-key' | 'login' | 'token';
       requestId: string;
-      tool: 'claude';
+      tool: RunnerLoginTool;
       type: 'login.start';
     }
+  /** Ends the running `gh` login; refused with `no_login` when none runs. */
+  | { requestId: string; tool: 'gh'; type: 'login.cancel' }
+  /**
+   * Lists the pull requests of `branch` in any state with the runner's `gh`
+   * login (`gh pr list --head`); answered with `pr.found`.
+   */
+  | { branch: string; repo: string; requestId: string; type: 'pr.find' }
   | { code: string; loginId: string; requestId: string; type: 'login.answer' }
   | { git: GitIdentity; requestId: string; type: 'runner.git' }
   /**

@@ -1,5 +1,9 @@
 import type { Config } from '@tsugimori/config';
-import type { JobRecord, JobStateReason } from '@tsugimori/plugin-sdk';
+import type {
+  JobRecord,
+  JobStateReason,
+  RunnerJobRequest,
+} from '@tsugimori/plugin-sdk';
 import type { RunnerRecord, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -20,9 +24,12 @@ import type {
   GatewayMessage,
   GitIdentity,
   RunnerCapabilities,
+  RunnerDispatch,
   RunnerJobEvent,
+  RunnerJobResultMessage,
   RunnerMessage,
   RunnerSubagentActivity,
+  RunnerTool,
 } from './runner-protocol.ts';
 
 import { describeError } from './errors.ts';
@@ -39,6 +46,7 @@ import {
   parseFrame,
   runnerCloseCodes,
   runnerFrameBytes,
+  runnerGhProtocol,
   runnerPaths,
   runnerPauseProtocol,
   runnerProtocol,
@@ -129,6 +137,8 @@ interface Connection {
   dispatched: number;
   lastPong: number;
   pending: Map<string, Pending>;
+  /** The protocol the runner said it speaks in `hello`. */
+  protocol?: number;
   ready: boolean;
   runnerId: string;
   socket: WebSocket;
@@ -149,6 +159,12 @@ export interface RunnerNotices {
   ): void;
   /** Tells the chats of paused jobs that their runner is offline. */
   offline(runnerId: string, jobs: JobRecord[]): void;
+  /** A connected runner reported new tool logins (`tools`). */
+  toolsChanged?(
+    runner: RunnerRecord,
+    before: readonly RunnerTool[],
+    after: readonly RunnerTool[],
+  ): void;
   /** A runner reported a failed self-update. */
   updateFailed(
     runner: RunnerRecord,
@@ -159,6 +175,23 @@ export interface RunnerNotices {
 interface Dependencies {
   /** Shows a running job's new activity in its chat. */
   activity?(job: JobRecord): void;
+  /**
+   * A note for a job's result before it is stored and its chat woken, such
+   * as that the gateway continues the job once `gh` is logged in
+   * (`RunnerGh.deliveryNote`).
+   */
+  deliveryNote?(
+    job: JobRecord,
+    result: RunnerJobResultMessage,
+  ): string | undefined;
+  /**
+   * The `GH_TOKEN` a job gets, the gateway host's `gh` token, or undefined
+   * when it gets none (`RunnerGh.jobToken`). Never stored or logged.
+   */
+  ghToken?(
+    runnerId: string,
+    request: RunnerJobRequest,
+  ): Promise<string | undefined>;
   jobs: Jobs;
   /** Overrides for tests. */
   limits?: Partial<RunnerLimits>;
@@ -684,7 +717,8 @@ export class RunnerHub {
       case 'done':
       case 'error':
       case 'diff.chunk':
-      case 'exec.result': {
+      case 'exec.result':
+      case 'pr.found': {
         const pending = connection.pending.get(message.requestId);
         if (!pending) return;
         clearTimeout(pending.timer);
@@ -714,13 +748,16 @@ export class RunnerHub {
         return;
       }
       case 'login.result': {
+        const tool = message.tool ?? 'claude';
         // After a failed login the owner retries with /setup login; no new prompt.
-        if (message.ok) this.#loginRequested.delete(connection.runnerId);
+        if (message.ok && tool === 'claude')
+          this.#loginRequested.delete(connection.runnerId);
         const runner = this.#deps.store.getRunner(connection.runnerId);
         this.#deps.trace.record(
           'runner.login',
           {
             runnerId: connection.runnerId,
+            tool,
             ok: message.ok,
             ...(message.error && {
               error: message.error.detail ?? message.error.message,
@@ -730,9 +767,13 @@ export class RunnerHub {
           message.ok ? 'ok' : 'error',
         );
         if (runner) this.#deps.notices.loginResult(runner, message);
-        if (message.ok) this.#dispatch(connection.runnerId);
+        if (message.ok && tool === 'claude')
+          this.#dispatch(connection.runnerId);
         return;
       }
+      case 'tools':
+        this.#updateTools(connection, message.loggedInTools);
+        return;
       case 'log':
         this.#deps.trace.record(
           `runner.${message.event}`.slice(0, 100),
@@ -809,6 +850,7 @@ export class RunnerHub {
       lastSeenAt: now,
     });
     connection.capabilities = capabilities;
+    connection.protocol = hello.protocol;
     const offline = this.#offline.get(runner.id);
     if (offline) {
       clearTimeout(offline.grace);
@@ -857,8 +899,10 @@ export class RunnerHub {
         reason: { code: 'missing_on_runner' },
       });
     }
+    const ghTokens = await this.#keptGhTokens(runner.id, hello.protocol, keep);
     this.#send(connection, {
       type: 'welcome',
+      ...(ghTokens.length && { ghTokens }),
       protocol: runnerProtocol,
       minProtocol: minRunnerProtocol,
       gatewaySha: revision,
@@ -1178,7 +1222,7 @@ export class RunnerHub {
         }
         break;
       }
-      case 'job.result':
+      case 'job.result': {
         await this.#result(job, event, pause(job.id));
         // The finished job freed a slot.
         if (connection.capacity) {
@@ -1189,6 +1233,7 @@ export class RunnerHub {
           this.#dispatch(connection.runnerId);
         }
         break;
+      }
       case 'job.error':
         this.#log('warn', 'job.runner_error', {
           jobId: job.id,
@@ -1209,6 +1254,12 @@ export class RunnerHub {
   ) {
     const { jobs } = this.#deps;
     const redact = this.#deps.redact;
+    const notes = [
+      ...(event.notes ?? []).slice(0, 10).map((note) => redact(note)),
+      ...[this.#deps.deliveryNote?.(job, event)].filter(
+        (note): note is string => Boolean(note),
+      ),
+    ];
     const result = {
       summary: redact(outputTail(event.summary)),
       diffstat: {
@@ -1218,9 +1269,7 @@ export class RunnerHub {
       commits: event.commits.slice(0, 20),
       testTail: redact(outputTail(event.testTail, 8 * 1024)),
       pushed: event.pushed,
-      ...(event.notes?.length && {
-        notes: event.notes.slice(0, 10).map((note) => redact(note)),
-      }),
+      ...(notes.length && { notes }),
       delivery: event.delivery && {
         mode: event.delivery.mode,
         ref: event.delivery.ref,
@@ -1303,7 +1352,7 @@ export class RunnerHub {
       if (!request) continue;
       connection.dispatched++;
       this.#deps.jobs.update(job.id, { stateReason: null });
-      const sent = this.#send(connection, {
+      const message: RunnerDispatch = {
         type: 'job.dispatch',
         requestId: randomUUID(),
         jobId: job.id,
@@ -1328,13 +1377,77 @@ export class RunnerHub {
             sessionId: request.continue.sessionId,
           },
         }),
-      });
-      this.#deps.trace.record('job.dispatch', {
-        jobId: job.id,
-        runnerId,
-        sent,
-      });
+      };
+      const token = this.#jobGhToken(runnerId, connection.protocol, request);
+      if (!token) {
+        this.#sendDispatch(connection, runnerId, message);
+        continue;
+      }
+      void token.then((ghToken) =>
+        this.#sendDispatch(connection, runnerId, {
+          ...message,
+          ...(ghToken && { ghToken }),
+        }),
+      );
     }
+  }
+
+  #sendDispatch(
+    connection: Connection,
+    runnerId: string,
+    message: RunnerDispatch,
+  ) {
+    const sent = this.#send(connection, message);
+    // Whether a token went along, never the token.
+    this.#deps.trace.record('job.dispatch', {
+      jobId: message.jobId,
+      runnerId,
+      sent,
+      ghToken: message.ghToken !== undefined,
+    });
+  }
+
+  /**
+   * The host `gh` token of a job, for a runner that keeps it in memory only
+   * (`runnerGhProtocol`); undefined when no lookup is needed. A failed
+   * lookup gives no token: the job goes without.
+   */
+  #jobGhToken(
+    runnerId: string,
+    protocol: number | undefined,
+    request: RunnerJobRequest,
+  ) {
+    if (
+      !this.#deps.ghToken ||
+      protocol === undefined ||
+      protocol < runnerGhProtocol ||
+      request.query ||
+      request.delivery !== 'pr'
+    )
+      return;
+    return this.#deps.ghToken(runnerId, request).catch((error: unknown) => {
+      this.#log('warn', 'runner.gh_token_failed', {
+        target: runnerId,
+        error: describeError(error, this.#deps.redact),
+      });
+      return undefined;
+    });
+  }
+
+  /** `welcome.ghTokens`: the host `gh` token again for kept `pr` jobs. */
+  async #keptGhTokens(
+    runnerId: string,
+    protocol: number,
+    keep: readonly string[],
+  ) {
+    const tokens: { ghToken: string; jobId: string }[] = [];
+    for (const jobId of keep) {
+      const job = this.#deps.store.getJob(jobId);
+      if (!job?.request || isFinalJobStatus(job.status)) continue;
+      const ghToken = await this.#jobGhToken(runnerId, protocol, job.request);
+      if (ghToken) tokens.push({ jobId, ghToken });
+    }
+    return tokens;
   }
 
   #queue(
@@ -1759,6 +1872,25 @@ export class RunnerHub {
     this.#deps.trace.record('runner.git_identity', { runnerId });
   }
 
+  /** Keeps a connected runner's new tool logins, in memory and stored. */
+  #updateTools(connection: Connection, loggedInTools: RunnerTool[]) {
+    if (!Array.isArray(loggedInTools) || !connection.capabilities) return;
+    const before = connection.capabilities.loggedInTools;
+    connection.capabilities = { ...connection.capabilities, loggedInTools };
+    const runner = this.#deps.store.getRunner(connection.runnerId);
+    if (runner?.capabilities)
+      this.#deps.store.saveRunner({
+        ...runner,
+        capabilities: { ...runner.capabilities, loggedInTools },
+      });
+    this.#deps.trace.record('runner.tools', {
+      runnerId: connection.runnerId,
+      loggedIn: loggedInTools.join(','),
+    });
+    if (runner)
+      this.#deps.notices.toolsChanged?.(runner, before, loggedInTools);
+  }
+
   /** Keeps a connected runner's new agent login state, in memory and stored. */
   #updateAgents(connection: Connection, agents: RunnerCapabilities['agents']) {
     if (!Array.isArray(agents) || !connection.capabilities) return;
@@ -1786,6 +1918,48 @@ export class RunnerHub {
       tool: 'claude',
       method,
     });
+  }
+
+  /** The protocol of a connected runner; undefined while it is offline. */
+  protocol(runnerId: string) {
+    const connection = this.#connections.get(runnerId);
+    return connection?.ready ? connection.protocol : undefined;
+  }
+
+  /** Asks the runner to start its `gh` device flow (`runnerGhProtocol`). */
+  async startGhLogin(runnerId: string) {
+    await this.request(runnerId, {
+      type: 'login.start',
+      requestId: randomUUID(),
+      tool: 'gh',
+      method: 'login',
+    });
+  }
+
+  /** Asks the runner to end its running `gh` login. */
+  async cancelGhLogin(runnerId: string) {
+    await this.request(runnerId, {
+      type: 'login.cancel',
+      requestId: randomUUID(),
+      tool: 'gh',
+    });
+  }
+
+  /** The pull requests of `branch` in `repo` (`OWNER/REPO`), with the runner's `gh`. */
+  async findPullRequests(runnerId: string, repo: string, branch: string) {
+    const reply = await this.request(
+      runnerId,
+      {
+        type: 'pr.find',
+        requestId: randomUUID(),
+        repo,
+        branch,
+      },
+      60_000,
+    );
+    return reply.type === 'pr.found' && Array.isArray(reply.prs)
+      ? reply.prs
+      : [];
   }
 }
 

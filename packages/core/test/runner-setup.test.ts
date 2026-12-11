@@ -83,6 +83,9 @@ function setupFixture(
   const posts: string[] = [];
   const connects: string[][] = [];
   const setup = new RunnerSetup({
+    forgetSettings: async (id) => {
+      calls.push({ name: 'forgetSettings', args: [id] });
+    },
     hostGitIdentity: async () => hostGit ?? undefined,
     hub,
     localUrl: () => (listener ? 'ws://127.0.0.1:8789' : undefined),
@@ -464,7 +467,12 @@ test('removal lists unfinished jobs, then revokes and prints the cleanup', async
     /^`systemctl --user disable --now tsugimori-runner`$/mu,
   );
   const done = plainSetupText(raw);
-  assert.deepEqual(f.calls.at(-1), { name: 'remove', args: ['box'] });
+  // A new runner with the same ID starts with the default settings, such as
+  // not sharing the gateway host's gh.
+  assert.deepEqual(f.calls.slice(-2), [
+    { name: 'remove', args: ['box'] },
+    { name: 'forgetSettings', args: ['box'] },
+  ]);
   assert.match(done, /docker rm -f tsugimori-runner-box/u);
   assert.match(done, /systemctl --user disable --now tsugimori-runner/u);
 });

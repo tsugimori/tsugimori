@@ -432,6 +432,11 @@ test('the lead rules describe each delivery mode', () => {
     assert.match(text, /call the `delivery` tool once/);
     assert.match(text, /do not switch to another delivery mode/);
     assert.match(text, new RegExp(`Delivery mode \`${delivery}\``));
+    // The lead never starts a gh login itself; the owner gets the code.
+    assert.match(
+      text,
+      /never run `gh auth login` yourself: say in your report that the runner needs a `gh` login, and Tsugimori starts one with `\/setup login <runner> gh`/,
+    );
   }
   const branch = rules('branch');
   assert.match(
@@ -570,8 +575,9 @@ test('the lead checks what it can before it asks or reports', () => {
       // What could not be checked is still reported, with what blocked it.
       assert.equal(count(text, changeReport), 1);
       // The fixed prompt stays about as long as before the rewrite, plus the
-      // rule that background results wake the lead (#125).
-      assert.ok(text.length < 6400, `${text.length}`);
+      // rule that background results wake the lead (#125) and the one that
+      // leaves gh logins to the owner (#137).
+      assert.ok(text.length < 6650, `${text.length}`);
     }
     assert.equal(count(query, queryAnswer), 1);
     // A query's lead still changes nothing.
@@ -1571,4 +1577,60 @@ test('a running container with the same mounts is neither recreated nor restarte
   assert.deepEqual(restarted, ['image', 'inspect', 'start']);
   assert.ok((await stat(join(root, 'runner', 'jobs'))).isDirectory());
   assert.equal(await readFile(join(root, 'missing'), 'utf8'), '');
+});
+
+test('a gh device-flow login lands in the home volume, which recreating the container keeps', async (t) => {
+  // A fake podman: images exist, the container has an outdated spec, and
+  // every call is recorded one argument per line.
+  const root = await mkdtemp(join(tmpdir(), 'tsugimori-gh-home-'));
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  const log = join(root, 'calls');
+  await writeFile(
+    join(bin, 'podman'),
+    [
+      '#!/bin/sh',
+      `printf '%s\\n' "$@" '--' >> '${log}'`,
+      'case "$1" in',
+      '  image) exit 0 ;;',
+      "  inspect) echo 'old@spec true' ;;",
+      'esac',
+      '',
+    ].join('\n'),
+  );
+  await chmod(join(bin, 'podman'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path ?? ''}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+  const config = parseRunnerConfig({
+    gateway: { url: 'wss://x', runnerId: 'runner', token: 't' },
+    git: { name: 'n', email: 'e' },
+    tools: ['gh'],
+  });
+  const backend = createBackend('podman', {
+    config,
+    paths: runnerPaths(join(root, 'runner')),
+    codeMount: join(root, 'app'),
+  });
+  const child = await backend.interactive('gh auth login --web');
+  await once(child, 'close');
+  const calls = (await readFile(log, 'utf8'))
+    .split('--\n')
+    .map((call) => call.trimEnd().split('\n'));
+  const run = calls.find(([command]) => command === 'run')!;
+  // The container is recreated with the same home volume at /root, where gh
+  // writes hosts.yml without a keyring; the volume is never removed.
+  assert.ok(
+    calls.some((call) => call.join(' ') === 'rm -f tsugimori-runner-runner'),
+  );
+  assert.ok(
+    !calls.some(([command, sub]) => command === 'volume' && sub === 'rm'),
+  );
+  assert.ok(run.join(' ').includes('-v tsugimori-runner-runner-home:/root'));
+  // The login runs in that container.
+  const login = calls.find(([command]) => command === 'exec')!;
+  assert.ok(login.includes('tsugimori-runner-runner'), login.join(' '));
+  assert.equal(login.at(-1), 'gh auth login --web');
 });

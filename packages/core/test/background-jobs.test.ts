@@ -1,3 +1,4 @@
+import type { Config } from '@tsugimori/config';
 import type {
   AgentRequest,
   ChoiceUpdate,
@@ -12,6 +13,7 @@ import {
   renderTurnContext,
 } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { type AddressInfo, createServer } from 'node:net';
 import { dirname } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -1785,5 +1787,99 @@ test('a runner job wake sends its instructions only in its own turn, after the n
   );
   assert.ok(
     context.some((entry) => 'text' in entry && entry.text?.startsWith(fixed)),
+  );
+});
+
+test('/setup runner <runner> host-gh shows and changes the per-runner switch, off by default, owner only', async (t) => {
+  const f = await jobsFixture(t);
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  f.store.saveRunner({
+    id: 'box',
+    tokenHash: 'hash',
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: null,
+    createdAt: Date.now(),
+    pairedAt: Date.now(),
+    lastConnectedAt: null,
+    lastSeenAt: null,
+    sha: null,
+    protocol: null,
+    capabilities: null,
+  });
+  const shared = async () =>
+    (JSON.parse(await readFile(f.path, 'utf8')) as Config).runners;
+
+  await f.ask('host-gh-status', '/setup runner box host-gh');
+  assert.match(
+    plain(),
+    /^Sharing the gateway host's `gh` with runner `box`: off\.\nWhen on, every `pr` job of this runner gets the gateway host's `gh` token as `GH_TOKEN`, which can act on every repository of that GitHub account\./u,
+  );
+  assert.deepEqual(
+    f.platform.sent.at(-1)!.buttons?.map(({ label }) => label),
+    ['On', 'Off'],
+  );
+  assert.equal(await shared(), undefined);
+
+  await f.ask('host-gh-on', '/setup runner box host-gh on');
+  assert.match(plain(), /now shares the gateway host's `gh`/u);
+  assert.deepEqual(await shared(), { box: { shareHostGh: true } });
+  await f.ask('host-gh-status-on', '/setup runner box host-gh');
+  assert.match(plain(), /with runner `box`: on\./u);
+
+  await f.ask('host-gh-off', '/setup runner box host-gh off');
+  assert.match(plain(), /no longer shares/u);
+  assert.equal(await shared(), undefined);
+
+  await f.ask('host-gh-usage', '/setup runner box');
+  assert.match(plain(), /^Usage: `\/setup runner <runner> host-gh on\|off`/u);
+  await f.ask('host-gh-unknown', '/setup runner nope host-gh on');
+  assert.match(plain(), /There is no runner `nope`/u);
+  await f.ask('host-gh-member', '/setup runner box host-gh on', {
+    userId: 'member',
+  });
+  assert.equal(await shared(), undefined);
+  // `/setup` names the command.
+  await f.ask('setup-usage', '/setup');
+  assert.match(plain(), /`\/setup runner <runner> host-gh on\|off`/u);
+});
+
+test('/setup login <runner> gh starts and cancels the gh login; the Claude login keeps its form', async (t) => {
+  const f = await jobsFixture(t);
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  f.store.saveRunner({
+    id: 'box',
+    tokenHash: 'hash',
+    pairingDigest: null,
+    pairingExpiresAt: null,
+    local: false,
+    createdByAdapterId: chat.adapterId,
+    createdByUserId: 'owner',
+    setupChat: null,
+    createdAt: Date.now(),
+    pairedAt: Date.now(),
+    lastConnectedAt: null,
+    lastSeenAt: null,
+    sha: null,
+    protocol: null,
+    capabilities: null,
+  });
+  await f.ask('gh-login', '/setup login box gh');
+  assert.match(plain(), /^Runner `box` is offline\. Start the `gh` login/u);
+  await f.ask('gh-cancel', '/setup login box gh cancel');
+  assert.match(plain(), /^Runner `box` is offline\./u);
+  await f.ask('gh-bad', '/setup login box gh now');
+  assert.match(
+    plain(),
+    /`\/setup login <runner> gh` and `\/setup login <runner> gh cancel`/u,
+  );
+  // Without an argument it is still the Claude login.
+  await f.ask('claude-login', '/setup login box');
+  assert.match(
+    plain(),
+    /Runner box is not connected|could not log in to Claude/u,
   );
 });

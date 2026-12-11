@@ -25,10 +25,12 @@ import { WebSocket } from 'ws';
 import type { Backend } from './backends.ts';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { DriverDeps } from './driver-claude.ts';
+import type { GhLogin } from './gh-login.ts';
 import type { GitContext } from './git.ts';
 import type { RunnerLocale } from './messages.ts';
 import type { Redactor } from './redact.ts';
 
+import { shellQuote } from './backends.ts';
 import { readHostIdentity } from './commit-identity.ts';
 import { readRunnerConfig, writeRunnerConfig } from './config.ts';
 import { ClaudeJob, isFinalState } from './driver-claude.ts';
@@ -82,6 +84,11 @@ export interface LoopDeps {
   claudeConfigDir?: string;
   config: RunnerConfig;
   gatewayHost?: RunnerCapabilities['gatewayHost'];
+  /**
+   * Handles `login.start` and `login.cancel` with `tool: 'gh'`; absent when
+   * `gh` is not installed where jobs run.
+   */
+  ghLogin?: Pick<GhLogin, 'cancel' | 'start'>;
   git: GitContext;
   /** The machine's global git identity; `readHostIdentity` by default. */
   hostIdentity?(): Promise<GitIdentity>;
@@ -178,6 +185,13 @@ export class RunnerLoop {
   #lastCapacity = '';
   /** The agents as last reported to the gateway, as JSON. */
   #agentsSent = '';
+  /** The logged-in tools as last reported to the gateway, as JSON. */
+  #toolsSent = '';
+  /**
+   * Each job's `GH_TOKEN` from the gateway (`ghToken`), in memory only: a
+   * restarted runner gets them again with `welcome.ghTokens`.
+   */
+  readonly #ghTokens = new Map<string, string>();
   #lastActiveAt: number;
   #containerStopped = false;
   #update?: { required: boolean; sha: string };
@@ -259,13 +273,20 @@ export class RunnerLoop {
       frameworkIdentity: () => config.git,
       git: this.#deps.git,
       hostIdentity: this.#deps.hostIdentity ?? (() => readHostIdentity()),
+      jobSecrets: (jobId): Record<string, string> => {
+        const token = this.#ghTokens.get(jobId);
+        return token ? { GH_TOKEN: token } : {};
+      },
       jobsDir: this.#deps.paths.jobs,
       leadGitEnv: this.#deps.leadGitEnv,
       mcpHelper: this.#deps.mcpHelper,
       model: config.agent.model,
       log: (level, event, fields) => this.#log(level, event, fields),
       emit: (event) => this.#emit(event),
-      onFinal: () => void this.#capacity(true),
+      onFinal: (jobId) => {
+        this.#ghTokens.delete(jobId);
+        void this.#capacity(true);
+      },
       ...(this.#deps.claudeConfigDir && {
         claudeConfigDir: this.#deps.claudeConfigDir,
       }),
@@ -505,7 +526,15 @@ export class RunnerLoop {
     for (let slot = 0; ; slot += 1) if (!used.has(slot)) return slot;
   }
 
+  /** Keeps a job's `ghToken` in memory and redacts it everywhere. */
+  #keepGhToken(jobId: string, token: string | undefined) {
+    if (!token) return;
+    this.#deps.redactor.add(token);
+    this.#ghTokens.set(jobId, token);
+  }
+
   async #dispatch(message: Extract<GatewayMessage, { type: 'job.dispatch' }>) {
+    this.#keepGhToken(message.jobId, message.ghToken);
     if (!this.#jobs.has(message.jobId)) {
       const env = await this.#deps.jobEnv();
       const job = new ClaudeJob(
@@ -588,6 +617,11 @@ export class RunnerLoop {
   async #welcome(message: Extract<GatewayMessage, { type: 'welcome' }>) {
     this.locale = message.locale;
     this.#ready = true;
+    for (const { ghToken, jobId } of message.ghTokens ?? []) {
+      const job = this.#jobs.get(jobId);
+      if (job && !isFinalState(job.meta.state))
+        this.#keepGhToken(jobId, ghToken);
+    }
     for (const { jobId, reason } of message.reconcile.cancel) {
       const job = this.#jobs.get(jobId);
       if (!job) continue;
@@ -693,6 +727,8 @@ export class RunnerLoop {
           });
         });
       case 'login.start':
+        if (message.tool === 'gh')
+          return this.#command(message, () => this.#ghLoginStart(message));
         return this.#command(message, async () => {
           if (!this.#deps.login)
             throw Object.assign(
@@ -706,6 +742,17 @@ export class RunnerLoop {
           void this.#startQueued();
           await this.#reportAgents();
         });
+      case 'login.cancel':
+        return this.#command(message, async () => {
+          if (!this.#deps.ghLogin)
+            throw Object.assign(new Error('No gh login is running'), {
+              code: 'no_login',
+            });
+          this.#deps.ghLogin.cancel();
+          this.#send({ type: 'done', requestId: message.requestId });
+        });
+      case 'pr.find':
+        return this.#command(message, () => this.#findPrs(message));
       case 'login.answer':
         return this.#command(message, async () => {
           if (!this.#deps.login)
@@ -725,6 +772,75 @@ export class RunnerLoop {
           kind: (message as { type: string }).type,
         });
     }
+  }
+
+  /**
+   * Starts a relayed `gh` device flow; `done` goes out once `gh` runs, and
+   * the prompt and the result follow from `GhLogin`.
+   */
+  async #ghLoginStart(
+    message: Extract<GatewayMessage, { type: 'login.start' }>,
+  ) {
+    if (message.method !== 'login')
+      throw Object.assign(
+        new Error(
+          `gh logs in with the device flow only, not ${message.method}`,
+        ),
+        { code: 'bad_method' },
+      );
+    if (!this.#deps.ghLogin)
+      throw Object.assign(
+        new Error('gh is not installed where this runner runs jobs'),
+        { code: 'no_gh' },
+      );
+    await this.#deps.ghLogin.start({
+      send: (reply) => this.#send(reply),
+      jobBackends: () =>
+        this.#activeJobs()
+          .filter((job) => job.meta.dispatch.isolated)
+          .map((job) => job.backend),
+      reportTools: () => this.#reportTools(),
+    });
+    this.#send({ type: 'done', requestId: message.requestId });
+  }
+
+  /**
+   * Lists the pull requests of a branch in any state with the runner's own
+   * `gh` login, in the runner's backend with the jobs' environment.
+   */
+  async #findPrs(message: Extract<GatewayMessage, { type: 'pr.find' }>) {
+    const script = [
+      'gh pr list',
+      `--repo ${shellQuote(message.repo)}`,
+      `--head ${shellQuote(message.branch)}`,
+      '--state all --json url,state --limit 10',
+    ].join(' ');
+    // `#command` sends the error with its `stderr` as detail, redacted.
+    const fail = (text: string, stderr: string, cause?: unknown) =>
+      Object.assign(new Error(text, { cause }), {
+        code: 'pr_find_failed',
+        stderr,
+      });
+    const result = await this.#deps.backend.exec(script, {
+      env: await this.#deps.jobEnv(),
+      timeoutMs: 30_000,
+    });
+    if (result.code !== 0)
+      throw fail(
+        `gh pr list exited with ${result.code}`,
+        result.stderr.trim() || result.stdout.trim(),
+      );
+    let prs: { state: string; url: string }[];
+    try {
+      prs = (JSON.parse(result.stdout) as { state: unknown; url: unknown }[])
+        .filter(
+          (pr) => typeof pr.url === 'string' && typeof pr.state === 'string',
+        )
+        .map((pr) => ({ url: pr.url as string, state: pr.state as string }));
+    } catch (error) {
+      throw fail('gh pr list did not return JSON', result.stdout, error);
+    }
+    this.#send({ type: 'pr.found', requestId: message.requestId, prs });
   }
 
   /**
@@ -773,6 +889,7 @@ export class RunnerLoop {
         try {
           const capabilities = await this.capabilities();
           this.#agentsSent = JSON.stringify(capabilities.agents);
+          this.#toolsSent = JSON.stringify(capabilities.loggedInTools);
           socket.send(
             JSON.stringify({
               type: 'hello',
@@ -842,6 +959,20 @@ export class RunnerLoop {
     this.#send({ type: 'agents', agents });
   }
 
+  /**
+   * Tells the gateway when the logged-in tools changed since the last
+   * report, such as after a `gh` login; checked hourly and after each `gh`
+   * login ends, also one a lead ran itself.
+   */
+  async #reportTools() {
+    if (!this.#ready) return;
+    const loggedInTools = await this.#deps.loggedInTools();
+    const text = JSON.stringify(loggedInTools);
+    if (text === this.#toolsSent) return;
+    this.#toolsSent = text;
+    this.#send({ type: 'tools', loggedInTools });
+  }
+
   #every(ms: number, work: () => Promise<void> | void) {
     const timer = setInterval(() => {
       void Promise.resolve(work()).catch((error: unknown) =>
@@ -905,6 +1036,7 @@ export class RunnerLoop {
     this.#every(60 * 60_000, async () => {
       await this.#housekeeping();
       await this.#reportAgents();
+      await this.#reportTools();
     });
     const exit = new Promise<number>((resolve) => (this.#exit = resolve));
     void (async () => {

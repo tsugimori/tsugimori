@@ -1,5 +1,7 @@
+import type { Config } from '@tsugimori/config';
 import type { DeliveryMode, JobRecord } from '@tsugimori/plugin-sdk';
 
+import { plainSetupText } from '@tsugimori/plugin-sdk';
 import { workAdapterId } from '@tsugimori/storage';
 import { SqliteStore } from '@tsugimori/storage-sqlite';
 import { Tracer } from '@tsugimori/trace';
@@ -11,13 +13,15 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 
+import type { OwnerButton } from '../src/runner-gh.ts';
 import type {
   GatewayMessage,
   RunnerCapabilities,
+  RunnerDispatch,
   RunnerJobActivity,
   RunnerMessage,
 } from '../src/runner-protocol.ts';
-import type { RunnerLimits } from '../src/runners.ts';
+import type { RunnerLimits, RunnerNotices } from '../src/runners.ts';
 
 // The runner's own outbox numbers the events, as on a real runner.
 import { Outbox } from '../../runner/src/outbox.ts';
@@ -31,8 +35,10 @@ import {
   undeliveredSupplements,
 } from '../src/jobs.ts';
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
+import { RunnerGh } from '../src/runner-gh.ts';
 import {
   runnerCloseCodes,
+  runnerGhProtocol,
   runnerProtocol,
   runnerSupplementProtocol,
 } from '../src/runner-protocol.ts';
@@ -70,11 +76,17 @@ export const capabilities: RunnerCapabilities = {
 export async function hubFixture(
   t: TestContext,
   {
+    deliveryNote,
+    ghToken,
     limits,
+    notices: extraNotices,
     now,
     revision = 'sha-1',
   }: {
+    deliveryNote?: ConstructorParameters<typeof RunnerHub>[0]['deliveryNote'];
+    ghToken?: ConstructorParameters<typeof RunnerHub>[0]['ghToken'];
     limits?: Partial<RunnerLimits>;
+    notices?: Partial<RunnerNotices>;
     now?: () => number;
     revision?: string;
   } = {},
@@ -105,6 +117,8 @@ export async function hubFixture(
   const logs: Record<string, unknown>[] = [];
   const hub = new RunnerHub({
     activity: (job) => shownActivity.push(job),
+    ...(deliveryNote && { deliveryNote }),
+    ...(ghToken && { ghToken }),
     jobs,
     limits,
     ...(now && { now }),
@@ -121,6 +135,7 @@ export async function hubFixture(
         notices.push({ kind: 'loginResult', value }),
       updateFailed: (_runner, value) =>
         notices.push({ kind: 'updateFailed', value }),
+      ...extraNotices,
     },
     progress: (job, text) =>
       progress.push({ job, ...(text !== undefined && { text }) }),
@@ -1056,6 +1071,7 @@ test('active time pauses while waiting and the timeout counts only active time',
 function toolsFixture(
   f: Awaited<ReturnType<typeof hubFixture>>,
   locale: 'en' | 'zh-TW' = 'en',
+  gh?: RunnerGh,
 ) {
   const escalated: {
     category: string;
@@ -1063,6 +1079,7 @@ function toolsFixture(
     ticketQuestion?: number;
   }[] = [];
   const tools = runnerTools({
+    ...(gh && { gh }),
     hub: f.hub,
     isOwner: ({ userId }) => userId === 'owner',
     jobs: f.jobs,
@@ -3777,4 +3794,483 @@ test('a job whose subagents were stopped before they finished says so in its end
   // The chat's end notice has it too.
   await f.until(() => f.woken.length > 0);
   assert.match(f.woken.at(-1)!.text, /Subagents stopped before they finished/u);
+});
+
+// gh credentials of pr jobs (#137) ------------------------------------------
+
+const hostToken = 'gho_hostsecret0123456789';
+
+async function ghFixture(
+  t: TestContext,
+  {
+    share = false,
+    token = hostToken,
+  }: { share?: boolean; token?: null | string } = {},
+) {
+  let gh: RunnerGh;
+  const hostCalls: string[] = [];
+  const dms: { buttons?: OwnerButton[]; text: string }[] = [];
+  const f = await hubFixture(t, {
+    deliveryNote: (job, result) => gh.deliveryNote(job, result),
+    ghToken: (runnerId, request) => gh.jobToken(runnerId, request),
+    notices: {
+      loginPrompt: (runner, prompt) =>
+        void (prompt.tool === 'gh' && gh.prompt(runner, prompt)),
+      loginResult: (runner, result) =>
+        void (result.tool === 'gh' && gh.result(runner, result)),
+      toolsChanged: (runner, before, after) =>
+        void gh.toolsChanged(runner, before, after),
+    },
+  });
+  const config = {
+    locale: 'en',
+    ...(share && { runners: { box: { shareHostGh: true } } }),
+  } as unknown as Config;
+  const make = (startedAt = Date.now()) =>
+    new RunnerGh({
+      config: () => config,
+      hostToken: async () => {
+        hostCalls.push('gh auth token');
+        if (!token) throw new Error('no oauth token found for github.com');
+        return token;
+      },
+      hub: f.hub,
+      log: () => {},
+      notify: async (text, _target, buttons) => {
+        dms.push({ text: plainSetupText(text), ...(buttons && { buttons }) });
+      },
+      redact: (text) => text,
+      startedAt,
+      store: f.store,
+      trace: f.trace,
+    });
+  gh = make();
+  const { call } = toolsFixture(f, 'en', {
+    prepareJob: (runnerId: string, repo: null | string) =>
+      gh.prepareJob(runnerId, repo),
+  } as RunnerGh);
+  const start = async (...items: Record<string, unknown>[]) =>
+    (
+      (await call('job.start', {
+        jobs: items.map((item) => ({
+          label: 'x',
+          prompt: 'y',
+          repo: 'git@github.com:o/r.git',
+          ...item,
+        })),
+      })) as { jobs: (Started & { warning?: string })[] }
+    ).jobs;
+  const online = async (loggedInTools: ('gh' | 'glab')[] = []) => {
+    const runner = await f.connect(await f.register(), {
+      capabilities: { ...capabilities, loggedInTools },
+    });
+    runner.send({
+      type: 'capacity',
+      free: 2,
+      maxJobs: 2,
+      resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+    });
+    return runner;
+  };
+  type Runner = Awaited<ReturnType<typeof online>>;
+  /** Answers the next `login.start` with `done`, or with the error code. */
+  const answerLogin = async (runner: Runner, after: number, error?: string) => {
+    const message = await runner.next('login.start', after);
+    runner.send(
+      error
+        ? {
+            type: 'error',
+            requestId: message.requestId,
+            code: error,
+            message: 'A gh auth login already waits for authorization',
+          }
+        : { type: 'done', requestId: message.requestId },
+    );
+    return message;
+  };
+  /** Ends a job after pushing its branch without a pull request. */
+  const pushedWithoutPr = async (runner: Runner, jobId: string) => {
+    runner.send({
+      type: 'job.started',
+      jobId,
+      seq: 1,
+      branch: f.store.getJob(jobId)!.request!.branch,
+      baseSha: 'base',
+      sessionId: `session-${jobId}`,
+    });
+    const branch = f.store.getJob(jobId)!.request!.branch!;
+    runner.send({
+      type: 'job.result',
+      jobId,
+      seq: 2,
+      status: 'done',
+      summary: 'Pushed; gh is not logged in',
+      branch,
+      baseSha: 'base',
+      headSha: 'head',
+      pushed: true,
+      delivery: {
+        mode: 'pr',
+        ref: branch,
+        sha: 'head',
+        compareUrl: `https://github.com/o/r/compare/main...${branch}`,
+      },
+      commits: [{ sha: 'head', subject: 'fix: it' }],
+      diffstat: { files: 1, insertions: 1, deletions: 0, perFile: [] },
+      testTail: 'ok',
+    });
+    await f.until(() => f.store.getJob(jobId)?.status === 'done');
+  };
+  const loginPrompt = (runner: Runner) =>
+    runner.send({
+      type: 'login.prompt',
+      tool: 'gh',
+      loginId: 'gh-1',
+      needsCode: false,
+      url: 'https://github.com/login/device',
+      userCode: 'ABCD-1234',
+      expiresAt: Date.now() + 15 * 60_000,
+    });
+  const loginResult = (runner: Runner, code?: string) =>
+    runner.send({
+      type: 'login.result',
+      tool: 'gh',
+      loginId: 'gh-1',
+      ok: code === undefined,
+      ...(code && { error: { code, message: code } }),
+    });
+  const count = (runner: Runner, type: GatewayMessage['type']) =>
+    runner.received.filter((message) => message.type === type).length;
+  return {
+    ...f,
+    answerLogin,
+    count,
+    dms,
+    gh: () => gh,
+    hostCalls,
+    loginPrompt,
+    loginResult,
+    online,
+    pushedWithoutPr,
+    restart: (startedAt: number) => {
+      gh = make(startedAt);
+    },
+    start,
+  };
+}
+
+test('with host gh shared, a pr job gets the host token as GH_TOKEN and no device flow, logged in or not', async (t) => {
+  const f = await ghFixture(t, { share: true });
+  const runner = await f.online([]);
+  const [started] = await f.start({ delivery: 'pr' });
+  assert.equal(started!.warning, undefined);
+  const dispatch = await runner.next('job.dispatch');
+  assert.equal(dispatch.ghToken, hostToken);
+  assert.equal(f.count(runner, 'login.start'), 0);
+  // The token stays out of the job record, its progress and the trace.
+  for (const text of [
+    JSON.stringify(f.store.getJob(dispatch.jobId)),
+    JSON.stringify(f.progress),
+    JSON.stringify(f.trace.recent),
+  ])
+    assert.doesNotMatch(text, new RegExp(hostToken, 'u'));
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) => name === 'job.dispatch' && attrs.ghToken === true,
+    ),
+  );
+  // A runner with its own login gets the host token too.
+  const again = await f.connect(await f.register('box'), {
+    capabilities: { ...capabilities, loggedInTools: ['gh'] },
+  });
+  again.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  await f.start({ delivery: 'pr', branch: 'tsugimori/second' });
+  const second = await again.next('job.dispatch');
+  assert.equal(second.ghToken, hostToken);
+  assert.equal(f.count(again, 'login.start'), 0);
+});
+
+test('a reconnecting runner gets the host token again for its kept pr jobs', async (t) => {
+  const f = await ghFixture(t, { share: true });
+  const runner = await f.online([]);
+  await f.start({ delivery: 'pr' });
+  const dispatch = await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: dispatch.jobId,
+    seq: 1,
+    branch: dispatch.branch,
+    baseSha: 'base',
+    sessionId: 's',
+  });
+  await f.until(() => f.store.getJob(dispatch.jobId)?.status === 'running');
+  const token = await f.register('box');
+  const back = await f.connect(token, {
+    capabilities: { ...capabilities, loggedInTools: [] },
+    jobs: [{ jobId: dispatch.jobId, seq: 1, state: 'running' }],
+  });
+  assert.deepEqual(back.welcome.reconcile.keep, [dispatch.jobId]);
+  assert.deepEqual(back.welcome.ghTokens, [
+    { jobId: dispatch.jobId, ghToken: hostToken },
+  ]);
+});
+
+test('host gh is off by default: a new runner gets no host token and uses its own login', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online(['gh']);
+  assert.equal(f.gh().sharesHostGh('box'), false);
+  const [started] = await f.start({ delivery: 'pr' });
+  assert.equal(started!.warning, undefined);
+  const dispatch = await runner.next('job.dispatch');
+  assert.equal(dispatch.ghToken, undefined);
+  // The host's gh is never asked, and the runner's login is left alone.
+  assert.deepEqual(f.hostCalls, []);
+  // `/setup login <runner> gh` never replaces the runner's own login.
+  assert.equal(await f.gh().login('box', 'command'), 'logged_in');
+  assert.equal(f.count(runner, 'login.start'), 0);
+  assert.equal(f.count(runner, 'login.cancel'), 0);
+});
+
+test('a job that is not pr gets no host token even with host gh shared', async (t) => {
+  const f = await ghFixture(t, { share: true });
+  const runner = await f.online([]);
+  await f.start({ delivery: 'branch' });
+  await f.start({ query: true, repo: 'git@github.com:o/q.git' });
+  const branch = await runner.next('job.dispatch');
+  await f.until(() => f.count(runner, 'job.dispatch') === 2);
+  for (const message of runner.received)
+    if (message.type === 'job.dispatch')
+      assert.equal(message.ghToken, undefined, message.jobId);
+  assert.equal(branch.delivery, 'branch');
+  assert.deepEqual(f.hostCalls, []);
+  assert.equal(f.count(runner, 'login.start'), 0);
+});
+
+test('without a host token a logged-in runner gets no GH_TOKEN and no device flow', async (t) => {
+  const f = await ghFixture(t, { share: true, token: null });
+  const runner = await f.online(['gh']);
+  const [started] = await f.start({ delivery: 'pr' });
+  assert.equal(started!.warning, undefined);
+  const dispatch = await runner.next('job.dispatch');
+  assert.equal(dispatch.ghToken, undefined);
+  assert.equal(f.count(runner, 'login.start'), 0);
+  assert.equal(f.count(runner, 'login.cancel'), 0);
+  // The failed lookup is recorded with its error.
+  assert.ok(
+    f.trace.recent.some(
+      ({ name, attrs }) =>
+        name === 'runner.host_gh_token' &&
+        attrs.ok === false &&
+        /no oauth token/u.test(String(attrs.error)),
+    ),
+  );
+});
+
+test('without any gh credential job.start starts one device flow; cancelling releases the lock', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  const first = f.start({ delivery: 'pr' });
+  const login = await f.answerLogin(runner, 0);
+  assert.equal(login.tool, 'gh');
+  assert.equal(login.method, 'login');
+  const [a] = await first;
+  assert.match(a!.warning!, /owner gets a gh login code/u);
+  assert.doesNotMatch(a!.warning!, /[]/u);
+  // A second job.start while the login waits starts none.
+  const [b] = await f.start({ delivery: 'pr', branch: 'tsugimori/b' });
+  assert.match(b!.warning!, /owner gets a gh login code/u);
+  assert.equal(f.count(runner, 'login.start'), 1);
+  // The DM lists the steps, the link and the code, with a cancel button.
+  f.loginPrompt(runner);
+  await f.until(() => f.dms.length === 1);
+  const [prompt] = f.dms;
+  assert.match(
+    prompt!.text,
+    /1\. Open https:\/\/github\.com\/login\/device\n2\. Enter the code ABCD-1234\n3\. Press Authorize/u,
+  );
+  assert.deepEqual(prompt!.buttons, [
+    { label: 'Cancel', args: 'login box gh cancel' },
+  ]);
+  const cancelling = f.gh().cancel('box');
+  const cancel = await runner.next('login.cancel');
+  runner.send({ type: 'done', requestId: cancel.requestId });
+  assert.equal(await cancelling, true);
+  f.loginResult(runner, 'login_cancelled');
+  await f.until(() => f.dms.some(({ text }) => /was cancelled/u.test(text)));
+  // A job that ends after the cancel stops at its branch and is not recorded.
+  await f.pushedWithoutPr(runner, a!.jobId!);
+  // The lock is released: the next job starts a new login.
+  const before = runner.received.length;
+  const third = f.start({ delivery: 'pr', branch: 'tsugimori/c' });
+  await f.answerLogin(runner, before);
+  await third;
+  assert.equal(f.count(runner, 'login.start'), 2);
+  f.loginResult(runner);
+  await f.until(() =>
+    f.dms.some(({ text }) => /is logged in to gh/u.test(text)),
+  );
+  // The cancelled round's job is not continued.
+  assert.equal(f.count(runner, 'pr.find'), 0);
+});
+
+test('a gh auth login the lead started blocks a new device flow; its success continues the round', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  const first = f.start({ delivery: 'pr' });
+  await f.answerLogin(runner, 0, 'login_running');
+  const [job] = await first;
+  assert.match(job!.warning!, /owner gets a gh login code/u);
+  assert.equal(f.dms.length, 0);
+  await f.pushedWithoutPr(runner, job!.jobId!);
+  // The lead's login succeeded: the runner reports gh logged in.
+  runner.send({ type: 'tools', loggedInTools: ['gh'] });
+  const find = await runner.next('pr.find');
+  assert.equal(find.repo, 'o/r');
+  assert.equal(find.branch, f.store.getJob(job!.jobId!)!.request!.branch);
+  runner.send({ type: 'pr.found', requestId: find.requestId, prs: [] });
+  const dispatch = await f.until(() => f.count(runner, 'job.dispatch') === 2);
+  void dispatch;
+  assert.deepEqual(f.hub.capabilities('box')?.loggedInTools, ['gh']);
+});
+
+test('after authorization the gateway continues the jobs that stopped at their branch to open the pull request', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  // A job that ended before this login round is not part of it.
+  const earlier = (
+    await f.start({ delivery: 'pr', branch: 'tsugimori/old' })
+  )[0]!;
+  // (The first job.start starts the round; end this job before it exists.)
+  await f.answerLogin(runner, 0);
+  f.loginPrompt(runner);
+  f.loginResult(runner, 'login_cancelled');
+  await f.until(() => f.dms.some(({ text }) => /was cancelled/u.test(text)));
+  await f.pushedWithoutPr(runner, earlier.jobId!);
+  // The round of this test.
+  const before = runner.received.length;
+  const pending = f.start({ delivery: 'pr', branch: 'tsugimori/new' });
+  await f.answerLogin(runner, before);
+  const [job] = await pending;
+  await f.pushedWithoutPr(runner, job!.jobId!);
+  // The report tells the chat that the gateway continues the job.
+  assert.match(
+    f.store.getJob(job!.jobId!)!.result!.notes!.join(' '),
+    /the gateway continues this job to open the pull request/u,
+  );
+  assert.equal(f.store.getJob(earlier.jobId!)!.result!.notes, undefined);
+  f.loginResult(runner);
+  const find = await runner.next('pr.find');
+  assert.equal(find.branch, 'tsugimori/new');
+  runner.send({ type: 'pr.found', requestId: find.requestId, prs: [] });
+  await f.until(() =>
+    f.dms.some(({ text }) => /Continuing these jobs/u.test(text)),
+  );
+  const continued = runner.received
+    .filter((message) => message.type === 'job.dispatch')
+    .at(-1) as RunnerDispatch;
+  assert.equal(continued.branch, 'tsugimori/new');
+  assert.deepEqual(continued.continue, {
+    branch: 'tsugimori/new',
+    sessionId: `session-${job!.jobId}`,
+  });
+  assert.match(
+    continued.prompt,
+    /open the pull request from `tsugimori\/new`/u,
+  );
+  assert.equal(continued.delivery, 'pr');
+  assert.equal(f.count(runner, 'pr.find'), 1);
+});
+
+test('an expired code offers a new one; a later success continues only that round', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  const pending = f.start({ delivery: 'pr' });
+  await f.answerLogin(runner, 0);
+  const [job] = await pending;
+  f.loginPrompt(runner);
+  f.loginResult(runner, 'login_expired');
+  await f.until(() => f.dms.some(({ text }) => /expired/u.test(text)));
+  const expired = f.dms.find(({ text }) => /expired/u.test(text))!;
+  assert.deepEqual(expired.buttons, [
+    { label: 'New code', args: 'login box gh' },
+  ]);
+  await f.pushedWithoutPr(runner, job!.jobId!);
+  // The button runs `/setup login box gh`: a new device flow, same round.
+  const before = runner.received.length;
+  const again = f.gh().login('box', 'command');
+  await f.answerLogin(runner, before);
+  assert.equal(await again, 'started');
+  f.loginResult(runner);
+  const find = await runner.next('pr.find');
+  runner.send({ type: 'pr.found', requestId: find.requestId, prs: [] });
+  await f.until(() => f.count(runner, 'job.dispatch') === 2);
+  const continued = runner.received
+    .filter((message) => message.type === 'job.dispatch')
+    .at(-1) as RunnerDispatch;
+  assert.equal(continued.continue?.sessionId, `session-${job!.jobId}`);
+});
+
+test('a branch that already has a pull request is skipped with a DM', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  const pending = f.start({ delivery: 'pr' });
+  await f.answerLogin(runner, 0);
+  const [job] = await pending;
+  await f.pushedWithoutPr(runner, job!.jobId!);
+  f.loginResult(runner);
+  const find = await runner.next('pr.find');
+  runner.send({
+    type: 'pr.found',
+    requestId: find.requestId,
+    prs: [{ url: 'https://github.com/o/r/pull/7', state: 'MERGED' }],
+  });
+  await f.until(() =>
+    f.dms.some(({ text }) => /was not continued/u.test(text)),
+  );
+  assert.match(
+    f.dms.find(({ text }) => /was not continued/u.test(text))!.text,
+    /already has a pull request \(merged\): https:\/\/github\.com\/o\/r\/pull\/7/u,
+  );
+  assert.equal(f.count(runner, 'job.dispatch'), 1);
+});
+
+test('after a gateway restart a success lists the jobs it can no longer continue', async (t) => {
+  const f = await ghFixture(t);
+  const runner = await f.online([]);
+  const pending = f.start({ delivery: 'pr' });
+  await f.answerLogin(runner, 0);
+  const [job] = await pending;
+  await f.pushedWithoutPr(runner, job!.jobId!);
+  f.restart(Date.now() + 1000);
+  f.loginResult(runner);
+  await f.until(() => f.dms.some(({ text }) => /restarted/u.test(text)));
+  assert.match(
+    f.dms.find(({ text }) => /restarted/u.test(text))!.text,
+    /https:\/\/github\.com\/o\/r\/compare\/main\.\.\./u,
+  );
+  assert.equal(f.count(runner, 'pr.find'), 0);
+});
+
+test('an older runner gets no gh token and no gh login', async (t) => {
+  const f = await ghFixture(t, { share: true });
+  const runner = await f.connect(await f.register(), {
+    protocol: runnerGhProtocol - 1,
+    capabilities: { ...capabilities, loggedInTools: [] },
+  });
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  await f.start({ delivery: 'pr' });
+  const dispatch = await runner.next('job.dispatch');
+  assert.equal(dispatch.ghToken, undefined);
+  assert.equal(await f.gh().login('box', 'command'), 'needs_update');
+  assert.equal(f.count(runner, 'login.start'), 0);
 });
