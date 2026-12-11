@@ -9,6 +9,7 @@ import { definePlugin, SetupError, ToolFailure } from '@tsugimori/plugin-sdk';
 
 import type { BitwardenOptions, VaultOptions } from './client.ts';
 
+import { bitwardenChecks } from './checks.ts';
 import { Bitwarden, credentialNames, validCredential } from './client.ts';
 import {
   installBitwarden,
@@ -258,6 +259,7 @@ export function createBitwardenPlugin(clientOptions: BitwardenOptions = {}) {
         version: { type: 'string', pattern: versionPattern.source },
       },
     },
+    checks: bitwardenChecks,
     credentialNames: () => credentialNames,
     install: installBitwarden,
     managedRuntimePaths: (workspace) => [runtimePath(workspace)],

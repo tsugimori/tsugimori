@@ -825,7 +825,8 @@ for (const editable of [false, true])
     const platform = fixturePlatform({ editable });
     const registry = new PluginRegistry([
       platform.plugin,
-      { ...bitwarden, install: async () => '2026.11.0' },
+      // The fake install leaves no CLI for the plugin's checks to run.
+      { ...bitwarden, install: async () => '2026.11.0', checks: () => [] },
     ]);
     const options = { server: 'https://vault.example.com' };
     const f = await fixture(
@@ -927,7 +928,8 @@ for (const privatePlatform of ['primary', 'origin'] as const)
     const registry = new PluginRegistry([
       primary.plugin,
       platform.plugin,
-      { ...bitwarden, install: async () => '2026.11.0' },
+      // The fake install leaves no CLI for the plugin's checks to run.
+      { ...bitwarden, install: async () => '2026.11.0', checks: () => [] },
     ]);
     const options = { server: 'https://vault.example.com' };
     const primaryOwner = '7';
@@ -1012,7 +1014,8 @@ test('/cancel in the primary platform DM cancels a secret setup prompt from a gr
   const registry = new PluginRegistry([
     primary.plugin,
     platform.plugin,
-    { ...bitwarden, install: async () => '2026.11.0' },
+    // The fake install leaves no CLI for the plugin's checks to run.
+    { ...bitwarden, install: async () => '2026.11.0', checks: () => [] },
   ]);
   await fixture(
     t,

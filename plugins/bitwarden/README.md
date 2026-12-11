@@ -27,6 +27,8 @@ Setup downloads the standalone open-source CLI from Bitwarden's GitHub releases 
 | Install the managed CLI in an existing workspace | `corepack pnpm exec tsugimori setup <workspace>`           |
 | Update the managed CLI                           | `corepack pnpm exec tsugimori setup <workspace> --upgrade` |
 
+Once setup has recorded a version, `doctor` checks both setup steps: **Bitwarden CLI** runs the managed CLI with `--version`, and **Bitwarden credentials** checks that the API client and master password are saved. The CLI check is a warning when the managed CLI is missing but a `bw` on `PATH` runs, because the vault then falls back to it.
+
 ## Configuration
 
 Setup creates `plugins.bitwarden` in `tsugimori.json`.
