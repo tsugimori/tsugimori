@@ -268,7 +268,7 @@ useHead({
       <span>{{ workspace.name || m.brand }}</span>
       <small v-if="workspace.name">{{ m.brand }}</small>
       <template v-if="current"
-        ><span class="muted" aria-hidden="true">·</span
+        ><span class="shell-sep" aria-hidden="true">·</span
         ><span class="shell-current">{{ current.label(m) }}</span></template
       >
     </span>
