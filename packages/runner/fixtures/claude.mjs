@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A fake `claude -p --output-format stream-json`: the prompt picks the behaviour.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   chmodSync,
@@ -66,11 +66,18 @@ if (prompt.includes('SUPPLEMENT')) {
   } else {
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
     const hook = settings.hooks.PostToolUse[0].hooks[0].command;
-    const call = (input) =>
-      execFileSync('sh', ['-c', hook], {
+    // While no supplement waits, the hook exits without reading its input,
+    // so writing it can fail with EPIPE; like Claude Code, that is not the
+    // hook failing. Anything else, or a non-zero status, is.
+    const call = (input) => {
+      const run = spawnSync('sh', ['-c', hook], {
         input: JSON.stringify(input),
         encoding: 'utf8',
       });
+      if ((run.error && run.error.code !== 'EPIPE') || run.status !== 0)
+        throw new Error(`The hook failed: ${run.stderr}`, { cause: run.error });
+      return run.stdout;
+    };
     let context;
     while (!context) {
       say('Working', true);
