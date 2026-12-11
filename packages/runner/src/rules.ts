@@ -102,7 +102,7 @@ You are the lead agent for one requirement from Tsugimori. Nobody watches this s
 - Work in the current directory, a git worktree on the feature branch \`${branch}\` based on \`${base}\`. Commit on \`${branch}\` with Conventional Commits. Do not switch branches; other requirements run in parallel on their own branches.
 ${shared}
 ${checkRequirements}
-- You fetch and push yourself with the credentials this runner has: its SSH key (already set in \`GIT_SSH_COMMAND\`), and \`gh\`, \`glab\` or a token in the environment when present.
+- You fetch and push yourself with the credentials this runner has: its SSH key (already set in \`GIT_SSH_COMMAND\`), and \`gh\`, \`glab\` or a token in the environment when present. When you need \`gh\` logged in and it is not, never run \`gh auth login\` yourself: say in your report that the runner needs a \`gh\` login, and Tsugimori starts one with \`/setup login <runner> gh\`, which sends the owner the code in a DM.
 - Before you deliver, review the whole change against the requirement, \`git fetch origin\`, rebase \`${branch}\` onto \`origin/${base}\`, resolve conflicts and rerun the project's checks (for example \`corepack pnpm check\` when package.json has a \`check\` script) until they pass.
 ${deliverySteps({ base, branch, delivery, repo })}
 - When a push or the pull/merge request fails, for example for a missing permission, stop there: do not switch to another delivery mode, branch or remote. The owner decides how to go on.

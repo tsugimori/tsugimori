@@ -233,7 +233,12 @@ not check again.
   nothing to wait for ends its turn 1.5 s later.
 - The lead fetches and pushes itself with the runner's credentials: the work key through `GIT_SSH_COMMAND` (behind a
   proxy through the same CONNECT tunnel), and `gh` or `glab` from the image with logins or tokens from `runner.share`
-  and `runner.env`. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH
+  and `runner.env`, or the `gh` login the owner relayed (see [gh login](#gh-login)). A `pr` job that comes with a
+  `ghToken` (the gateway host's `gh` token, on a runner with `shareHostGh` on) gets it as the lead's `GH_TOKEN`. The
+  runner keeps that token in memory only and adds it to its redactor: it is left out of `meta.json`, logs, results and
+  progress, dropped when the job ends, and given again by the gateway in `welcome.ghTokens` for kept jobs after a
+  restart. A lead that needs `gh` logged in never runs `gh auth login` itself; its report says the runner needs a
+  `gh` login. The runner fetches an HTTPS remote of the job's repository anonymously first and over SSH
   (`git@<host>:`) with the work key only when that fails, and records in the job which worked. The lead's git
   environment pushes over SSH with the work key through `url.git@<host>:.pushInsteadOf https://<host>/`, or fetches
   and pushes over SSH through `insteadOf` when fetching needed SSH. The delivery check fetches the same way. Git over SSH, for the runner and the lead, uses `StrictHostKeyChecking=accept-new` with
@@ -362,6 +367,34 @@ shared file on the host. A stored token or API key reports no end. The runner se
 (`agents`) when it changed, checked hourly and after a relayed login. The gateway shows the end in `/runner show` and
 the admin console and reminds the owner before it, with `/setup login <runner>` for a runner's own login; see
 [Login expiry reminders](../../docs/operations.md#login-expiry-reminders).
+
+## gh login
+
+A runner with `gh` installed where jobs run can log `gh` in through the owner's DM (`login.start` with
+`tool: 'gh'`, from `/setup login <runner> gh`). The runner never starts one by itself, also not for a job, and a `gh`
+login from `runner.share` or `runner.env` is left as it is.
+
+- The runner runs `gh auth login --hostname github.com --git-protocol ssh --web --skip-ssh-key` in its backend, with
+  the jobs' environment minus `GH_TOKEN` and `GITHUB_TOKEN`, and relays GitHub's one-time code and
+  `https://github.com/login/device` (`login.prompt` with `needsCode: false`). `gh` then waits until the owner
+  authorizes it and writes its login to the `/root` volume (or the user's `gh` config with `host`). The runner stops
+  `gh` through a PID file, because `podman exec` and `docker exec` do not pass a signal on.
+- The login ends with `login.result` (`tool: 'gh'`): ok when `gh auth status` passes afterwards, else `login_check`;
+  `login_expired` when the 15-minute device code runs out; `login_cancelled` after `login.cancel`; `login_failed`
+  with `gh`'s output, redacted and without the code, for any other failure. The runner logs `runner.gh_login_done` or
+  `runner.gh_login_failed`.
+- One `gh` login runs at a time. A new one is refused with `login_running` while any `gh auth login` runs in the
+  runner's backend or an isolated job's container (found with `pgrep`), such as one a lead started; the runner then
+  checks every 5 seconds until it is gone, for at most the device code's lifetime, and reports the tools.
+- `login.cancel` with no `gh` login running is refused with `no_login`; `login.start` for `gh` with a method other
+  than `login` with `bad_method`, and on a runner without `gh` with `no_gh`.
+
+The runner sends the logged-in tools again (`tools`) when they changed since its `hello`: after each `gh` login ends,
+after a lead's `gh auth login` it watched ends, and hourly.
+
+`pr.find` lists a branch's pull requests in any state with the runner's own `gh` login and the jobs' environment
+(`gh pr list --repo <repo> --head <branch> --state all --json url,state --limit 10`, at most 30 seconds) and answers
+with `pr.found`; a failure is refused with `pr_find_failed` and `gh`'s redacted output.
 
 ## Configuration (`runner.json`)
 

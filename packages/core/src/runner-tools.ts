@@ -21,6 +21,7 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import type { Jobs } from './jobs.ts';
+import type { RunnerGh } from './runner-gh.ts';
 import type { RunnerExecResult, RunnerMessage } from './runner-protocol.ts';
 import type { RunnerRelay } from './runner-relay.ts';
 import type { RunnerHub } from './runners.ts';
@@ -55,6 +56,8 @@ const gitUrl = /^(?:[\w.-]+@[\w.-]+:|[a-z][\w+.-]*:\/\/)\S+$/iu;
 const promptChars = 200_000;
 
 interface Dependencies {
+  /** The `gh` credentials of `pr` jobs on GitHub repositories. */
+  gh?: Pick<RunnerGh, 'prepareJob'>;
   hub: RunnerHub;
   isOwner(principal: PrincipalRef): boolean;
   jobs: Jobs;
@@ -156,11 +159,16 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
   /**
    * Says that a `pr` job will stop after pushing its branch when the runner
    * reports the CLI for the repository's forge (`gh`, `glab`) installed but
-   * not logged in. The text goes to the model only, so catalog code marks
-   * become plain text.
+   * not logged in. On GitHub, `gh.prepareJob` checks the host's token and
+   * starts a `gh` login instead. The text goes to the model only, so catalog
+   * code marks become plain text.
    */
-  const prLoginWarning = (runnerId: string, repo: null | string) => {
+  const prLoginWarning = async (runnerId: string, repo: null | string) => {
     const forge = forgeOf(repo);
+    if (forge === 'github' && deps.gh) {
+      const note = await deps.gh.prepareJob(runnerId, repo);
+      return note && plainSetupText(note);
+    }
     const capabilities = deps.hub.capabilities(runnerId);
     if (!forge || !capabilities) return;
     const tool = forgeTools[forge];
@@ -344,15 +352,15 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
         },
       },
     );
-    const warning =
-      delivery === 'pr' ? prLoginWarning(runnerId, repo) : undefined;
     return {
-      jobId: job.id,
-      status: job.status,
-      ...(branch !== null && { branch }),
-      ...(delivery !== null && { delivery }),
-      ...(job.stateReason && { reason: job.stateReason }),
-      ...(warning && { warning }),
+      result: {
+        jobId: job.id,
+        status: job.status,
+        ...(branch !== null && { branch }),
+        ...(delivery !== null && { delivery }),
+        ...(job.stateReason && { reason: job.stateReason }),
+      },
+      login: delivery === 'pr' ? { runnerId, repo } : undefined,
     };
   };
 
@@ -414,15 +422,26 @@ export function runnerTools(deps: Dependencies): ToolDefinition[] {
             return id === null || id === undefined ? [] : [id];
           }),
         );
-        const results = items.map((item) => {
+        // Every job is stored first, in order; the login checks run after.
+        const started = items.map((item) => {
           try {
             return startOne(task, item);
           } catch (error) {
             if (error instanceof ToolFailure)
-              return { error: describeErrorForModel(error, deps.redact) };
+              return {
+                result: { error: describeErrorForModel(error, deps.redact) },
+                login: undefined,
+              };
             throw error;
           }
         });
+        const results = await Promise.all(
+          started.map(async ({ result, login }) => {
+            const warning =
+              login && (await prLoginWarning(login.runnerId, login.repo));
+            return warning ? { ...result, warning } : result;
+          }),
+        );
         return { jobs: results, note: m().started };
       },
     },

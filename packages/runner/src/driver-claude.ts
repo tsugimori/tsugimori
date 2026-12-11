@@ -275,6 +275,11 @@ export interface DriverDeps {
   hostIdentity(): Promise<GitIdentity>;
   jobsDir: string;
   /**
+   * Variables for this job's lead that live in the runner's memory only,
+   * such as the job's `GH_TOKEN`; never written to `meta.json`.
+   */
+  jobSecrets(jobId: string): Record<string, string>;
+  /**
    * The lead's git environment for the job's repository (`gitEnv`), with
    * `config` added to its command-line configuration.
    */
@@ -547,6 +552,14 @@ export class ClaudeJob {
     return `/tmp/tsugimori-${this.id.slice(0, 8)}`;
   }
 
+  /**
+   * Where the job's lead runs: its own container once an isolated job has
+   * one, otherwise the runner's backend.
+   */
+  get backend(): Backend {
+    return this.#backend;
+  }
+
   /** Whether the runner is preparing, collecting or pushing for this job. */
   get busy() {
     return this.#busy;
@@ -556,6 +569,8 @@ export class ClaudeJob {
     const rest: Partial<RunnerDispatch> = { ...dispatch };
     delete rest.requestId;
     delete rest.type;
+    // Kept in the runner's memory only (`DriverDeps.jobSecrets`).
+    delete rest.ghToken;
     return {
       dispatch: rest as JobMeta['dispatch'],
       state: 'queued',
@@ -747,6 +762,7 @@ export class ClaudeJob {
     };
     return {
       ...this.#deps.env,
+      ...this.#deps.jobSecrets(this.id),
       // The hooks add the co-author and check it before a push; git takes
       // `core.hooksPath` from the command line over the repository's own.
       ...this.#deps.leadGitEnv(

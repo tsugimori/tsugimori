@@ -196,7 +196,7 @@ const messages = {
     },
     addUsage: `Usage: ${c('/setup add')} <agent|platform> <kind> [--id <id>], ${c('/setup add ingress')} [provider] or ${c('/setup add runner')} [here|remote] [--id <id>]. Omit --id to choose a name during setup.`,
     loginUsage: `Usage: ${c('/setup login')} <id|ingress|runner>`,
-    setupUsage: `Usage: ${c('/setup add')}, ${c('/setup login')}, ${c('/setup remove')} or ${c('/setup pair new')}`,
+    setupUsage: `Usage: ${c('/setup add')}, ${c('/setup login')}, ${c('/setup remove')}, ${c('/setup runner <runner> host-gh on|off')} or ${c('/setup pair new')}`,
     allowlisted: 'Chat allowlisted.',
     removedFromAllowlist: 'Chat removed from the allowlist.',
     allowlistOn: 'This chat is on the allowlist.',
@@ -417,6 +417,10 @@ const messages = {
         `[cut: first ${kept} of ${total} bytes]`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `${c(tool)} is not logged in on runner ${c(runner)}, so this job will stop after pushing its branch and will not open a ${tool === 'gh' ? 'pull request' : 'merge request'}.`,
+      ghRoundNote: (runner: string) =>
+        `${c('gh')} is not logged in on runner ${c(runner)}, so no pull request was opened. The owner got a ${c('gh')} login code in the DM; once it is authorized, the gateway continues this job to open the pull request and DMs the owner. Do not ask the owner to open it or to choose another delivery mode.`,
+      prGhLogin: (runner: string) =>
+        `${c('gh')} is not logged in on runner ${c(runner)}. The owner gets a ${c('gh')} login code in the DM (one login per runner). This job stops after pushing its branch; once the owner authorizes, the gateway continues it to open the pull request. Do not ask the owner to open it.`,
       reviewFindingsOpen: (ticket: number, findings: string[]) =>
         `Change jobs of ticket #${ticket} wait until each finding of its requirements review is handled: write a requirements version that names it in handles, or log with ticket.decide one sentence on why you keep it, with handles. Read-only queries are not affected. Open findings:\n${findings.map((line) => `- ${line}`).join('\n')}`,
       escalateNoDirection:
@@ -496,9 +500,59 @@ const messages = {
         `Runner ${c(id)} is logged in to Claude as ${account}.`,
       loginFailed: (id: string, detail: string) =>
         `Runner ${c(id)} could not log in to Claude: ${detail}`,
-      loginUsage: `Usage: ${c('/setup login <runner>')} [login|token|api-key]`,
+      loginUsage: `Usage: ${c('/setup login <runner>')} [login|token|api-key] for Claude, or ${c('/setup login <runner> gh')} and ${c('/setup login <runner> gh cancel')} for the GitHub CLI`,
       loginStarted: (id: string) =>
         `Asked runner ${c(id)} to start a Claude login. The link comes to your DM.`,
+      gh: {
+        started: (id: string) =>
+          `Asked runner ${c(id)} to start a ${c('gh')} login. The code comes to your DM.`,
+        prompt: (id: string, url: string, code: string, minutes: number) =>
+          `Runner ${c(id)} needs a GitHub CLI (${c('gh')}) login.\n1. Open ${url}\n2. Enter the code ${c(code)}\n3. Press Authorize\nThe code is valid for ${minutes} minutes. Jobs that stopped after pushing their branch because of this login continue to open their pull requests once it succeeds.`,
+        cancelButton: 'Cancel',
+        regenerateButton: 'New code',
+        done: (id: string) => `Runner ${c(id)} is logged in to ${c('gh')}.`,
+        failed: (id: string, detail: string) =>
+          `Runner ${c(id)} could not log in to ${c('gh')}: ${detail}`,
+        cancelled: (id: string) =>
+          `The ${c('gh')} login of runner ${c(id)} was cancelled.`,
+        expired: (id: string) =>
+          `The ${c('gh')} login code of runner ${c(id)} expired before it was authorized. Press the button for a new code.`,
+        running: (id: string) =>
+          `A ${c('gh')} login already waits for authorization on runner ${c(id)}. Finish it, or cancel it with ${c(`/setup login ${id} gh cancel`)}.`,
+        noneRunning: (id: string) =>
+          `No ${c('gh')} login runs on runner ${c(id)}.`,
+        cancelSent: (id: string) =>
+          `Asked runner ${c(id)} to cancel its ${c('gh')} login.`,
+        needsUpdate: (id: string) =>
+          `Runner ${c(id)} runs an older version without the ${c('gh')} login. It updates once its jobs have finished; try again after that.`,
+        notInstalled: (id: string) =>
+          `Runner ${c(id)} has no ${c('gh')} installed. Add it with ${c('--tools gh')} when you set the runner up again.`,
+        alreadyLoggedIn: (id: string) =>
+          `Runner ${c(id)} is already logged in to ${c('gh')}.`,
+        offline: (id: string) =>
+          `Runner ${c(id)} is offline. Start the ${c('gh')} login once it is connected.`,
+        continued: (id: string, jobs: string[]) =>
+          `Runner ${c(id)} is logged in to ${c('gh')}. Continuing these jobs to open their pull requests:\n${jobs.join('\n')}`,
+        skipped: (job: string, branch: string, url: string, state: string) =>
+          `Job ${c(job)} was not continued: branch ${c(branch)} already has a pull request (${state.toLowerCase()}): ${url}`,
+        checkFailed: (job: string, detail: string) =>
+          `Job ${c(job)} was not continued, because its pull requests could not be checked: ${detail}`,
+        continueFailed: (job: string, detail: string) =>
+          `Job ${c(job)} could not be continued: ${detail}`,
+        roundLost: (id: string, jobs: string[]) =>
+          `The gateway restarted, so it no longer knows which jobs on runner ${c(id)} waited for this ${c('gh')} login and continues none of them. ${jobs.length ? `These recent ${c('pr')} jobs stopped without a pull request; open one on each page or continue the job:\n${jobs.join('\n')}` : `Find the jobs that stopped without a pull request with ${c('/jobs')}.`}`,
+      },
+      hostGh: {
+        usage: `Usage: ${c('/setup runner <runner> host-gh on|off')}`,
+        status: (id: string, on: boolean) =>
+          `Sharing the gateway host's ${c('gh')} with runner ${c(id)}: ${on ? 'on' : 'off'}.\nWhen on, every ${c('pr')} job of this runner gets the gateway host's ${c('gh')} token as ${c('GH_TOKEN')}, which can act on every repository of that GitHub account. Other jobs never get it.`,
+        changed: (id: string, on: boolean) =>
+          on
+            ? `Runner ${c(id)} now shares the gateway host's ${c('gh')}: its ${c('pr')} jobs get the host's token (access to the whole GitHub account).`
+            : `Runner ${c(id)} no longer shares the gateway host's ${c('gh')}.`,
+        on: 'On',
+        off: 'Off',
+      },
       removed: (id: string, n: number, cleanup: string) =>
         `Runner ${c(id)} removed; ${n} jobs cancelled. On the machine, run:\n${cleanup}`,
       offlineJobs: (id: string, n: number, minutes: number) =>
@@ -1016,7 +1070,7 @@ const messages = {
     },
     addUsage: `用法：${c('/setup add')} <agent|platform> <kind> [--id <id>]、${c('/setup add ingress')} [provider] 或 ${c('/setup add runner')} [here|remote] [--id <id>]。省略 --id 可在設定時選擇名稱。`,
     loginUsage: `用法：${c('/setup login')} <id|ingress|runner>`,
-    setupUsage: `用法：${c('/setup add')}、${c('/setup login')}、${c('/setup remove')} 或 ${c('/setup pair new')}`,
+    setupUsage: `用法：${c('/setup add')}、${c('/setup login')}、${c('/setup remove')}、${c('/setup runner <runner> host-gh on|off')} 或 ${c('/setup pair new')}`,
     allowlisted: '已將此聊天室加入允許清單。',
     removedFromAllowlist: '已將此聊天室移出允許清單。',
     allowlistOn: '此聊天室在允許清單中。',
@@ -1221,6 +1275,10 @@ const messages = {
         `[已截斷：只留前 ${kept} 位元組，共 ${total} 位元組]`,
       prNotLoggedIn: (tool: 'gh' | 'glab', runner: string) =>
         `執行器 ${c(runner)} 上的 ${c(tool)} 未登入，這個工作會停在推送分支，不會開 ${tool === 'gh' ? 'pull request' : 'merge request'}。`,
+      ghRoundNote: (runner: string) =>
+        `執行器 ${c(runner)} 上的 ${c('gh')} 未登入，所以沒有開 pull request。owner 已在私訊收到 ${c('gh')} 登入代碼；授權後 gateway 會接續這個工作開 pull request 並私訊 owner。不要請 owner 自己開，也不要請他改交付模式。`,
+      prGhLogin: (runner: string) =>
+        `執行器 ${c(runner)} 上的 ${c('gh')} 未登入。owner 會在私訊收到 ${c('gh')} 登入代碼（每台執行器一次只有一個登入）。這個工作會先停在推送分支；owner 授權後，gateway 會接續它開 pull request，不用請 owner 自己開。`,
       reviewFindingsOpen: (ticket: number, findings: string[]) =>
         `工單 #${ticket} 的需求審查有項目還沒處理，處理完之前不能派出會改程式的工作：寫一版需求並在 handles 列出處理的項目，或用 ticket.decide 記一句為什麼不改並帶 handles。唯讀查詢不受影響。還沒處理的項目：\n${findings.map((line) => `- ${line}`).join('\n')}`,
       escalateNoDirection:
@@ -1293,9 +1351,57 @@ const messages = {
         `執行器 ${c(id)} 已以 ${account} 登入 Claude。`,
       loginFailed: (id: string, detail: string) =>
         `執行器 ${c(id)} 無法登入 Claude：${detail}`,
-      loginUsage: `用法：${c('/setup login <runner>')} [login|token|api-key]`,
+      loginUsage: `用法：Claude 用 ${c('/setup login <runner>')} [login|token|api-key]；GitHub CLI 用 ${c('/setup login <runner> gh')}，取消用 ${c('/setup login <runner> gh cancel')}`,
       loginStarted: (id: string) =>
         `已請執行器 ${c(id)} 開始 Claude 登入，連結會私訊給你。`,
+      gh: {
+        started: (id: string) =>
+          `已請執行器 ${c(id)} 開始 ${c('gh')} 登入，代碼會私訊給你。`,
+        prompt: (id: string, url: string, code: string, minutes: number) =>
+          `執行器 ${c(id)} 需要登入 GitHub CLI（${c('gh')}）。\n1. 開啟 ${url}\n2. 輸入代碼 ${c(code)}\n3. 按 Authorize\n代碼 ${minutes} 分鐘內有效。因為這次登入而停在推送分支的工作，登入成功後會接著開 pull request。`,
+        cancelButton: '取消',
+        regenerateButton: '重新產生代碼',
+        done: (id: string) => `執行器 ${c(id)} 已登入 ${c('gh')}。`,
+        failed: (id: string, detail: string) =>
+          `執行器 ${c(id)} 無法登入 ${c('gh')}：${detail}`,
+        cancelled: (id: string) => `已取消執行器 ${c(id)} 的 ${c('gh')} 登入。`,
+        expired: (id: string) =>
+          `執行器 ${c(id)} 的 ${c('gh')} 登入代碼在授權前已失效。按下按鈕可重新產生代碼。`,
+        running: (id: string) =>
+          `執行器 ${c(id)} 上已有一個 ${c('gh')} 登入在等授權。請先完成，或用 ${c(`/setup login ${id} gh cancel`)} 取消。`,
+        noneRunning: (id: string) =>
+          `執行器 ${c(id)} 上沒有進行中的 ${c('gh')} 登入。`,
+        cancelSent: (id: string) =>
+          `已請執行器 ${c(id)} 取消 ${c('gh')} 登入。`,
+        needsUpdate: (id: string) =>
+          `執行器 ${c(id)} 的版本較舊，還不能登入 ${c('gh')}。它會在工作結束後自動更新，之後再試一次。`,
+        notInstalled: (id: string) =>
+          `執行器 ${c(id)} 沒有安裝 ${c('gh')}。重新設定執行器時加上 ${c('--tools gh')}。`,
+        alreadyLoggedIn: (id: string) => `執行器 ${c(id)} 已登入 ${c('gh')}。`,
+        offline: (id: string) =>
+          `執行器 ${c(id)} 離線中，等它連線後再開始 ${c('gh')} 登入。`,
+        continued: (id: string, jobs: string[]) =>
+          `執行器 ${c(id)} 已登入 ${c('gh')}，接續以下工作開 pull request：\n${jobs.join('\n')}`,
+        skipped: (job: string, branch: string, url: string, state: string) =>
+          `未接續工作 ${c(job)}：分支 ${c(branch)} 已有 pull request（${state.toLowerCase()}）：${url}`,
+        checkFailed: (job: string, detail: string) =>
+          `未接續工作 ${c(job)}，因為無法查它的 pull request：${detail}`,
+        continueFailed: (job: string, detail: string) =>
+          `無法接續工作 ${c(job)}：${detail}`,
+        roundLost: (id: string, jobs: string[]) =>
+          `gateway 重啟過，已不知道執行器 ${c(id)} 上哪些工作在等這次 ${c('gh')} 登入，所以不會自動接續。${jobs.length ? `以下是最近停在推送分支、沒開 pull request 的 ${c('pr')} 工作，可在各自的頁面開，或接續該工作：\n${jobs.join('\n')}` : `請用 ${c('/jobs')} 找停在推送分支、沒開 pull request 的工作。`}`,
+      },
+      hostGh: {
+        usage: `用法：${c('/setup runner <runner> host-gh on|off')}`,
+        status: (id: string, on: boolean) =>
+          `執行器 ${c(id)} 共用 gateway host 的 ${c('gh')}：${on ? '開' : '關'}。\n打開後，這台執行器每個 ${c('pr')} 交付的工作都會以 ${c('GH_TOKEN')} 帶 gateway host 的 ${c('gh')} token，可操作該 GitHub 帳號下所有 repo。其他工作一律不帶。`,
+        changed: (id: string, on: boolean) =>
+          on
+            ? `執行器 ${c(id)} 已共用 gateway host 的 ${c('gh')}：它的 ${c('pr')} 工作會帶 host 的 token（整個 GitHub 帳號的權限）。`
+            : `執行器 ${c(id)} 已不再共用 gateway host 的 ${c('gh')}。`,
+        on: '開',
+        off: '關',
+      },
       removed: (id: string, n: number, cleanup: string) =>
         `已移除執行器 ${c(id)}，取消 ${n} 個工作。請在該機器執行：\n${cleanup}`,
       offlineJobs: (id: string, n: number, minutes: number) =>

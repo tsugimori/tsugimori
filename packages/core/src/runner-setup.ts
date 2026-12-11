@@ -36,6 +36,11 @@ export interface RunnerSetupContext {
 }
 
 interface Dependencies {
+  /**
+   * Removes a removed runner's settings (`runners.<id>` in tsugimori.json),
+   * so a new runner with the same ID starts with the defaults.
+   */
+  forgetSettings(id: string): Promise<void>;
   /** This host's global git identity, as `git config --global` reads it. */
   hostGitIdentity(): Promise<GitIdentity | undefined>;
   hub: RunnerHub;
@@ -418,6 +423,14 @@ export class RunnerSetup {
       ),
       execute: async () => {
         const { cancelled } = await this.#deps.hub.remove(id);
+        await this.#deps.forgetSettings(id).catch((error: unknown) =>
+          this.#deps.log({
+            level: 'error',
+            event: 'runner.settings_forget_failed',
+            runnerId: id,
+            error: describeError(error),
+          }),
+        );
         return m.removed(
           id,
           cancelled,

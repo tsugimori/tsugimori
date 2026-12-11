@@ -47,6 +47,7 @@ import {
   runnerPaths,
   writeRunnerConfig,
 } from './config.ts';
+import { GhLogin } from './gh-login.ts';
 import { ensureWorkKey, gitEnv, seedKnownHosts } from './git.ts';
 import { ClaudeLogin } from './login.ts';
 import { RunnerLoop } from './loop.ts';
@@ -768,6 +769,27 @@ async function runLoop(
     redactor.add(...Object.values(secrets));
     return { ...env, ...secrets };
   };
+  const checkLoggedInTools = async () => {
+    const values = await jobEnv();
+    return loggedInTools(tools, (script) =>
+      backend.exec(script, { env: values, timeoutMs: 30_000 }),
+    );
+  };
+  // The owner logs `gh` in through the DM; never started by the runner.
+  const ghLogin = tools.includes('gh')
+    ? new GhLogin({
+        backend,
+        env: jobEnv,
+        loggedInTools: checkLoggedInTools,
+        log: (level, event, fields) =>
+          logLine(
+            redactor.redact,
+            level,
+            event,
+            fields as Record<string, unknown>,
+          ),
+      })
+    : undefined;
   const loop: RunnerLoop = new RunnerLoop({
     backend,
     backendErrors: chosen.failures,
@@ -775,12 +797,7 @@ async function runLoop(
     onUpdate: (update) => updater.update(update),
     onWelcome: () => updater.welcomed(),
     jobEnv,
-    loggedInTools: async () => {
-      const values = await jobEnv();
-      return loggedInTools(tools, (script) =>
-        backend.exec(script, { env: values, timeoutMs: 30_000 }),
-      );
-    },
+    loggedInTools: checkLoggedInTools,
     // The lead fetches and pushes itself with the work key; in a container
     // the key and the proxy helper are mounted at these paths.
     leadGitEnv: (remote, gitConfig) =>
@@ -809,6 +826,7 @@ async function runLoop(
     ...(claudeConfigDir && { claudeConfigDir }),
     ...(gatewayHost && { gatewayHost }),
     ...(login && { login }),
+    ...(ghLogin && { ghLogin }),
   });
   const cleanup = runnerCleanupCommands(
     config.gateway.runnerId,

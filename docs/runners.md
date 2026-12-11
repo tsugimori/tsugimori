@@ -375,7 +375,24 @@ the work key; the job records which worked, and the lead fetches the same way. P
 key (`url.<base>.pushInsteadOf`, or `insteadOf` when fetching needed SSH, for the job repository's host in the job's
 git environment). So the work key must be a deploy key, with write access, only of repositories that jobs push to or
 that are private; public repositories, such as a third-party library, can be read without it. The [`gh` and `glab`](#gh-and-glab) installed in the image use the
-logins shared through `runner.share` and tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in `runner.env`. When a push or request is refused, for example because the deploy key cannot push a protected base
+logins shared through `runner.share`, tokens such as `GH_TOKEN` or `GITLAB_TOKEN` set in `runner.env`, and a `gh`
+login made with the [device flow](#gh-login). A `pr` job on a GitHub repository gets its `gh` credential in this
+order:
+
+1. The gateway host's `gh`, only when the owner turned it on for that runner with
+   `/setup runner <runner> host-gh on` (off by default, stored as `runners.<id>.shareHostGh` in `tsugimori.json`;
+   `/setup runner <runner> host-gh` shows the state with on and off buttons). The gateway runs
+   `gh auth token --hostname github.com` as its own user (keyring or `hosts.yml`) and sends the token with that job
+   as its `GH_TOKEN`. The token can act on every repository of that GitHub account. Only `pr` jobs get it; query,
+   `branch` and `direct` jobs never do. The runner keeps it in memory and redacts it: it is not written to the
+   job's `meta.json`, the runner's disk, the job record, logs, progress or the report, and the trace only records
+   whether a token went along. After a runner restart, the gateway sends it again for the runner's kept `pr` jobs.
+   When the lookup fails, the error is traced and the job goes on to the next step. Removing a runner removes its
+   settings, so a new runner with the same ID starts with sharing off.
+2. The runner's own login (`runner.share`, `runner.env` or an earlier device flow). It is never removed or replaced.
+3. Neither: `job.start` starts a [`gh` device flow](#gh-login) for that runner and the owner gets the code in the DM.
+
+When a push or request is refused, for example because the deploy key cannot push a protected base
 branch or no `gh` login exists, the lead stops and reports the full error. The job result carries it, and the gateway
 agent tells the owner, who decides whether to add the permission or to deliver in another mode. When the branch was
 pushed but the pull or merge request could not be opened, the result says that none was opened and gives the page
@@ -395,10 +412,45 @@ Each time the runner connects, it checks whether each installed tool is logged i
 `glab auth status` where jobs run, with the jobs' environment (`runner.env` and `runner.share` apply). Only the exit
 code counts; the output is discarded, so no account or token leaves the check. The result goes to the gateway with the
 tool list in `hello`. A login added later shows once the runner reconnects, for example after
-`systemctl --user restart tsugimori-runner`. When a `pr` job's remote is on GitHub or GitLab and the runner reports
-that host's tool (`gh` or `glab`) installed but not logged in, the `job.start` result says the job will stop after
-pushing its branch and will not open the pull or merge request. The job still starts. A tool that is not installed
-gives no such note, because the lead can still open the request with a token from `runner.env`.
+`systemctl --user restart tsugimori-runner`; a `gh` login made with the [device flow](#gh-login) shows without one,
+because the runner reports its tools again (`tools`) after each `gh` login and hourly. When a `pr` job's remote is on
+GitLab and the runner reports `glab` installed but not logged in, the `job.start` result says the job will stop after
+pushing its branch and will not open the merge request. On GitHub, a runner that shares the gateway host's `gh` with
+a token there gives no note; otherwise, with `gh` installed but not logged in, `job.start` starts a device flow and
+its result says that the job stops after pushing its branch and that the gateway continues it to open the pull
+request once the owner authorizes. The job still starts. A tool that is not installed gives no note and starts no
+login, because the lead can still open the request with a token from `runner.env`.
+
+### gh login
+
+`/setup login <runner> gh` asks the runner for a `gh` device flow, and `/setup login <runner> gh cancel` ends it.
+`job.start` starts the same flow for a `pr` job without a `gh` credential (see [Credentials](#credentials)). The runner
+runs `gh auth login --hostname github.com --git-protocol ssh --web --skip-ssh-key` where jobs run, with
+`BROWSER=false`, reads GitHub's one-time code and `https://github.com/login/device` from its output and relays them.
+The owner's DM lists the steps (open the link, enter the code, press Authorize) with the link, the code and a cancel
+button. The login uses `gh`'s default OAuth scopes, which include `repo`; `--skip-ssh-key` keeps `gh` from adding an
+SSH key, so pushes keep using the work key. The token goes to `gh`'s configuration in the persistent home volume
+(`/root/.config/gh/hosts.yml` in the container), so it survives a container restart; a `host` runner uses its
+user's `~/.config/gh`. A runner that is already logged in is not asked again, so its own login is never replaced.
+
+One login waits per runner. A second `job.start` or `/setup login <runner> gh` while one waits starts none, and
+neither does any `gh auth login` already waiting on the runner, also one a lead started in its job (the runner finds
+it in the process list of its container and of each isolated job's container); the runner reports the tools when
+that one ends. Leads never run `gh auth login` themselves: their rules tell them to say in the report that the
+runner needs a `gh` login. The result goes to the DM: logged in, failed with the full error, cancelled, or the code
+expired (after GitHub's 15 minutes) with a button for a new code, which runs `/setup login <runner> gh`. An older
+runner refuses nothing silently: the gateway says it has to update first.
+
+`pr` jobs without a `gh` credential do not wait: each stops after pushing its branch and reports the compare page.
+The gateway records each such job that ends while the runner's login round lasts. A round starts with the first `gh`
+login the gateway asks for and lasts until a login succeeds or the owner cancels it, so an expired code and a new
+one stay in the same round. When a login succeeds, also one a lead started, the gateway checks each recorded job's
+branch with `gh pr list --head <branch> --state all` on the runner: a branch with a pull request (open, closed or
+merged) is skipped with a DM that names it; otherwise the gateway continues the job (`job.start continue`, same
+session and branch) to open the pull request and finish the delivery its requirement asks for, such as merging, and
+the DM lists the continued jobs. Jobs that ended before the round, and jobs of a cancelled round, are left alone.
+Rounds live in the gateway's memory: after a gateway restart a successful login continues nothing and the DM lists
+the recent `pr` jobs that stopped without a pull request, with their compare pages.
 
 ### SSH host keys
 
@@ -477,7 +529,8 @@ The gateway-host runner shares the gateway's Claude login. Another machine needs
 login, or holds a job for one, the gateway starts a login once and sends the link (or the question for a token) to the
 owner's DM. The owner replies to that message with the code, setup token or API key; the reply is not kept in
 history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one. The
-result goes to the DM, and queued jobs start when it succeeds.
+result goes to the DM, and queued jobs start when it succeeds. `/setup login <runner> gh` is the [`gh` login](#gh-login)
+instead.
 
 With a browser login, the runner also reports the claude.ai account: the `emailAddress` field of Claude Code's
 `.claude.json` (in `CLAUDE_CONFIG_DIR` when it is set, else the home directory; for a shared login, in the shared
