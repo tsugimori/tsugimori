@@ -297,7 +297,7 @@ test('approvals list their stored summary, and older approvals have none', (t) =
   );
 });
 
-test('a schedule approval’s summary is worded when the console reads it, and its reject confirmation leaves out the one-time note', (t) => {
+test('a pending schedule approval’s summary is worded when the console reads it, and an ended one shows the sentence written when it ended', (t) => {
   const { reader, store, task } = setup(t);
   task('asking');
   const now = Date.now();
@@ -338,17 +338,17 @@ test('a schedule approval’s summary is worded when the console reads it, and i
     reader.approvals().approvals.find(({ id }) => id === 'schedule')?.summary,
     approval?.summary,
   );
-  // Once decided it keeps the words it had then, not ones relative to a later day.
+  // Once decided the console shows the sentence written then, with dates.
+  store.setScheduleSummaryWording(() => 'written when it ended');
   store.decideApproval('schedule', {
     decidedAt: now,
     decidedBy: 'owner',
     status: 'denied',
   });
   const decided = setupReaderLater(reader, now + 3 * 86_400_000);
-  assert.equal(
-    decided.find(({ id }) => id === 'schedule')?.summary,
-    approval?.summary,
-  );
+  const ended = decided.find(({ id }) => id === 'schedule');
+  assert.equal(ended?.summary, 'written when it ended');
+  assert.equal(ended?.confirmSummary, undefined);
 });
 
 /** The console's recently decided approvals as read at `at`. */

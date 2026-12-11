@@ -682,6 +682,7 @@ function summaryTime(
   timezone: string,
   locale: Config['locale'],
   now: number,
+  absolute: boolean,
 ) {
   const words = approvalMessages(locale).scheduleSummary;
   const parts = (time: number) =>
@@ -705,9 +706,9 @@ function summaryTime(
     (Date.UTC(due.year, due.month - 1, due.day) -
       Date.UTC(today.year, today.month - 1, today.day)) /
     86_400_000;
-  if (at >= now && days === 0)
+  if (!absolute && at >= now && days === 0)
     return due.hour >= 18 ? words.tonight(clock) : words.today(clock);
-  if (at >= now && days === 1) return words.tomorrow(clock);
+  if (!absolute && at >= now && days === 1) return words.tomorrow(clock);
   const date = new Intl.DateTimeFormat(locale, {
     timeZone: timezone,
     month: locale === 'zh-TW' ? 'long' : 'short',
@@ -726,11 +727,14 @@ function summaryTime(
 export function scheduleSummaryText(
   parts: ScheduleSummaryParts,
   {
+    absolute = false,
     confirm = false,
     locale,
     now,
     timezone,
   }: {
+    /** Dates only, as kept for an ended approval: 「12月10日 18:30」, with the year when it differs from now's. */
+    absolute?: boolean;
     confirm?: boolean;
     locale: Config['locale'];
     now: number;
@@ -740,7 +744,8 @@ export function scheduleSummaryText(
   const m = approvalMessages(locale);
   const words = m.scheduleSummary;
   const { dueAt, place, repeat, until } = parts;
-  const at = (time: number) => summaryTime(time, timezone, locale, now);
+  const at = (time: number) =>
+    summaryTime(time, timezone, locale, now, absolute);
   const where =
     place.kind === 'hidden'
       ? m.privateDestination

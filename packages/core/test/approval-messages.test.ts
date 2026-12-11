@@ -279,6 +279,30 @@ test('a schedule approval is summarized as one sentence of when, where, what and
     assert.equal(when('zh-TW', dueAt, at), chinese);
   }
 
+  // An ended approval keeps dates only, with the year when it differs.
+  for (const [locale, expected] of [
+    ['en', 'Dec 10 at 18:30 in this chat, remind “x” (once)'],
+    ['zh-TW', '12月10日 18:30 在這個聊天室提醒「x」（一次）'],
+  ] as const)
+    assert.equal(
+      scheduleSummaryText(parts({ content: 'x' }), {
+        absolute: true,
+        locale,
+        now,
+        timezone,
+      }),
+      expected,
+    );
+  assert.equal(
+    scheduleSummaryText(parts({ content: 'x' }), {
+      absolute: true,
+      locale: 'en',
+      now: Date.UTC(2027, 0, 5),
+      timezone,
+    }),
+    'Dec 10, 2026 at 18:30 in this chat, remind “x” (once)',
+  );
+
   // The reject confirmation leaves out the one-time note only.
   assert.equal(
     text('zh-TW', once, now, true),

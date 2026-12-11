@@ -523,7 +523,8 @@ export interface ApprovalRecord extends ChatRef {
   status: 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
   /**
    * One sentence of what the approval asks for; null for approvals stored
-   * before summaries and for schedule approvals, which keep `scheduleSummary`.
+   * before summaries and for pending schedule approvals, which keep
+   * `scheduleSummary` until they end and their sentence is written here.
    */
   summary?: string | null;
   taskId: string;
@@ -1672,6 +1673,14 @@ export interface Store {
    */
   setPendingScheduleSummary(id: string, parts: ScheduleSummaryParts): boolean;
   setProjectHead(name: string, head: string): void;
+  /**
+   * Sets how an ended schedule approval's sentence is worded. Whenever a
+   * schedule approval is approved, denied, withdrawn or expired, its summary
+   * is written once in these words, with absolute dates, and kept as is.
+   */
+  setScheduleSummaryWording(
+    word: (parts: ScheduleSummaryParts, endedAt: number) => string,
+  ): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;
   setTicketPlan(ticketId: number, items: readonly TicketPlanItem[]): void;
