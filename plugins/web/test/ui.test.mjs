@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   chatHref,
   chatTasksHref,
+  retriggerConfirm,
   retriggerState,
   taskLanes,
   taskState,
@@ -431,4 +432,38 @@ test('the owner can re-trigger a message that never triggered or whose last task
     { userId: null },
   ])
     assert.equal(retriggerState(message(undefined, extra), []), 'no');
+});
+
+test('the re-trigger confirm states the attachments and the LINE paid push', () => {
+  for (const locale of ['en', 'zh-TW']) {
+    const r = catalogs[locale].chat.write.retrigger;
+    const telegram = retriggerConfirm(r, {
+      allowlisted: true,
+      line: false,
+      sender: 'Ann',
+    });
+    assert.equal(telegram.title, r.confirmTitle);
+    assert.equal(telegram.ok, r.button);
+    assert.equal(telegram.primary, true);
+    const texts = telegram.body.map(({ text }) => text);
+    assert.ok(texts.includes(r.who('Ann')));
+    assert.ok(texts.includes(r.confirmAttachments));
+    assert.ok(!texts.includes(r.confirmLine));
+    assert.ok(!texts.join(' ').includes(r.ownerNote));
+    const line = retriggerConfirm(r, {
+      allowlisted: false,
+      line: true,
+      sender: 'Ann',
+    }).body.map(({ text }) => text);
+    assert.ok(line.includes(r.confirmAttachments));
+    assert.ok(line.includes(r.confirmLine));
+    assert.ok(line.join(' ').includes(r.ownerNote));
+  }
+  assert.match(catalogs.en.chat.write.retrigger.confirmLine, /50 seconds/);
+  assert.match(catalogs.en.chat.write.retrigger.confirmLine, /paid push/);
+  assert.match(catalogs['zh-TW'].chat.write.retrigger.confirmLine, /50 秒/);
+  assert.match(
+    catalogs['zh-TW'].chat.write.retrigger.confirmAttachments,
+    /下載/,
+  );
 });
