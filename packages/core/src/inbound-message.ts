@@ -53,6 +53,8 @@ export function resolveReplyTarget(
   migratedFromChatId = '',
 ): {
   incognitoThreadId?: number;
+  /** The reply quotes a message the bot sent in this chat, as stored. */
+  repliesToBot?: boolean;
   replyTo?: ReplyTarget;
   sensitiveReply?: boolean;
 } {
@@ -95,6 +97,8 @@ export function resolveReplyTarget(
   }
   let target = load(replyId);
   const incognitoThreadId = messageIncognitoThreadId(target);
+  // Platforms such as LINE do not say who sent a quoted message.
+  const repliesToBot = target?.direction === 'outbound' || undefined;
   // A side question or incognito prompt from the platform needs a stored reply target.
   if (
     sensitive(reply.text, target !== undefined) ||
@@ -106,6 +110,7 @@ export function resolveReplyTarget(
   )
     return {
       incognitoThreadId,
+      repliesToBot,
       replyTo: { id: replyId },
       sensitiveReply: true,
     };
@@ -156,6 +161,7 @@ export function resolveReplyTarget(
   }
   return {
     incognitoThreadId,
+    repliesToBot,
     replyTo: { ...immediate, replyChain: chain.reverse() },
     sensitiveReply,
   };

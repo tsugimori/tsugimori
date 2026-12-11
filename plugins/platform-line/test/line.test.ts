@@ -720,11 +720,8 @@ test('one concurrent send can use the latest reply token and quoted bot messages
   await f.waitFor(3);
   const answer = f.events.find(({ messageId }) => messageId === 'answer');
   assert.equal(answer?.replyTo?.id, receipt.messageId);
-  assert.equal(answer?.repliesToBot, true);
-  assert.equal(
-    f.events.find(({ messageId }) => messageId === 'other')?.repliesToBot,
-    false,
-  );
+  // The gateway tells a reply to the bot from its stored outbound messages.
+  for (const event of f.events) assert.equal(event.repliesToBot, undefined);
 });
 
 test('expires reply tokens by source and falls back for an invalid token only', async (t) => {
