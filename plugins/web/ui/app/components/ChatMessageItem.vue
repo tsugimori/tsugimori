@@ -15,7 +15,7 @@ import type { ChatWriteFailure } from '../composables/useChatFeedback.ts';
 import type { ChatMessage } from '../lib/chat.ts';
 
 import { getJson } from '../lib/api.ts';
-import { platformName, taskHref } from '../lib/chat.ts';
+import { platformName, retriggerConfirm, taskHref } from '../lib/chat.ts';
 import { clock } from '../lib/time.ts';
 
 const props = defineProps<{
@@ -56,6 +56,19 @@ const senderName = computed(
   () => props.message.displayName || props.message.userId || '',
 );
 const line = computed(() => props.chat.platform === 'line');
+/** Asks first, stating whose run it is and what may not carry over. */
+function askRetrigger() {
+  if (retriggerBusy.value) return;
+  feedback.ask({
+    ...retriggerConfirm(r.value, {
+      allowlisted: props.chat.allowlisted,
+      line: line.value,
+      sender: senderName.value,
+    }),
+    cancel: m.value.chat.write.cancel,
+    run: () => void runRetrigger(),
+  });
+}
 async function runRetrigger() {
   if (retriggerBusy.value) return;
   sending.value = true;
@@ -238,7 +251,7 @@ async function toggleRaw() {
           :disabled="retriggerBusy"
           :aria-busy="retriggerBusy"
           :title="r.who(senderName)"
-          @click="runRetrigger"
+          @click="askRetrigger"
         >
           <LoaderCircle
             v-if="retriggerBusy"

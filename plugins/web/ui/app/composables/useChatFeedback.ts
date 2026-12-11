@@ -13,6 +13,8 @@ export interface ChatConfirm {
   body: readonly { muted?: boolean; text: string }[];
   cancel: string;
   ok: string;
+  /** Whether the confirm button is a plain primary one, not a red one. */
+  primary?: boolean;
   run(): void;
   title: string;
 }

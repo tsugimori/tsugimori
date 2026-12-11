@@ -309,6 +309,11 @@ const en = {
       failedTask: (id: string) => `Task ${id}`,
       failedNote: 'You can re-trigger it again.',
       refused: 'Not re-triggered',
+      confirmTitle: 'Re-trigger this message?',
+      confirmAttachments:
+        'Its attachments were stored as information only; old files may no longer download from the platform.',
+      confirmLine:
+        'LINE reply tokens expire 50 seconds after the message (the default), so the reply goes out as a paid push and may not quote the original message.',
     },
     composer: {
       as: 'As',
@@ -774,6 +779,10 @@ const zh: ChatMessages = {
       failedTask: (id) => `任務 ${id}`,
       failedNote: '可以再重新觸發一次。',
       refused: '沒有重新觸發',
+      confirmTitle: '重新觸發這則訊息？',
+      confirmAttachments: '附件只存了資訊，舊檔案可能已經無法從平台下載。',
+      confirmLine:
+        'LINE 回覆權杖在訊息送出 50 秒後（預設）失效，回覆會改用付費推播，也可能不會引用原訊息。',
     },
     composer: {
       as: '以',

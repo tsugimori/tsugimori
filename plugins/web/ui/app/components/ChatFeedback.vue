@@ -99,7 +99,8 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
         <button
           ref="okButton"
           type="button"
-          class="chat-btn danger-solid"
+          class="chat-btn"
+          :class="feedback.confirm.value.primary ? 'primary' : 'danger-solid'"
           @click="accept"
         >
           {{ feedback.confirm.value.ok }}

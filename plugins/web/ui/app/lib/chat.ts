@@ -5,6 +5,7 @@ import type {
   ChatRef,
 } from '@tsugimori/plugin-sdk';
 
+import type { ChatMessages } from './i18n-chat.ts';
 import type { Tone } from './status.ts';
 
 export type ChatMessage = AdminConversation['messages'][number];
@@ -193,6 +194,38 @@ export function retriggerState(
   const trigger = message.trigger;
   if (!trigger?.triggered || last?.status === 'failed') return 'ready';
   return trigger.reason === 'manual' ? 'done' : 'no';
+}
+
+/** The re-trigger strings of a console catalog. */
+type RetriggerMessages = ChatMessages['write']['retrigger'];
+
+/**
+ * The confirm dialog before a re-trigger: whose rights the run uses, the
+ * `manual` reason (owner authorized outside the allowlist), that old
+ * attachments may not download, and for LINE the paid push without a quote.
+ */
+export function retriggerConfirm(
+  r: RetriggerMessages,
+  {
+    allowlisted,
+    line,
+    sender,
+  }: { allowlisted: boolean; line: boolean; sender: string },
+) {
+  return {
+    title: r.confirmTitle,
+    ok: r.button,
+    primary: true,
+    body: [
+      { text: r.who(sender) },
+      {
+        text: `${r.reason} manual${allowlisted ? '' : r.ownerNote}${r.end}`,
+        muted: true,
+      },
+      { text: r.confirmAttachments, muted: true },
+      ...(line ? [{ text: r.confirmLine }] : []),
+    ],
+  };
 }
 
 export interface LaneSegment {
