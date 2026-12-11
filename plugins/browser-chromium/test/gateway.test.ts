@@ -6,7 +6,7 @@ import type {
 import type { TestContext } from 'node:test';
 
 import { parseConfig } from '@tsugimori/config';
-import { splitToolResult } from '@tsugimori/plugin-sdk';
+import { renderMarkdown, splitToolResult } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import dns from 'node:dns/promises';
@@ -1070,7 +1070,7 @@ test('web.act uses the previous turn’s tab and records redacted arguments and 
 });
 
 test(
-  'web.handoff sends one localized plain reply and records only the redacted reason',
+  'web.handoff sends one localized reply that links the control URL and records only the redacted reason',
   { timeout: 5_000 },
   async (t) => {
     const controlUrl = 'https://browser.example.com/control_path';
@@ -1199,7 +1199,8 @@ test(
         );
         const notice = await notices.promise;
         assert.equal(front, true);
-        assert.equal(notice.format, undefined);
+        // The reason shows as written and the control URL as an exact link.
+        assert.equal(notice.format, 'markdown');
         assert.equal(notice.chatId, 'room');
         assert.equal(notice.threadId, '7');
         assert.equal(notice.replyTo, 'source');
@@ -1207,10 +1208,19 @@ test(
           locale === 'en'
             ? 'I need you to take over the browser: '
             : '需要你接手瀏覽器：';
+        const shown = renderMarkdown(notice.text, new Map(), false);
         assert.equal(
-          notice.text,
+          shown.text,
           `${prefix}CAPTCHA token=[redacted]\n${controlUrl}`,
         );
+        assert.deepEqual(shown.entities, [
+          {
+            type: 'text_link',
+            offset: shown.text.length - controlUrl.length,
+            length: controlUrl.length,
+            url: controlUrl,
+          },
+        ]);
 
         await owner.setOwner(true);
         const frame = uncheckedFrame(page, 'https://ads.test/frame');

@@ -651,6 +651,18 @@ test('localizes the approval prompt and rollback report in Traditional Chinese',
   );
   assert.ok(lines.includes(`在 GitHub 上比較版本：${compareUrl}`));
   assert.equal(lines.at(-1), '回覆 yes 同意，no 拒絕。');
+  // The card shows the URL as is and links exactly it.
+  const card = f.outbound[0]!;
+  assert.equal(card.approval, true);
+  assert.equal(card.format, undefined);
+  assert.deepEqual(card.entities, [
+    {
+      type: 'text_link',
+      offset: card.text.indexOf(compareUrl),
+      length: compareUrl.length,
+      url: compareUrl,
+    },
+  ]);
   await f.ipc.request('report', {
     approvalId: id,
     report: {
@@ -706,14 +718,19 @@ test('includes text approval instructions and the bootloader installer when need
   await f.configure();
   await f.start({ boot: true, outdated: true });
   assert.equal(f.sent.length, 1);
-  // The installer command is inline code; the rest is escaped Markdown.
-  assert.equal(f.outbound[0]?.format, 'markdown');
-  assert.match(
-    f.sent[0]!.text,
-    /The bootloader changed\\\. Re\\-run the installer\\:\n/,
+  // An approval card is not Markdown: the installer command is a code
+  // entity and the compare URL a link, with the text as written.
+  const card = f.outbound[0]!;
+  assert.equal(card.format, undefined);
+  assert.match(card.text, /The bootloader changed\. Re-run the installer:\n/);
+  assert.ok(!card.text.includes('\\'));
+  const command = card.text.indexOf(`\n${installCommand}\n`) + 1;
+  assert.ok(command > 0);
+  assert.deepEqual(
+    card.entities?.find(({ type }) => type === 'code'),
+    { type: 'code', offset: command, length: installCommand.length },
   );
-  assert.ok(f.sent[0]!.text.includes(`\n\`${installCommand}\``));
-  assert.match(f.sent[0]!.text, /Reply yes to approve or no to deny\\\.$/);
+  assert.match(card.text, /Reply yes to approve or no to deny\.$/);
   assert.equal(f.outbound[0]?.buttons, undefined);
 });
 

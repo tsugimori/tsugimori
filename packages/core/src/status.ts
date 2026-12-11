@@ -7,7 +7,7 @@ import type {
 import type { ScheduleAddress, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
-import { defaultCompactAt } from '@tsugimori/plugin-sdk';
+import { defaultCompactAt, linkPart } from '@tsugimori/plugin-sdk';
 import { scheduleRef } from '@tsugimori/scheduler';
 
 import type { PluginRegistry } from './registry.ts';
@@ -552,7 +552,7 @@ export function statusCard(
       locale === 'zh-TW'
         ? (probe.localized?.[locale]?.detail ?? probe.detail)
         : probe.detail,
-      ingress.probe.baseUrl,
+      ingress.probe.baseUrl && linkPart(ingress.probe.baseUrl),
     ]
       .filter(Boolean)
       .join(separator),
@@ -561,7 +561,10 @@ export function statusCard(
     for (const { name, state, url, reason } of ingress.publications)
       if (state !== 'unconfigured')
         text +=
-          '\n' + [name, state, url, reason].filter(Boolean).join(separator);
+          '\n' +
+          [name, state, url && linkPart(url), reason]
+            .filter(Boolean)
+            .join(separator);
     for (const { title, status, detail, localized } of ingress.checks ?? []) {
       if (status !== 'fail') continue;
       const translation = locale === 'zh-TW' ? localized?.[locale] : undefined;

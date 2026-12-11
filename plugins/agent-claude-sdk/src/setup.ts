@@ -10,6 +10,7 @@ import type {
 import {
   agentHome,
   credentialKey,
+  linkPart,
   setupCode,
   SetupError,
   stageNativeLogin,
@@ -51,7 +52,7 @@ const loginMessages = {
     confirmToken: (current?: string) =>
       `Claude accepted the setup token. Confirm switching ${current ? `from ${current} ` : ''}to the account associated with this token?`,
     unconfirmed: 'The Claude account was not confirmed.',
-    open: (url: string) => `Open this Claude sign-in link: ${url}`,
+    open: (url: string) => `Open this Claude sign-in link: ${linkPart(url)}`,
     code: 'Enter the one-time authorization code shown by Claude.',
     invalidCode: 'Enter the code shown by Claude.',
     incomplete:
@@ -78,7 +79,7 @@ const loginMessages = {
     confirmToken: (current?: string) =>
       `Claude 已接受設定權杖。要確認${current ? `從 ${current} ` : ''}切換至此權杖的帳號嗎？`,
     unconfirmed: 'Claude 帳號尚未確認。',
-    open: (url: string) => `請開啟 Claude 登入連結：${url}`,
+    open: (url: string) => `請開啟 Claude 登入連結：${linkPart(url)}`,
     code: '請輸入 Claude 顯示的一次性授權碼。',
     invalidCode: '請輸入 Claude 顯示的授權碼。',
     incomplete:

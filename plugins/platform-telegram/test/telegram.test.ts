@@ -1146,6 +1146,10 @@ test('Telegram without rich messages sends tables as formatted bullet groups', a
     /^Telegram shows Markdown tables as bullet lists;/u,
   );
   assert.match(adapter.agentGuidance, /\[Name\]\(tg:\/\/user\?id=ID\)/u);
+  assert.match(
+    adapter.agentGuidance,
+    /Write every URL as a Markdown link \[text\]\(URL\) or as <URL>, never as bare text/u,
+  );
   const receipt = await adapter.send(tableReply);
   assert.deepEqual(calls, [
     {

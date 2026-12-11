@@ -1,6 +1,7 @@
 import type { CheckContext, CheckItem, SetupStep } from '@tsugimori/plugin-sdk';
 
 import {
+  linkPart,
   platformHome,
   setupCode,
   SetupError,
@@ -12,7 +13,7 @@ import { credentialStore } from './credentials.ts';
 
 const messages = {
   en: {
-    openCode: (url: string) => `Open ${url} and enter this code:`,
+    openCode: (url: string) => `Open ${linkPart(url)} and enter this code:`,
     switchAccount: (identity: string, existing: string) =>
       `Signed in as ${identity}. Switch Teams Personal from ${existing} to this account?`,
     confirmAccount: (identity: string) =>
@@ -23,7 +24,7 @@ const messages = {
       'The saved Teams Personal login could not be read. Sign in again.',
   },
   'zh-TW': {
-    openCode: (url: string) => `請開啟 ${url} 並輸入以下代碼：`,
+    openCode: (url: string) => `請開啟 ${linkPart(url)} 並輸入以下代碼：`,
     switchAccount: (identity: string, existing: string) =>
       `已登入 ${identity}。要將 Teams 個人版從 ${existing} 改為此帳號嗎？`,
     confirmAccount: (identity: string) =>

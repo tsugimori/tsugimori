@@ -3,6 +3,7 @@ import type { TestContext } from 'node:test';
 
 import {
   chatSetupText,
+  linkPart,
   plainSetupText,
   platformHome,
   SetupError,
@@ -185,10 +186,13 @@ test('setup shows only the verification URL and user code and saves a confirmed 
   assert.equal(chat.format, 'markdown');
   assert.ok(chat.text.includes('`8:live:.cid.fixture`'));
   assert.ok(chat.text.includes('`8:old`'));
-  assert.deepEqual(shown, [
-    'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
-    'Open https://login.microsoft.com/device and enter this code: [FIXTURE]',
-  ]);
+  // The verification URL is marked, so chat links exactly it.
+  const open = `Open ${linkPart('https://login.microsoft.com/device')} and enter this code: [FIXTURE]`;
+  assert.deepEqual(shown, [open, open]);
+  assert.equal(
+    chatSetupText(open).text,
+    'Open <https://login.microsoft.com/device> and enter this code\\: \\[FIXTURE\\]',
+  );
   assert.deepEqual(waits, [5000, 5000, 10000, 5000, 5000, 10000]);
   assert.equal((await stat(home)).mode & 0o777, 0o700);
   assert.equal((await stat(join(home, credentialName))).mode & 0o777, 0o600);

@@ -50,7 +50,7 @@ The adapter defines no settings under `options`.
 
 ### Rich messages
 
-The adapter's agent guidance tells the agent how tables render for the current `richMessages` setting and how to tag a person with a `[Name](tg://user?id=ID)` link.
+The adapter's agent guidance tells the agent how tables render for the current `richMessages` setting and how to tag a person with a `[Name](tg://user?id=ID)` link. It also tells the agent to write every URL as a Markdown link `[text](URL)` or an autolink `<URL>`: Telegram guesses where a bare URL ends and can include the text that follows it, such as full-width punctuation or Chinese text. The adapter sends both forms as a `text_link` entity that covers exactly the link, and leaves a bare URL as text for Telegram to detect. Telegram still detects bare URLs in the rest of a message that has explicit entities, but drops a detected link that overlaps one of them.
 
 With `richMessages: true`, the bot sends native tables to clients that support Telegram rich messages. Clients without that support may show these replies as unsupported. A table reply uses a single rich message. It falls back to bullet groups if it exceeds Telegram's rich message limits or Telegram rejects the send with a bad request.
 

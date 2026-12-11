@@ -8,6 +8,7 @@ import type {
 
 import {
   credentialKey,
+  linkPart,
   setupCode,
   SetupError,
   untilAborted,
@@ -225,11 +226,11 @@ const messages = {
     matched: 'The webhook endpoint configured in LINE matches.',
     disabled: 'The endpoint matches, but “Use webhook” is disabled in LINE.',
     replaced: (previous: string) =>
-      `Replaced the earlier endpoint: ${previous}`,
+      `Replaced the earlier endpoint: ${linkPart(previous)}`,
     saveFailed: 'LINE could not save the webhook endpoint.',
     testFailed: 'The LINE webhook test failed.',
     passed: (url: string) =>
-      `Connected. Webhook URL: ${url} (LINE test passed).`,
+      `Connected. Webhook URL: ${linkPart(url)} (LINE test passed).`,
     reminder: 'Enable “Use webhook” in the LINE Developers Console.',
     saved: (reason: string) =>
       `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/ingress check')} or verify the URL in the LINE Developers Console.`,
@@ -256,10 +257,11 @@ const messages = {
     unknown: '無法從 LINE 讀取已設定的 Webhook 網址。',
     matched: 'LINE 已設定的 Webhook 網址相符。',
     disabled: 'Webhook 網址相符，但 LINE 尚未啟用「Use webhook」。',
-    replaced: (previous: string) => `已取代原本的網址：${previous}`,
+    replaced: (previous: string) => `已取代原本的網址：${linkPart(previous)}`,
     saveFailed: 'LINE 無法儲存 Webhook 網址。',
     testFailed: 'LINE Webhook 測試未通過。',
-    passed: (url: string) => `已接上。Webhook 網址：${url} （LINE 測試通過）`,
+    passed: (url: string) =>
+      `已接上。Webhook 網址：${linkPart(url)} （LINE 測試通過）`,
     reminder: '請在 LINE Developers Console 啟用「Use webhook」。',
     saved: (reason: string) =>
       `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/ingress check')}，或在 LINE Developers Console 驗證網址。`,

@@ -13,7 +13,7 @@ import {
   installCommand,
   updateCommitLimit,
 } from '@tsugimori/launcher/protocol';
-import { setupCode as c } from '@tsugimori/plugin-sdk';
+import { setupCode as c, linkPart } from '@tsugimori/plugin-sdk';
 
 import type { GitIdentity } from './runner-protocol.ts';
 import type { PreviousStop } from './startup-state.ts';
@@ -88,7 +88,7 @@ const messages = {
       noMigrations: 'No database changes.',
       approvalEffect:
         'The new version is built and checked in the background. If you approve, the switch waits until the gateway is idle, then the gateway restarts for a few seconds. If health checks fail, the gateway automatically restores the database and switches back.',
-      compare: (url: string) => `Compare on GitHub: ${url}`,
+      compare: (url: string) => `Compare on GitHub: ${linkPart(url)}`,
       reply: 'Reply yes to approve or no to deny.',
       previouslyFailed: (sha: string) =>
         `Update ${sha} previously failed and is skipped.`,
@@ -140,7 +140,7 @@ const messages = {
         `${c(id)} is an agent. Pairing requires a platform adapter.`,
       owned: (id: string) => `${c(id)} already has an owner.`,
       code: (id: string, code: string, link?: string) =>
-        `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/setup pair ${code}`)}${link ? `\n${link}` : ''}`,
+        `Send this exact line in a direct message to the new bot (${c(id)}) within ${pairingCodeHours} hours:\n${c(`/setup pair ${code}`)}${link ? `\n${linkPart(link)}` : ''}`,
       sentPrivately: 'I sent the pairing code in a direct message.',
       sentToOwner: (id: string) =>
         `I sent the pairing code for ${c(id)} to the owner’s direct message.`,
@@ -493,7 +493,7 @@ const messages = {
         `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}\nLeads push with this key. Delivery ${c('pr')} also needs ${c('gh')}, ${c('glab')} or a token on the runner to open the pull or merge request; ${c('direct')} needs the base branch to accept this key's pushes.`,
       needsIngress: `A remote runner needs the public webhook endpoint. Set up ingress with ${c('/setup add ingress')} first.`,
       loginPrompt: (id: string, url: string, code: string) =>
-        `Runner ${c(id)} needs a Claude login. Open ${url}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
+        `Runner ${c(id)} needs a Claude login. Open ${linkPart(url)}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
       loginSecretPrompt: (id: string, method: string) =>
         `Runner ${c(id)} needs a Claude ${method}. Reply to this message with it; the reply is not kept in history.`,
       loginDone: (id: string, account: string) =>
@@ -688,7 +688,7 @@ const messages = {
     btwFresh: 'Answering in a fresh session without conversation history.',
     noPreviews: 'No open previews.',
     preview: (id: string, url: string, port: number, expires: string) =>
-      `${id} · ${url} · port ${port} · expires ${expires}`,
+      `${id} · ${linkPart(url)} · port ${port} · expires ${expires}`,
     previewCloseUsage: `Usage: ${c('/preview close')} <id>`,
     previewClosed: 'Preview closed.',
     previewMissing: 'No open preview with that ID.',
@@ -974,7 +974,7 @@ const messages = {
       noMigrations: '資料庫沒有變更。',
       approvalEffect:
         '新版本會在背景建置並執行檢查。核准後，系統會等 gateway 閒置才切換版本，gateway 會重新啟動，約需幾秒鐘。若健康檢查沒通過，系統會自動還原資料庫並切回原版本。',
-      compare: (url: string) => `在 GitHub 上比較版本：${url}`,
+      compare: (url: string) => `在 GitHub 上比較版本：${linkPart(url)}`,
       reply: '回覆 yes 同意，no 拒絕。',
       previouslyFailed: (sha: string) => `更新 ${sha} 曾失敗，已略過。`,
       awaitingApproval: (sha: string) => `${sha} 正在等待擁有者核准。`,
@@ -1021,7 +1021,7 @@ const messages = {
         `${c(id)} 是代理程式。只有平台轉接器可以配對。`,
       owned: (id: string) => `${c(id)} 已有主人。`,
       code: (id: string, code: string, link?: string) =>
-        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/setup pair ${code}`)}${link ? `\n${link}` : ''}`,
+        `請在 ${pairingCodeHours} 小時內私訊新的機器人（${c(id)}），傳送以下這一行：\n${c(`/setup pair ${code}`)}${link ? `\n${linkPart(link)}` : ''}`,
       sentPrivately: '配對碼已透過私訊傳送。',
       sentToOwner: (id: string) => `已將 ${c(id)} 的配對碼私訊給主人。`,
       ownerUnavailable: '無法私訊主人。',
@@ -1344,7 +1344,7 @@ const messages = {
         `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}\n主導代理用這把金鑰推送。交付模式 ${c('pr')} 還需要執行器上有 ${c('gh')}、${c('glab')} 或 token 才能開 pull request 或 merge request；${c('direct')} 需要基底分支接受這把金鑰的推送。`,
       needsIngress: `遠端執行器需要公開的 webhook 端點，請先用 ${c('/setup add ingress')} 設定 ingress。`,
       loginPrompt: (id: string, url: string, code: string) =>
-        `執行器 ${c(id)} 需要登入 Claude。請開啟 ${url}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,
+        `執行器 ${c(id)} 需要登入 Claude。請開啟 ${linkPart(url)}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,
       loginSecretPrompt: (id: string, method: string) =>
         `執行器 ${c(id)} 需要 Claude ${method}。請回覆這則訊息貼上，回覆不會留在紀錄中。`,
       loginDone: (id: string, account: string) =>
@@ -1534,7 +1534,7 @@ const messages = {
     btwFresh: '將在不含對話紀錄的新工作階段回答。',
     noPreviews: '目前沒有開啟的預覽。',
     preview: (id: string, url: string, port: number, expires: string) =>
-      `${id} · ${url} · 連接埠 ${port} · 到期時間 ${expires}`,
+      `${id} · ${linkPart(url)} · 連接埠 ${port} · 到期時間 ${expires}`,
     previewCloseUsage: `用法：${c('/preview close')} <id>`,
     previewClosed: '已關閉預覽。',
     previewMissing: '找不到此識別碼對應的開啟中預覽。',
