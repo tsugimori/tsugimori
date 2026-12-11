@@ -28,11 +28,6 @@ const en = {
     closeMenu: 'Close menu',
     runners: 'Runner status',
     runnerTitle: 'Runners',
-    connection: {
-      live: 'Live',
-      reconnecting: 'Reconnecting…',
-      offline: 'Offline',
-    },
   },
   theme: {
     label: 'Color theme',
@@ -1209,7 +1204,6 @@ const zh: Messages = {
     closeMenu: '關閉選單',
     runners: 'Runner 狀態',
     runnerTitle: 'Runner',
-    connection: { live: '即時', reconnecting: '重新連線中…', offline: '離線' },
   },
   theme: { label: '主題', light: '淺', dark: '深', system: '系統' },
   runner: {

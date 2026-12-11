@@ -15,7 +15,7 @@ declare global {
 }
 
 const route = useRoute();
-const { connection, locale, m, now, workspace, zone } = useConsole();
+const { locale, m, now, workspace, zone } = useConsole();
 const runners = useApi<DevelopRunner[]>(() => '/api/runners');
 const theme = ref('system');
 const day = 86_400_000;
@@ -219,11 +219,6 @@ useHead({
       </span>
     </div>
     <span class="shell-spacer" />
-    <span class="shell-live" :class="connection" role="status">
-      <span class="shell-dot" aria-hidden="true" />{{
-        m.nav.connection[connection]
-      }}
-    </span>
     <span v-if="now" class="shell-clock" :title="workspace.timezone">
       {{ zoneName(zone, locale) }} <time>{{ clock(now, zone) }}</time>
     </span>
@@ -273,14 +268,6 @@ useHead({
       >
     </span>
     <span class="shell-spacer" />
-    <span
-      class="shell-live compact"
-      :class="connection"
-      role="status"
-      :title="m.nav.connection[connection]"
-      :aria-label="m.nav.connection[connection]"
-      ><span class="shell-dot" aria-hidden="true"
-    /></span>
     <span v-if="now" class="shell-clock" :title="workspace.timezone">
       {{ zoneName(zone, locale) }} <time>{{ clock(now, zone) }}</time>
     </span>
