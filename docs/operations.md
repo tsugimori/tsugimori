@@ -173,9 +173,47 @@ See the [CLI reference](../packages/cli/README.md) for every command.
 corepack pnpm exec tsugimori doctor [dir] [--json]
 ```
 
-`doctor` checks Node.js, the database path, Git, configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies, and for a failed command its last output lines. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
+`doctor` checks Node.js, the database path, Git, configured listener conflicts, the installer's service and linger, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies, and for a failed command its last output lines. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
 
 At startup, the gateway logs each failed check as an `environment.check` event and disables the affected capabilities where it can. For example, without Git the gateway disables workspace version recording, and a plugin whose checks fail has its tools hidden. Startup failure notices go to the owner like other [owner notices](#owner-notices). `/status` also lists failed checks, and `/status`, `doctor`, and the admin overview show ingress health.
+
+### Installation steps and their checks
+
+`doctor` verifies the result of each installation step, so a host that missed one, such as after a move to a new machine, fails with the missing piece and its fix. Each check lives with the part that performs the step and runs only when that part is in use: a plugin's checks run only when the plugin is enabled, and the service checks only where `install.sh` wrote the unit that starts this workspace's bootloader.
+
+| Step                                         | Performed by                            | Check (`target` · title)                                                                            |
+| -------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Private Node.js runtime                      | `install.sh`                            | `core` · Node.js                                                                                    |
+| Git                                          | `install.sh`, `setup`                   | `core` · Git                                                                                        |
+| User unit `tsugimori.service`, enabled       | `install.sh`                            | `core` · Gateway service                                                                            |
+| Linger for the service user                  | `install.sh`                            | `core` · Linger                                                                                     |
+| Podman                                       | `install.sh`                            | `exec/podman` · Podman, Rootless Podman                                                             |
+| `uidmap` (`shadow-utils` on dnf)             | `install.sh`                            | `exec/podman` · newuidmap                                                                           |
+| `passt`                                      | `install.sh`                            | `exec/podman` · passt                                                                               |
+| Subordinate UID and GID ranges               | `install.sh`                            | `exec/podman` · Subordinate IDs                                                                     |
+| User D-Bus socket                            | `install.sh`                            | `exec/podman` · User D-Bus socket                                                                   |
+| Sandbox base image                           | Gateway, on first use                   | `exec/podman` · Podman base image                                                                   |
+| bubblewrap                                   | `install.sh`, `setup`                   | `exec/local-sandbox` · Bubblewrap, Unprivileged user namespaces                                     |
+| Chromium system libraries and headless shell | `install.sh`, browser setup             | `plugin/browser-chromium` · Chromium headless shell (launches it)                                   |
+| CJK and other fonts                          | `install.sh`, browser setup             | `plugin/browser-chromium` · CJK fonts                                                               |
+| Full Chromium build for logged-in browsing   | Browser setup, startup, and self-update | `plugin/browser-chromium` · Chromium for logged-in browsing, Chromium launch for logged-in browsing |
+| Codex CLI and login                          | Codex agent setup                       | `agent/<id>` · Codex CLI, Codex login                                                               |
+| Claude CLI (bundled) and login               | Claude agent setup                      | `agent/<id>` · Claude Agent SDK bundled CLI, Claude home directory, Claude authentication           |
+| Bitwarden CLI and credentials                | Bitwarden setup                         | `plugin/bitwarden` · Bitwarden CLI, Bitwarden credentials                                           |
+| Xvfb and Selkies                             | Selkies setup                           | `plugin/handoff-selkies` · Xvfb executable, Selkies executable                                      |
+| yt-dlp                                       | yt-dlp setup and startup                | `plugin/yt-dlp` · yt-dlp (a warning, because startup installs it again)                             |
+| Cloudflare token and tunnel                  | Cloudflare setup                        | `ingress` · the Cloudflare token, tunnel, and route checks                                          |
+| Platform tokens and logins                   | Platform setup                          | `platform/<id>` · each platform's token or login check                                              |
+
+Steps without a check, and why:
+
+| Step                                                            | Why `doctor` does not check it                                                                                                                                                  |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Corepack, the app slots, and their build                        | `doctor` runs from the active slot with the private runtime, so it cannot run without them. The [launcher](../packages/launcher/README.md) rolls back a slot whose build fails. |
+| `bootloader.mjs`                                                | The launcher reports a stale bootloader in its startup notice.                                                                                                                  |
+| Gateway-host runner (`runner.json`, `tsugimori-runner.service`) | The runner is a separate role with its own state; `/status` shows whether it is connected and its tool logins.                                                                  |
+| `cloudflared`                                                   | No installer installs it; the ingress check for it warns when it is missing.                                                                                                    |
+| `python3-venv` for Selkies                                      | Only the Selkies install uses it; the Selkies check covers the result.                                                                                                          |
 
 ## Owner notices
 

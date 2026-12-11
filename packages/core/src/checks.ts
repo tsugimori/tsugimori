@@ -22,6 +22,7 @@ import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
 import { describeError } from './errors.ts';
+import { installerChecks } from './installer-checks.ts';
 import {
   contributesToolsOrServices,
   pluginEnabled,
@@ -184,7 +185,11 @@ export class EnvironmentChecks {
       status: item.status as CheckItem['status'],
       target: 'core',
     }));
-    return [...checks, ...listenerConflicts(snapshot.config, registry)];
+    return [
+      ...checks,
+      ...listenerConflicts(snapshot.config, registry),
+      ...(await installerChecks(ctx)),
+    ];
   }
 
   async plugin(
