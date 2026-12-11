@@ -595,3 +595,19 @@ test('the reject confirm states the stored request summary, else ends the senten
 test('approval events reload page data like task events, so a new approval shows while its task runs', () => {
   assert.deepEqual([...reloadEvents].sort(), ['approval', 'reset', 'task']);
 });
+
+test('the job and runner pages show the design’s error boxes, while /develop keeps its #60 panel', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const page = (path) =>
+    readFile(new URL(`../ui/app/pages/${path}`, import.meta.url), 'utf8');
+  for (const path of ['jobs/index.vue', 'runners.vue'])
+    assert.match(await page(path), /<LoadError[^>]*\sdetails-line[\s>]/, path);
+  const job = await page('jobs/[id].vue');
+  assert.match(job, /class="empty job-error"/);
+  assert.doesNotMatch(job, /<LoadError/);
+  for (const path of ['develop/index.vue', 'develop/[id].vue']) {
+    const source = await page(path);
+    assert.match(source, /<ErrorPanel/, path);
+    assert.doesNotMatch(source, /<LoadError/, path);
+  }
+});

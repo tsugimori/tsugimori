@@ -169,7 +169,12 @@ function retry() {
     </div>
 
     <div class="runners-body">
-      <LoadError v-if="error && !ready" :error="error" @retry="retry" />
+      <LoadError
+        v-if="error && !ready"
+        :error="error"
+        details-line
+        @retry="retry"
+      />
       <div
         v-else-if="!ready"
         class="runners-body-list"
