@@ -19,6 +19,7 @@ export default defineNuxtConfig({
     '~/assets/css/main.css',
     '~/assets/css/ops.css',
     '~/assets/css/jobs.css',
+    '~/assets/css/develop.css',
     '~/assets/css/chat.css',
     '~/assets/css/chat-write.css',
     '~/assets/css/generated.css',

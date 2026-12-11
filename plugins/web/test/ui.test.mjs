@@ -24,7 +24,6 @@ import { navEntry } from '../ui/app/lib/nav.ts';
 import { requirementsOpening } from '../ui/app/lib/requirements.ts';
 import {
   deliveryState,
-  jobTone,
   staleMinutes,
   ticketTone,
 } from '../ui/app/lib/status.ts';
@@ -109,11 +108,7 @@ test('statuses map to the design tones', () => {
     ['discussing', 'todo', 'in_progress', 'done', 'deferred', 'dropped'].map(
       ticketTone,
     ),
-    ['wait', 'neutral', 'run', 'ok', 'neutral', 'neutral'],
-  );
-  assert.deepEqual(
-    ['running', 'waiting_input', 'failed', 'done', 'cancelled'].map(jobTone),
-    ['run', 'primary', 'bad', 'ok', 'neutral'],
+    ['primary', 'neutral', 'run', 'ok', 'neutral', 'neutral'],
   );
 });
 
@@ -204,7 +199,7 @@ test('times use the workspace time zone and its name', () => {
   assert.equal(ago(at, at, 'en'), 'just now');
 });
 
-test('the job pages use the #103 tones; the development pages keep theirs', () => {
+test('job states use the #103 tones on every page', () => {
   const statuses = [
     'running',
     'waiting_input',
@@ -220,17 +215,6 @@ test('the job pages use the #103 tones; the development pages keep theirs', () =
     'run',
     'wait',
     'neutral',
-    'warn',
-    'bad',
-    'bad',
-    'bad',
-    'ok',
-    'neutral',
-  ]);
-  assert.deepEqual(statuses.map(jobTone), [
-    'run',
-    'primary',
-    'run',
     'warn',
     'bad',
     'bad',
