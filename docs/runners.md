@@ -26,7 +26,8 @@ loopback-paired runner again under the same ID unless that runner is connected. 
 backend's error and fix and finishes the gateway install; add the runner later in chat.
 
 The owner runs `/setup add runner`. The reply states the steps (name, where it runs, `gh` and `glab`, git identity,
-pairing, deploy key), suggests the ID `runner`, `runner-2`, … and offers two buttons for where it runs. For another
+pairing, deploy key, and, if `gh` is chosen, logging `gh` in after pairing or skipping it), suggests the ID
+`runner`, `runner-2`, … and offers two buttons for where it runs. For another
 machine without `--id`, the suggestion takes over a remote runner that stopped mid-pairing instead: one that never
 connected, is not connected and has no unexpired code. The reply then says so: it replaces that runner and its old
 token stops working, or, when its code was never used, it reuses that ID. Runners on this host, and an explicit
@@ -58,8 +59,16 @@ Typed forms: `/setup add runner here --id <id> --tools <tools> --git <identity>`
 `--git` the reply asks with the buttons. When the runner connects
 for the first time, the owner gets its backend, agent, job limit and the SSH public key to add to the repository as a
 deploy key with write access. Leads push with this key; see [Credentials](#credentials) for what each delivery mode
-needs. Later connections post nothing; `/runner show <id>` shows the key again at any time, also while the runner is
-offline. The key's comment is `tsugimori-runner-<random id>`, so keys from different runners can be told apart. A
+needs. Right after that notice, when the runner has `gh` where jobs run and `gh auth status` fails there, the owner's
+DM asks whether to log `gh` in now, with the buttons **Log in** and **Skip**. **Log in** runs
+`/setup login <runner> gh` (the [device flow](#gh-login)); **Skip** only answers that `/setup login <runner> gh` logs
+it in later, and pairing is complete either way. The gateway does not keep the tool chosen at setup; it reads the
+tools the runner reports in its first `hello`. For a container backend these are the tools installed in its image, so
+the question comes exactly when `gh` was chosen; a `host` runner reports the `gh` found on its `PATH`, so it is asked
+whenever that `gh` exists and is not logged in. A runner already logged in, for example with `GH_TOKEN` in
+`runner.env`, an older runner without the device flow, and later connections get no question. Later connections
+post nothing; `/runner show <id>` shows the key again at any time, also while the runner is offline.
+The key's comment is `tsugimori-runner-<random id>`, so keys from different runners can be told apart. A
 runner whose key file is missing when it connects generates a new key and connects; `/runner show <id>` shows the new
 key, which must replace the old deploy key.
 
@@ -405,7 +414,8 @@ choice is stored as `tools` in `runner.json`. The image installs pinned releases
 SHA-256 list its release publishes. Without an answer, for example when nothing can ask, none is installed and pairing
 says how to add them later: set `"tools": ["gh", "glab"]` (or one) in `runner.json` and restart
 `tsugimori-runner.service`. A changed choice builds a new image and recreates the container. Logins are not part of
-the image: share them with `runner.share` or set tokens in `runner.env`. A runner with the `host` backend uses the
+the image: log `gh` in with the [device flow](#gh-login), which pairing offers, or share logins with `runner.share` or
+set tokens in `runner.env`; `glab` has only the last two. A runner with the `host` backend uses the
 `gh` and `glab` on its `PATH` instead. `/status` lists each runner's tools.
 
 Each time the runner connects, it checks whether each installed tool is logged in by running `gh auth status` and
@@ -431,7 +441,9 @@ The owner's DM lists the steps (open the link, enter the code, press Authorize) 
 button. The login uses `gh`'s default OAuth scopes, which include `repo`; `--skip-ssh-key` keeps `gh` from adding an
 SSH key, so pushes keep using the work key. The token goes to `gh`'s configuration in the persistent home volume
 (`/root/.config/gh/hosts.yml` in the container), so it survives a container restart; a `host` runner uses its
-user's `~/.config/gh`. A runner that is already logged in is not asked again, so its own login is never replaced.
+user's `~/.config/gh`. A runner that is already logged in is not asked again, so its own login is never replaced. A
+cancel takes effect also before the runner has sent the code: a cancel that arrives before `gh` starts keeps it from
+starting, and one after stops it; either way the DM says the login was cancelled at the owner's request.
 
 One login waits per runner. A second `job.start` or `/setup login <runner> gh` while one waits starts none, and
 neither does any `gh auth login` already waiting on the runner, also one a lead started in its job (the runner finds
