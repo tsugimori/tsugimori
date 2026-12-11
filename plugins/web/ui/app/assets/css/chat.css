@@ -143,10 +143,16 @@
   }
 
   /* Chat list */
+  /* Desktop: like the details column, the list sticks below the header and
+     scrolls on its own, so a long conversation never scrolls it away. */
   .chat-list {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    position: sticky;
+    top: calc(var(--chats-top, 0px) + 16px);
+    max-height: calc(100dvh - var(--chats-top, 0px) - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .chat-list-head {
     display: flex;
@@ -963,6 +969,11 @@
     .has-room .chats-title,
     .chats-noselect {
       display: none;
+    }
+    .chat-list {
+      position: static;
+      max-height: none;
+      overflow-y: visible;
     }
     .chats-back {
       display: inline-flex;

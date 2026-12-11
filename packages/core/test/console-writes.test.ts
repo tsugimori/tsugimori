@@ -533,3 +533,42 @@ test('deciding the card of a console member command marks the console card decid
     assert.ok(cards().length > before);
   }
 });
+
+test('a console member command’s approval is announced to the console while its task still runs', async (t) => {
+  const f = await fixture(t, scheduling);
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  await f.platform.emit(inbound('hello', 'hi all', member));
+  await f.gateway.idle();
+  const events: { kind: string; status?: string; taskId?: string }[] = [];
+  const unsubscribe = f.gateway.admin.subscribe((event) => {
+    if (event.kind === 'approval' || event.kind === 'task')
+      events.push({ kind: event.kind, status: event.status });
+  });
+  t.after(unsubscribe);
+  await f.gateway.chatWrites.commandAs({
+    ...chat,
+    userId: 'creator',
+    text: 'new schedule',
+  });
+  await until(t, () => f.store.listPendingApprovals(chat).length === 1);
+  // The pending approval is announced before its task ends.
+  const announced = events.findIndex(
+    ({ kind, status }) => kind === 'approval' && status === 'pending',
+  );
+  assert.notEqual(announced, -1);
+  assert.equal(
+    events
+      .slice(0, announced)
+      .some(
+        ({ kind, status }) =>
+          kind === 'task' && ['completed', 'sent', 'failed'].includes(status!),
+      ),
+    false,
+  );
+  const [approval] = f.store.listPendingApprovals(chat);
+  await f.gateway.chatWrites.decideApproval({
+    id: approval!.id,
+    decision: 'deny',
+  });
+  await f.gateway.idle();
+});

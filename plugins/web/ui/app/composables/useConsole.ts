@@ -1,6 +1,7 @@
 import type { AdminWorkspace } from '@tsugimori/plugin-sdk';
 
 import { getJson } from '../lib/api.ts';
+import { reloadEvents } from '../lib/events.ts';
 import { messages } from '../lib/i18n.ts';
 
 export type Workspace = AdminWorkspace & { role?: 'owner' | 'viewer' };
@@ -8,7 +9,8 @@ export type Workspace = AdminWorkspace & { role?: 'owner' | 'viewer' };
 /**
  * Shared console state: the workspace (locale, time zone, the requester's
  * role), its message catalog, a clock, and a counter that rises with each
- * task event so pages can reload their data.
+ * live event that changes page data (see `reloadEvents`), so pages can
+ * reload it.
  */
 export function useConsole() {
   const workspace = useState<Workspace>('workspace', () => ({
@@ -16,7 +18,7 @@ export function useConsole() {
     timezone: 'UTC',
   }));
   const now = useState<number>('clock', () => 0);
-  const taskEvents = useState<number>('task-events', () => 0);
+  const dataEvents = useState<number>('data-events', () => 0);
   const m = computed(() => messages(workspace.value.locale));
   const owner = computed(() => workspace.value.role === 'owner');
   const locale = computed(() => workspace.value.locale);
@@ -30,7 +32,7 @@ export function useConsole() {
     now,
     owner,
     platform,
-    taskEvents,
+    dataEvents,
     workspace,
     zone,
   };
@@ -38,9 +40,9 @@ export function useConsole() {
 
 let started = false;
 
-/** Starts the clock, loads the workspace and listens for task events, once. */
+/** Starts the clock, loads the workspace and listens for live events, once. */
 export function startConsole() {
-  const { now, taskEvents, workspace } = useConsole();
+  const { dataEvents, now, workspace } = useConsole();
   if (started || import.meta.server) return;
   started = true;
   now.value = Date.now();
@@ -55,8 +57,8 @@ export function startConsole() {
   const source = new EventSource('/api/events');
   // The browser reconnects on its own; a reconnect may have missed events, so
   // it counts as one.
-  for (const kind of ['task', 'reset'])
-    source.addEventListener(kind, () => taskEvents.value++);
+  for (const kind of reloadEvents)
+    source.addEventListener(kind, () => dataEvents.value++);
   // The pending approval count in the navigation follows approval events.
   let timer: ReturnType<typeof setTimeout> | undefined;
   for (const kind of ['approval', 'reset'])
