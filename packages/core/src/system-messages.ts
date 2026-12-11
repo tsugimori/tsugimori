@@ -43,7 +43,8 @@ const messages = {
         `message ${messageId} attachment ${index + 1}`,
       downloadedImage:
         'The downloaded image was not converted for this model because host ffmpeg is missing.',
-      mediaFrames: 'Video frames are unavailable because host ffmpeg is missing.',
+      mediaFrames:
+        'Video frames are unavailable because host ffmpeg is missing.',
       mediaDownload:
         'Host ffmpeg is missing, so this media or range cannot be downloaded.',
       stickerIndex: 'Sticker indexing needs host ffmpeg, which is missing.',

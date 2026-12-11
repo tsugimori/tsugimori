@@ -4508,7 +4508,9 @@ test('send.audio names the missing host ffmpeg in the item error', async (t) => 
       const f = await fixture(
         t,
         async function* (request) {
-          const audio = request.tools.find(({ name }) => name === 'send.audio')!;
+          const audio = request.tools.find(
+            ({ name }) => name === 'send.audio',
+          )!;
           await writeFile(join(request.workdir, 'a.wav'), 'audio');
           error = await audio.run({ items: [{ path: 'a.wav' }] }).then(
             () => 'sent',
