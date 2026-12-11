@@ -15,7 +15,15 @@ import {
 } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
@@ -4484,6 +4492,79 @@ test('send.audio validates sources, encodes voice and music, and records deliver
     JSON.stringify(f.store.taskTrace(task.id)),
     /private-audio/,
   );
+});
+
+test('send.audio names the missing host ffmpeg in the item error', async (t) => {
+  const empty = await mkdtemp(join(tmpdir(), 'tsugimori-no-ffmpeg-'));
+  const path = process.env.PATH;
+  process.env.PATH = empty;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(empty, { recursive: true, force: true });
+  });
+  for (const locale of ['en', 'zh-TW'] as const) {
+    await t.test(locale, async (t) => {
+      let error: string | undefined;
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const audio = request.tools.find(({ name }) => name === 'send.audio')!;
+          await writeFile(join(request.workdir, 'a.wav'), 'audio');
+          error = await audio.run({ items: [{ path: 'a.wav' }] }).then(
+            () => 'sent',
+            (failure: Error) => failure.message,
+          );
+          yield { type: 'text.final', text: 'NO_REPLY: Audio failed' };
+        },
+        true,
+        { locale },
+      );
+      const { platform } = f.platform;
+      platform.capabilities.audio = { maxBytes: 1024, voice: true };
+      platform.sendAudio = async () => assert.fail('Nothing is sent');
+      await f.platform.emit(inbound('audio-source', 'Send the audio'));
+      await f.gateway.idle();
+      assert.equal(
+        error,
+        `${systemMessages(locale).hostPrograms.conversionNeeded('ffmpeg')} — caused by: Host ffmpeg is missing from PATH`,
+      );
+    });
+  }
+});
+
+test('sticker.search notes that new stickers stay unindexed without host ffmpeg', async (t) => {
+  const empty = await mkdtemp(join(tmpdir(), 'tsugimori-no-ffmpeg-'));
+  const path = process.env.PATH;
+  process.env.PATH = empty;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(empty, { recursive: true, force: true });
+  });
+  for (const locale of ['en', 'zh-TW'] as const) {
+    await t.test(locale, async (t) => {
+      let result: unknown;
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const search = request.tools.find(
+            ({ name }) => name === 'sticker.search',
+          )!;
+          result = await search.run({ query: 'happy' });
+          yield { type: 'text.final', text: 'NO_REPLY: Searched' };
+        },
+        true,
+        { locale },
+      );
+      f.platform.platform.capabilities.stickers = true;
+      f.platform.platform.getStickerSet = async () => [];
+      await f.platform.emit(inbound('sticker-source', 'Send a sticker'));
+      await f.gateway.idle();
+      assert.deepEqual(result, {
+        stickers: [],
+        note: systemMessages(locale).hostPrograms.stickerIndex,
+      });
+    });
+  }
 });
 
 const webImageUrl =

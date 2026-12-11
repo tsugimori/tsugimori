@@ -4,7 +4,7 @@ This execution backend uses bubblewrap on Linux to give each chat isolated comma
 
 ## Requirements
 
-- Linux with bubblewrap (`bwrap`).
+- Linux with bubblewrap (`bwrap`), a required [host program](../../docs/operations.md#host-programs). The backend's own **Local sandbox** check reports it.
 - Unprivileged user namespaces. Host namespace policy or AppArmor can block them.
 
 The backend needs no credentials. It does not install packages; for apt and pip package approvals, use the [rootless Podman backend](../exec-podman/README.md).

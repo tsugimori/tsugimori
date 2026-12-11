@@ -37,8 +37,6 @@ const messages = {
         `Not found on PATH. ${required ? 'Required' : 'Optional'}; without it these stop working: ${features.join('; ')}.`,
       doctorHint: (program: string, url?: string) =>
         `Install ${program}${url ? ` (${url})` : ''}, then run tsugimori doctor again.`,
-      sendAudio:
-        'Host ffmpeg is missing, so the audio cannot be converted and sent. Run tsugimori doctor on the gateway host for the install command.',
       imagesNotConverted: (refs: readonly string[]) =>
         `${refs.length === 1 ? 'An image was' : `${refs.length} images were`} not converted because host ffmpeg is missing, so you cannot see ${refs.length === 1 ? 'it' : 'them'}: ${refs.join(', ')}. If the image matters, say so and mention that the gateway host needs ffmpeg.`,
       imageRef: (messageId: string, index: number) =>
@@ -958,8 +956,6 @@ const messages = {
         `PATH 找不到。${required ? '必要' : '選配'}；缺少時無法使用：${features.join('；')}。`,
       doctorHint: (program: string, url?: string) =>
         `請安裝 ${program}${url ? `（${url}）` : ''}，再重新執行 tsugimori doctor。`,
-      sendAudio:
-        '主機缺 ffmpeg，無法轉換並傳送音訊。請在 gateway 主機執行 tsugimori doctor 查看安裝指令。',
       imagesNotConverted: (refs: readonly string[]) =>
         `${refs.length === 1 ? '有 1 張圖片' : `有 ${refs.length} 張圖片`}因為主機缺 ffmpeg 而未轉換，你看不到：${refs.join('、')}。如果圖片內容重要，請說明這點，並提到 gateway 主機需要安裝 ffmpeg。`,
       imageRef: (messageId: string, index: number) =>

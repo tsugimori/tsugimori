@@ -7,6 +7,7 @@ This execution backend runs each chat's commands in rootless Podman containers b
 - Linux, with Podman run as the gateway's unprivileged service user.
 - Working subordinate UID/GID mappings for that user (`/etc/subuid`, `/etc/subgid`).
 - Cgroups that support the configured memory and process limits.
+- Required [host programs](../../docs/operations.md#host-programs): `podman`, `newuidmap` (package `uidmap`, `shadow-utils` on dnf), and `passt`. `doctor` reports each one when this backend is in `exec.kind`.
 
 The installer installs `podman`, `uidmap` (`shadow-utils` on dnf), and `passt` when missing and adds a subordinate ID range (`100000-165535`) for the service user if it has none. When the systemd user manager runs without a user D-Bus socket (`$XDG_RUNTIME_DIR/bus`), which happens when installing Podman brings in `dbus-user-session` after the manager started, the installer starts `dbus.socket` so crun can reach systemd without a new login. The backend uses the systemd cgroup manager when it can reach a systemd user session and cgroupfs otherwise.
 

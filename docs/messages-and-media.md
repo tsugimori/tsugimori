@@ -125,7 +125,7 @@ With either locale, agents are instructed to reply in the sender's language when
 
 Chat context includes attachment metadata and replied-to messages when the platform provides them. Album members are grouped with their message.
 
-- With `ffmpeg` on PATH, supported inbound images reach the model directly from memory, without a file in the workspace.
+- With `ffmpeg` on PATH, supported inbound images reach the model directly from memory, without a file in the workspace. Without it, JPEG and PNG images within the agent's image limits still reach the model as the original file; the agent is told which other images were not converted because host `ffmpeg` is missing. See [Host programs](operations.md#host-programs).
 - `attachment.get` downloads attachments into the current chat workspace. It takes `items`, up to 20 per call, each with a message ID and attachment index from chat history, for example `{ "items": [{ "messageId": "...", "index": 0 }, { "messageId": "...", "index": 1 }] }`. Up to three downloads run at once, and results follow the order of `items`. An item that cannot be downloaded has an `error` instead of a `path`, and the call fails only when every item fails. The task trace records the cause of each failed item as a `tool.item_failed` span. It works on platforms that provide attachment downloads, such as Telegram, LINE, and Teams. On LINE, the LINE content API serves attachments hosted by LINE.
 - Image downloads made with `attachment.get`, and every download in an incognito chat or thread, are removed when the task ends.
 - For LINE stickers and stickers from named Telegram sets, later turns use a cached English description when available. The agent can still load the original image with `attachment.get`.
@@ -162,7 +162,7 @@ Agents find stickers with `sticker.search` and send them with `send.sticker`. Th
 - **Telegram** sticker sets are indexed in the background when someone sends a sticker from a set. The index stores file IDs and descriptions without retaining the image grids.
 - **LINE** searches its bundled official sticker catalog.
 
-Indexing and descriptions need a vision-capable default agent and `ffmpeg` on PATH. The same model describes uncached single stickers after a chat task, so later turns see a description.
+Indexing and descriptions need a vision-capable default agent and `ffmpeg` on PATH. Without `ffmpeg`, `sticker.search` returns what is already indexed with a note that new stickers stay unindexed because host `ffmpeg` is missing. The same model describes uncached single stickers after a chat task, so later turns see a description.
 
 | Key              | Default                                                                                  | Effect                                                 |
 | ---------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------ |

@@ -217,21 +217,23 @@ export async function systemInstallPlan(
       }),
     )
   ).flat();
-  // Doctor also gives commands for every missing declared host program.
+  // Doctor also gives commands for every missing declared host program;
+  // the batched command installs only the required ones.
+  const optional: Package[] = [];
   for (const { hostProgram, id, status, target } of reports)
     if (
       hostProgram &&
       status !== 'ok' &&
       !missing.some((entry) => entry.id === id && entry.target === target)
     )
-      missing.push({
+      (status === 'fail' ? missing : optional).push({
         id,
         target,
         name: hostProgram.debian,
         ...(hostProgram.packages && { packages: hostProgram.packages }),
       });
   const chromium = browser && linux;
-  if (!missing.length && !chromium) return { missing };
+  if (!missing.length && !optional.length && !chromium) return { missing };
   for (const manager of packageManagers) {
     const { executable } = manager;
     if (
@@ -241,9 +243,9 @@ export async function systemInstallPlan(
     )
       continue;
     if (!(await available(ctx, [executable, '--version']))) continue;
-    for (const entry of missing) entry.name = packageName(entry, executable);
+    for (const entry of [...missing, ...optional])
+      entry.name = packageName(entry, executable);
     if (chromium) missing.push(...(await chromiumPackages(ctx, executable)));
-    if (!missing.length) return { missing };
     const sudo = manager.sudo && process.getuid?.() !== 0;
     const program: [string, ...string[]] =
       executable === 'apt-get'
@@ -252,11 +254,7 @@ export async function systemInstallPlan(
     const install: [string, ...string[]] = sudo
       ? ['sudo', ...program, ...manager.install]
       : [...program, ...manager.install];
-    const command: [string, ...string[]] = [
-      ...install,
-      ...missing.map(({ name }) => name),
-    ];
-    for (const entry of missing) {
+    for (const entry of [...missing, ...optional]) {
       const item = reports.find(
         ({ id, target }) => id === entry.id && target === entry.target,
       );
@@ -264,6 +262,11 @@ export async function systemInstallPlan(
       if (item && entry.target !== 'plugin/browser-chromium')
         item.fix = { ...item.fix, command: [...install, entry.name], sudo };
     }
+    if (!missing.length) return { missing };
+    const command: [string, ...string[]] = [
+      ...install,
+      ...missing.map(({ name }) => name),
+    ];
     return { command, missing, sudo };
   }
   if (chromium)

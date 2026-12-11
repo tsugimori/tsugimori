@@ -7,7 +7,7 @@ The Telegram plugin connects Telegram bots to the gateway through Bot API long p
 - A bot token from [@BotFather](https://t.me/BotFather).
 - The owner's numeric Telegram user ID.
 - Outbound HTTPS access to the Bot API. The plugin needs no inbound listener or ingress.
-- `ffmpeg` on PATH for `send.audio`, inbound image previews, and sticker indexing.
+- `ffmpeg` on PATH for `send.audio`, inbound image previews, and sticker indexing. It is a core [host program](../../docs/operations.md#host-programs) that the installer installs and `doctor` checks.
 
 ## Setup
 
