@@ -58,7 +58,7 @@ import {
   usesSignedInBrowser,
 } from '@tsugimori/plugin-sdk';
 import { scheduleReplyStyle } from '@tsugimori/scheduler';
-import { workAdapterId } from '@tsugimori/storage';
+import { isWorkChat } from '@tsugimori/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -5415,8 +5415,7 @@ export class Tasks {
           ? this.#deps.ownerDirectMessage(chat)
           : undefined;
       // A private card from a ticket thread is never posted in that thread.
-      if (workspaceEdit && chat.adapterId === workAdapterId && !ownerTarget)
-        return;
+      if (workspaceEdit && isWorkChat(chat) && !ownerTarget) return;
       const cardAdapter = ownerTarget?.adapter ?? adapter;
       const ownerAddress = ownerTarget?.address;
       const address =

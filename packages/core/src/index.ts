@@ -86,7 +86,7 @@ import {
   Scheduler,
   scheduleRecordTime,
 } from '@tsugimori/scheduler';
-import { workAdapterId } from '@tsugimori/storage';
+import { isWorkChat, workAdapterId } from '@tsugimori/storage';
 import { Tracer } from '@tsugimori/trace';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -1402,7 +1402,7 @@ export class Gateway {
       notifyOwner: (text, category) =>
         this.#notifyOwner(text, category ?? 'plugin.notice'),
       ownerDirectMessage: (chat) =>
-        chat.adapterId === workAdapterId
+        isWorkChat(chat)
           ? this.#tickets.ownerDirect(chat)
           : this.#ownerRoute(chat.adapterId),
       outbound: this.#outbound,
@@ -4668,7 +4668,7 @@ export class Gateway {
   }: Parameters<ChatWriter['setAllowlisted']>[0]): Promise<ChatWriteResult> {
     const { store } = this.#deps;
     const chat = store.resolveChat({ adapterId, chatId });
-    if (!store.getChat(chat) || adapterId === workAdapterId)
+    if (!store.getChat(chat) || isWorkChat(chat))
       return { ok: false, error: 'notFound' };
     const adapter = this.#runtime.getAdapter(adapterId);
     const owner = this.#auth.primaryOwner(adapterId);
@@ -4708,7 +4708,7 @@ export class Gateway {
       stored.direction !== 'inbound' ||
       stored.deleted ||
       isConsoleMessage(stored.messageId) ||
-      adapterId === workAdapterId
+      isWorkChat(chat)
     )
       return { ok: false, error: 'notFound' };
     const refused = retriggerRefusal(store, stored.seq);
@@ -4775,8 +4775,7 @@ export class Gateway {
     const { store } = this.#deps;
     const chat = store.resolveChat({ adapterId, chatId });
     const origin = store.getChat(chat);
-    if (!origin || adapterId === workAdapterId)
-      return { ok: false, error: 'notFound' };
+    if (!origin || isWorkChat(chat)) return { ok: false, error: 'notFound' };
     const owner = this.#auth.isOwner({ adapterId, userId });
     if (
       !owner &&

@@ -1,5 +1,6 @@
 import type {
   AgentRequest,
+  ChatRef,
   InboundMessage,
   RunnerJobResult,
   TaskJobs,
@@ -390,6 +391,50 @@ test('a reply to a ticket message runs in the ticket work chat', async (t) => {
     .map(({ messageId }) => messageId);
   assert.ok(!history.includes(ref('m0')));
   assert.ok(history.includes(ref('m2')));
+});
+
+test('the console lists only platform chats, while the ticket keeps its work chat', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Fix login' });
+  await f.settled();
+  // Opening a ticket still creates its work chat, which holds its conversation.
+  assert.ok(f.store.getChat(work(1)));
+  assert.ok(f.store.getMessage(work(1), ref('m1')));
+  const view = f.gateway.develop.ticket(1, Date.now());
+  assert.ok('ticket' in view);
+  assert.ok(view.ticket.messages.length > 0);
+
+  const listed = (chats: readonly ChatRef[]) =>
+    chats.map(({ adapterId, chatId }) => `${adapterId}/${chatId}`);
+  assert.deepEqual(listed(f.gateway.admin.chats()), [
+    `${chat.adapterId}/${chat.chatId}`,
+  ]);
+  const overview = f.gateway.admin.overview(Date.now());
+  assert.deepEqual(listed(overview.chats), [
+    `${chat.adapterId}/${chat.chatId}`,
+  ]);
+  assert.equal(overview.totals.chats, 1);
+  assert.ok(overview.chats.every(({ platform }) => platform !== workAdapterId));
+  assert.deepEqual(
+    f.gateway.admin.agents(Date.now()).map(({ chats }) => chats),
+    [1],
+  );
+
+  // Console writes still refuse the work chat.
+  const writes = f.gateway.chatWrites;
+  const seq = f.store.getMessage(work(1), ref('m1'))!.seq;
+  assert.deepEqual(
+    await writes.setAllowlisted({ ...work(1), allowlisted: true }),
+    { ok: false, error: 'notFound' },
+  );
+  assert.deepEqual(await writes.retrigger({ ...work(1), seq }), {
+    ok: false,
+    error: 'notFound',
+  });
+  assert.deepEqual(
+    await writes.commandAs({ ...work(1), userId: 'owner', text: '/help' }),
+    { ok: false, error: 'notFound' },
+  );
 });
 
 test('a quoted reply brings only its quote into the ticket work chat turn', async (t) => {

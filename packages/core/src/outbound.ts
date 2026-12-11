@@ -25,7 +25,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
-import { workAdapterId } from '@tsugimori/storage';
+import { isWorkChat } from '@tsugimori/storage';
 
 import type { HookRunner, Logger } from './hooks.ts';
 import type { SessionCommand } from './supplements.ts';
@@ -54,7 +54,7 @@ export function ownerDirectMessage(
   ownerId: string,
 ) {
   // Ticket work chats are conversations about one ticket, not direct messages.
-  if (adapterId === workAdapterId) return;
+  if (isWorkChat({ adapterId })) return;
   const direct = (chatId: string) => {
     const address = store.deliveryAddress({ adapterId, chatId });
     if (address?.kind === 'dm' && address.userId === ownerId) return address;

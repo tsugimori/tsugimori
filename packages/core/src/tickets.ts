@@ -37,7 +37,7 @@ import {
   ToolFailure,
   untilAborted,
 } from '@tsugimori/plugin-sdk';
-import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
+import { isWorkChat, parseMirrorId, workAdapterId } from '@tsugimori/storage';
 
 import type {
   DecisionFinding,
@@ -432,7 +432,7 @@ export function originGrantee(
   chat: ChatRef,
   userId: string,
 ) {
-  if (chat.adapterId !== workAdapterId) return;
+  if (!isWorkChat(chat)) return;
   const principal = originPrincipal({ adapterId: workAdapterId, userId });
   if (!principal) return;
   const origin = chat.chatId === '' ? undefined : originChat(store, chat);
@@ -717,8 +717,7 @@ export class Tickets {
    */
   devMode(chat: ChatRef) {
     const { store } = this.#deps;
-    const target =
-      chat.adapterId === workAdapterId ? this.originChat(chat) : chat;
+    const target = isWorkChat(chat) ? this.originChat(chat) : chat;
     return (
       target !== undefined &&
       store.getChat(store.resolveChat(target))?.devMode === true
@@ -729,7 +728,7 @@ export class Tickets {
   ticketsOf(message: MessageRecord) {
     const ids = new Set<number>();
     if (message.ticketId != null) ids.add(message.ticketId);
-    if (message.adapterId !== workAdapterId)
+    if (!isWorkChat(message))
       for (const mirror of this.#deps.store.ticketMirrors(mirrorId(message))) {
         const id = ticketOfWorkChat(mirror);
         if (id !== undefined && !mirror.deleted) ids.add(id);
@@ -763,7 +762,7 @@ export class Tickets {
 
   /** Whether the conversation is a direct chat with the primary owner on a platform. */
   #ownerChat(chat: ChatRef) {
-    if (chat.adapterId === workAdapterId) return false;
+    if (isWorkChat(chat)) return false;
     const { store, auth } = this.#deps;
     const address = store.deliveryAddress(chat);
     return (
@@ -1059,7 +1058,7 @@ export class Tickets {
    */
   join(origin: MessageRecord, ticketId: number, also = false) {
     const { store } = this.#deps;
-    if (origin.adapterId === workAdapterId) return origin;
+    if (isWorkChat(origin)) return origin;
     const previous = origin.ticketId ?? undefined;
     const id = mirrorId(origin);
     const chat = workChat(ticketId);
@@ -1225,7 +1224,7 @@ export class Tickets {
    * only reach a work chat from its ticket's origin chat.
    */
   scopeForUser(chat: ChatRef, userId: string) {
-    if (chat.adapterId !== workAdapterId || userId === workOwnerId) return;
+    if (!isWorkChat(chat) || userId === workOwnerId) return;
     return this.#mixed(chat) ? this.#originPrefix(chat) : undefined;
   }
 
@@ -1622,7 +1621,7 @@ export class Tickets {
    * must be visible in the chat.
    */
   replyRecorded(taskId: string, chat: ChatRef, seq: number) {
-    if (chat.adapterId === workAdapterId) return;
+    if (isWorkChat(chat)) return;
     const tickets = this.#taskTickets.get(taskId);
     if (!tickets?.size) return;
     const message = this.#deps.store.messageBySeq(seq);
@@ -1686,7 +1685,7 @@ export class Tickets {
   #sender(message: MessageRecord): ReviewMessage['from'] {
     if (message.direction === 'outbound' || message.userId === null)
       return 'agent';
-    if (message.adapterId === workAdapterId)
+    if (isWorkChat(message))
       return message.userId === workOwnerId ? 'owner' : 'member';
     return this.#deps.auth.isOwner({
       adapterId: message.adapterId,
@@ -1855,7 +1854,7 @@ export class Tickets {
       message.userId === null
     )
       return;
-    if (message.adapterId === workAdapterId)
+    if (isWorkChat(message))
       return message.userId === workOwnerId
         ? { id: message.messageId, message }
         : undefined;
@@ -3379,7 +3378,7 @@ export class Tickets {
     const parsed = parseMirrorId(ref);
     const origin: OriginRef | undefined =
       parsed ??
-      (ctx.chat.adapterId === workAdapterId
+      (isWorkChat(ctx.chat)
         ? undefined
         : { ...store.resolveChat(ctx.chat), messageId: ref });
     const message =
@@ -3424,7 +3423,7 @@ export class Tickets {
       false,
     );
     if (!message) return;
-    if (message.adapterId !== workAdapterId) return message;
+    if (!isWorkChat(message)) return message;
     const origin = parseMirrorId(message.messageId);
     return (
       origin && store.getMessage(store.resolveChat(origin), origin.messageId)
@@ -3452,7 +3451,7 @@ export class Tickets {
 
   /** The platform chat a task was triggered from, or its own chat. */
   #triggerChat(ctx: ToolContext): ChatRef {
-    if (ctx.chat.adapterId !== workAdapterId) return ctx.chat;
+    if (!isWorkChat(ctx.chat)) return ctx.chat;
     const source = this.#source(ctx);
     return source
       ? { adapterId: source.adapterId, chatId: source.chatId }

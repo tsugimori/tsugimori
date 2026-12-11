@@ -21,7 +21,7 @@ import type {
 import type { OriginRef, Store, TicketRecord } from '@tsugimori/storage';
 
 import { SendFailure } from '@tsugimori/plugin-sdk';
-import { parseMirrorId, workAdapterId } from '@tsugimori/storage';
+import { isWorkChat, parseMirrorId, workAdapterId } from '@tsugimori/storage';
 import { randomUUID } from 'node:crypto';
 
 import type { Outbound } from './outbound.ts';
@@ -94,8 +94,7 @@ export function workChat(ticketId: number): ChatRef {
 }
 
 export function ticketOfWorkChat(chat: ChatRef) {
-  if (chat.adapterId !== workAdapterId || !/^[1-9]\d*$/u.test(chat.chatId))
-    return;
+  if (!isWorkChat(chat) || !/^[1-9]\d*$/u.test(chat.chatId)) return;
   return Number(chat.chatId);
 }
 

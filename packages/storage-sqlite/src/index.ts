@@ -77,6 +77,7 @@ import {
   finalJobStatuses,
 } from '@tsugimori/plugin-sdk';
 import {
+  isWorkChat,
   parseMirrorId,
   taskTraceLimit,
   workAdapterId,
@@ -1800,6 +1801,15 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  listPlatformChats() {
+    return this.#db
+      .select()
+      .from(chats)
+      .where(ne(chats.adapterId, workAdapterId))
+      .orderBy(chats.adapterId, chats.chatId)
+      .all();
+  }
+
   recentChats(adapterId: string, sinceMs: number, limit: number) {
     return this.#db
       .select({ chatId: messages.chatId })
@@ -1856,7 +1866,9 @@ export class SqliteStore implements Store {
     return this.#db
       .select()
       .from(chats)
-      .where(isNull(chats.migratedToChatId))
+      .where(
+        and(isNull(chats.migratedToChatId), ne(chats.adapterId, workAdapterId)),
+      )
       .orderBy(
         desc(
           sql`max(coalesce((${lastMessageTime}), 0), coalesce((${lastTaskTime}), 0))`,
@@ -3184,7 +3196,7 @@ export class SqliteStore implements Store {
    * the jobs of the work chats whose ticket opened there.
    */
   #linkedJobs(ref: ChatRef) {
-    const work = ref.adapterId === workAdapterId;
+    const work = isWorkChat(ref);
     if (work && !/^[1-9]\d*$/u.test(ref.chatId)) return;
     const ticket = work
       ? and(
@@ -5176,9 +5188,7 @@ export class SqliteStore implements Store {
    */
   #hiddenReply(ref: ChatRef, id: string, quote?: string): ReplyTarget {
     const origin =
-      quote !== undefined && ref.adapterId === workAdapterId
-        ? parseMirrorId(id)
-        : undefined;
+      quote !== undefined && isWorkChat(ref) ? parseMirrorId(id) : undefined;
     if (!origin) return { id };
     // A group that became a supergroup keeps its messages under the old chat ID.
     const chat = this.resolveChat(origin);

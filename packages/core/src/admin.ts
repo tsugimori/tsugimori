@@ -30,7 +30,7 @@ import type {
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
 import { pathId } from '@tsugimori/plugin-sdk';
 import { scheduleRecordTime } from '@tsugimori/scheduler';
-import { taskTraceLimit, workAdapterId } from '@tsugimori/storage';
+import { isWorkChat, taskTraceLimit } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
 
@@ -317,7 +317,7 @@ function taskTickets(
   calls: readonly ToolCallRecord[],
 ) {
   const ids = new Set<number>(store.taskJobTickets(task.id));
-  if (task.adapterId === workAdapterId && /^[1-9]\d*$/.test(task.chatId))
+  if (isWorkChat(task) && /^[1-9]\d*$/.test(task.chatId))
     ids.add(Number(task.chatId));
   const source = store.getMessage(
     task,
@@ -694,7 +694,7 @@ export function adminReader({
       const { agents, timezone } = config();
       const since = startOfDay(now, timezone);
       const chatCounts = new Map<string, number>();
-      for (const chat of store.listChats()) {
+      for (const chat of store.listPlatformChats()) {
         if (chat.migratedToChatId !== null) continue;
         const { agentId } = route(chat, chat);
         if (agentId)
@@ -739,7 +739,7 @@ export function adminReader({
     },
     chats: () => {
       const now = Date.now();
-      return store.listChats().map((chat) => chatDetails(chat, now));
+      return store.listPlatformChats().map((chat) => chatDetails(chat, now));
     },
     pendingApprovals: (now) => store.countPendingApprovals(now),
     overview: (now, agentId) => {
