@@ -7,3 +7,5 @@ plugins/web/ui/.output/
 plugins/web/ui/app/assets/css/generated.css
 packages/core/test/fixtures/tool-list.snapshot.json
 docs/design/
+# Saved X markup; its whitespace is part of the post text the tests read.
+plugins/browser-chromium/test/fixtures/x-web-*.html

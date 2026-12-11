@@ -319,41 +319,53 @@ export function extractThreadsPost(
 /** A post rendered on an X page, with the post it was found in order. */
 export type RenderedXPost = BrowserPost & { links: string[] };
 
-/** Read every X post rendered on the page, in document order. */
+/** X post IDs since November 2010 are Snowflake IDs that carry their time. */
+const snowflakeEpochMs = 1288834974657n;
+const firstSnowflake = 30_000_000_000n;
+
+export function xPostTime(id: string) {
+  const value = BigInt(id);
+  if (value < firstSnowflake) return;
+  return isoTime(Number((value >> 22n) + snowflakeEpochMs) / 1000);
+}
+
+/**
+ * Read every X post rendered on the page, in document order. X ships more
+ * than one web client, so this relies on what every post shows: an article
+ * whose own link is `/<author>/status/<id>`. The post's text, media, and
+ * links are those outside any quoted post, which X renders as a link card
+ * inside the article. A post's time comes from its `<time>` element when it
+ * has one and otherwise from its ID.
+ */
 export async function extractRenderedXPosts(
   page: Pick<Page, 'evaluate'>,
 ): Promise<RenderedXPost[]> {
   const rendered = await page.evaluate(() => {
+    const statusPath = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,22})$/;
     const posts = [];
-    for (const tweet of document.querySelectorAll(
-      'article[data-testid="tweet"]',
-    )) {
+    for (const tweet of document.querySelectorAll('article')) {
+      // A quoted post rendered as an article belongs to its outer post.
+      if (tweet.parentElement?.closest('article')) continue;
       const insideQuote = (element: Element) => {
-        const link = element.closest('div[role="link"]');
-        return link && tweet.contains(link);
+        const card = element.closest('[role="link"], [data-href]');
+        return card !== null && card !== tweet && tweet.contains(card);
       };
-      let id: string | undefined;
-      let time: Element | undefined;
-      for (const node of tweet.querySelectorAll('a[href] time')) {
-        if (insideQuote(node)) continue;
-        const href = node.closest('a')?.getAttribute('href')?.split('?')[0];
-        const match = href && /\/status\/(\d{1,22})$/.exec(href);
-        if (match) {
-          id = match[1];
-          time = node;
+      let own: { author: string; id: string; time?: Element } | undefined;
+      for (const link of tweet.querySelectorAll('a[href]')) {
+        if (insideQuote(link)) continue;
+        const href = link.getAttribute('href')?.split('?')[0] ?? '';
+        const [, author, id] = statusPath.exec(href) ?? [];
+        if (!author || !id) continue;
+        const time = link.querySelector('time') ?? undefined;
+        // The post's own link shows its time; other status links, such as
+        // one in its text, come after it.
+        if (time || link.getAttribute('id')?.endsWith('-time')) {
+          own = { author, id, time };
           break;
         }
+        own ??= { author, id };
       }
-      const user = tweet.querySelector('[data-testid="User-Name"]');
-      const handle = [...(user?.querySelectorAll('a[href]') ?? [])]
-        .map(
-          (link) =>
-            /^\/([a-z\d_]+)$/i.exec(link.getAttribute('href') ?? '')?.[1],
-        )
-        .find(Boolean);
-      const author =
-        handle ?? user?.textContent?.match(/@[a-z\d_]+/i)?.[0]?.slice(1);
-      if (!id || !time || !author) continue;
+      if (!own) continue;
       const media: { kind: 'image' | 'video'; type?: string; url: string }[] = [
         ...tweet.querySelectorAll<HTMLImageElement>(
           'img[src*="pbs.twimg.com/media/"]',
@@ -373,9 +385,18 @@ export async function extractRenderedXPosts(
         for (const source of video.querySelectorAll('source'))
           media.push({ kind: 'video', type: source.type, url: source.src });
       }
-      const text = [
-        ...tweet.querySelectorAll<HTMLElement>('[data-testid="tweetText"]'),
-      ].find((node) => !insideQuote(node));
+      // The text element of each client, most specific first.
+      let text: HTMLElement | undefined;
+      for (const selector of [
+        '[data-testid="tweetText"]',
+        '[id$="-text"]',
+        'div[lang][dir="auto"]',
+      ]) {
+        text = [...tweet.querySelectorAll<HTMLElement>(selector)].find(
+          (node) => !insideQuote(node),
+        );
+        if (text) break;
+      }
       const links = [
         ...(text?.querySelectorAll<HTMLAnchorElement>('a[href]') ?? []),
         ...tweet.querySelectorAll<HTMLAnchorElement>(
@@ -385,19 +406,19 @@ export async function extractRenderedXPosts(
         .filter((link) => !insideQuote(link))
         .map((link) => link.href);
       posts.push({
-        author,
-        id,
+        author: own.author,
+        id: own.id,
         links,
         media,
         text: text?.innerText ?? '',
-        time: time.getAttribute('datetime'),
+        time: own.time?.getAttribute('datetime') ?? null,
       });
     }
     return posts;
   });
   return rendered.flatMap(({ author, id, links, media, text, time }) => {
-    const iso = isoTime(time);
-    if (!iso || (!text && !media.length)) return [];
+    if (!text && !media.length) return [];
+    const iso = isoTime(time) ?? xPostTime(id);
     return [
       {
         author,
@@ -405,7 +426,7 @@ export async function extractRenderedXPosts(
         links: externalLinks(links),
         ...postMedia(media),
         text,
-        time: iso,
+        ...(iso !== undefined && { time: iso }),
       },
     ];
   });

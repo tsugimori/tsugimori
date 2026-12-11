@@ -3,8 +3,9 @@ import { runInNewContext } from 'node:vm';
 
 /**
  * A small DOM for page scripts that the tests run without Chromium. It
- * supports the selectors the post readers use: tags, `[attr]`, `[attr="v"]`
- * and `[attr*="v"]`, the descendant combinator, and comma lists.
+ * supports the selectors the post readers use: tags, `[attr]`, `[attr="v"]`,
+ * `[attr*="v"]`, `[attr^="v"]` and `[attr$="v"]`, the descendant
+ * combinator, and comma lists. Any other selector throws.
  */
 export class FakeElement {
   readonly attributes: Record<string, string>;
@@ -51,6 +52,10 @@ export class FakeElement {
 
   get textContent() {
     return this.innerText;
+  }
+
+  get parentElement(): FakeElement | null {
+    return this.parent ?? null;
   }
 
   get href() {
@@ -134,8 +139,10 @@ export class FakeElement {
 /** The text of every element clicked since the last reset. */
 export const clicked: string[] = [];
 
+type Operator = '=' | '*=' | '^=' | '$=';
+
 interface Simple {
-  attributes: { name: string; op?: '=' | '*='; value?: string }[];
+  attributes: { name: string; op?: Operator; value?: string }[];
   tag?: string;
 }
 
@@ -146,12 +153,15 @@ function selectors(selector: string): Simple[][] {
       .split(/\s+(?![^[]*\])/u)
       .map((compound) => {
         const tag = /^[a-z]+/iu.exec(compound)?.[0];
-        const attributes = [
-          ...compound.matchAll(/\[([\w-]+)(?:(\*?=)"([^"]*)")?\]/gu),
-        ].map(([, name = '', op, value]) => ({
-          name,
-          ...(op && { op: op as '=' | '*=', value }),
-        }));
+        const pattern = /\[([\w-]+)(?:([*^$]?=)"([^"]*)")?\]/gu;
+        if (compound.replace(pattern, '') !== (tag ?? ''))
+          throw new Error(`Unsupported selector: ${compound}`);
+        const attributes = [...compound.matchAll(pattern)].map(
+          ([, name = '', op, value]) => ({
+            name,
+            ...(op && { op: op as Operator, value }),
+          }),
+        );
         return { attributes, ...(tag && { tag: tag.toUpperCase() }) };
       }),
   );
@@ -164,6 +174,8 @@ function matchesSimple(element: FakeElement, simple: Simple) {
     if (actual === undefined) return false;
     if (op === '=') return actual === value;
     if (op === '*=') return actual.includes(value);
+    if (op === '^=') return actual.startsWith(value);
+    if (op === '$=') return actual.endsWith(value);
     return true;
   });
 }
@@ -183,6 +195,89 @@ function matchesChain(
   )
     if (matchesSimple(node, rest.at(-1)!)) rest = rest.slice(0, -1);
   return rest.length === 0;
+}
+
+/** An element parsed from saved markup, whose text keeps document order. */
+class ParsedElement extends FakeElement {
+  readonly content: (FakeElement | string)[] = [];
+
+  override get innerText(): string {
+    if (this.tagName === 'BR') return '\n';
+    return this.content
+      .map((node) => (typeof node === 'string' ? node : node.innerText))
+      .join('');
+  }
+}
+
+const voidElements = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr',
+]);
+
+function decodeEntities(text: string) {
+  return text.replace(
+    /&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));/giu,
+    (_, decimal?: string, hex?: string, name?: string) =>
+      decimal
+        ? String.fromCodePoint(Number(decimal))
+        : hex
+          ? String.fromCodePoint(Number.parseInt(hex, 16))
+          : ({
+              amp: '&',
+              apos: "'",
+              gt: '>',
+              lt: '<',
+              nbsp: '\u00a0',
+              quot: '"',
+            }[name!.toLowerCase()] ?? ''),
+  );
+}
+
+/**
+ * Parse markup that Chromium serialized, such as a saved page, into
+ * FakeElements under a `body` element. It handles quoted attributes, void
+ * elements, comments, and character references, which is what Chromium
+ * writes; scripts and styles must be removed first.
+ */
+export function parseHtml(html: string, base = 'https://x.com/') {
+  const body = new ParsedElement('body', {}, [], base);
+  const open: ParsedElement[] = [body];
+  const token =
+    /<!--[\s\S]*?-->|<\/([a-z][\w-]*)\s*>|<([a-z][\w-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*"[^"]*")?)*)\s*\/?>|[^<]+/giu;
+  for (const [text, close, tag, attributes = ''] of html.matchAll(token)) {
+    const current = open.at(-1)!;
+    if (close) {
+      const index = open.findLastIndex(
+        (element) => element.tagName === close.toUpperCase(),
+      );
+      if (index > 0) open.length = index;
+    } else if (tag) {
+      const values: Record<string, string> = {};
+      for (const [, name = '', value] of attributes.matchAll(
+        /([^\s"'>/=]+)(?:\s*=\s*"([^"]*)")?/gu,
+      ))
+        values[name] = decodeEntities(value ?? '');
+      const element = new ParsedElement(tag, values, [], base);
+      current.append(element);
+      current.content.push(element);
+      if (!voidElements.has(tag.toLowerCase()) && !text.endsWith('/>'))
+        open.push(element);
+    } else if (!text.startsWith('<!--')) {
+      current.content.push(decodeEntities(text));
+    }
+  }
+  return body;
 }
 
 export const h = (

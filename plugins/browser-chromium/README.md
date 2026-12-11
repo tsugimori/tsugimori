@@ -134,6 +134,8 @@ If a configured site shows a login page and has no saved login in a turn that us
 
 When the site is configured, the tool reads with its logged-in profile in a tab of its own: the tab never resumes or parks the chat's tab, and it closes when the read ends. Otherwise it reads anonymously. Within a 25-second budget, it clicks buttons that only reveal more replies or posts (such as "Show more replies"), scrolls, and collects posts from the rendered page and from the JSON the page loads. It clicks nothing else.
 
+On X, a rendered post is an article whose own link is `/<author>/status/<id>`, which every X web client shows; the reader does not depend on class names or test IDs. Text, media, and links come from outside any quoted post, which X renders as a link card inside the article, and a quoted post is not listed on its own. The time comes from the post's `<time>` element when it has one, and otherwise from its ID, since X post IDs carry their creation time.
+
 The result has `identity`, `site`, `kind`, `extraction`, and either `post` and `replies` or `posts`, up to 40 each. Each post has its `id`, `url`, `author`, `time`, `text`, `media` URLs, and `links`; text is untrusted content. The result never includes other page text, such as notifications, messages, or side panels. The posts are what the bot account sees, so its blocks and sensitive-content settings apply. When no post can be read, `extraction` is `extraction-failed` with a `hint`, and `loginRequired: true` when the site asked to sign in.
 
 ## Add and remove sites
