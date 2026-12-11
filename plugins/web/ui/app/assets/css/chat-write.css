@@ -208,6 +208,12 @@
     line-height: 18px;
     color: var(--ok);
   }
+  .chats-composer-ok.is-silent {
+    color: var(--muted);
+  }
+  .chats-composer-ok.is-failed {
+    color: var(--bad);
+  }
 
   /* Toasts: top right on a desktop, bottom of the screen on a phone. */
   .chat-toasts {

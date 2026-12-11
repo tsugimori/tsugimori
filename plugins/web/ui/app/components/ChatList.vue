@@ -7,7 +7,8 @@ import {
   activity,
   chatHref,
   chatKey,
-  matchesSearch,
+  chatPage,
+  chatPageSize,
   platformName,
 } from '../lib/chat.ts';
 import { ago } from '../lib/time.ts';
@@ -19,9 +20,16 @@ const props = defineProps<{
 }>();
 const { locale, m, now } = useConsole();
 const query = ref('');
-const shown = computed(() =>
-  (props.chats ?? []).filter((chat) => matchesSearch(chat, query.value)),
+/** The design's paging: eight chats at first and eight more on request. */
+const limit = ref(chatPageSize);
+const page = computed(() =>
+  chatPage(props.chats ?? [], {
+    limit: limit.value,
+    query: query.value,
+    selected: props.selected,
+  }),
 );
+const shown = computed(() => page.value.shown);
 const titles = computed(() => ({
   fresh: m.value.chat.list.fresh,
   today: m.value.chat.list.today,
@@ -51,7 +59,7 @@ function preview(chat: AdminChat) {
       <div class="row small muted">
         <span>{{ m.chat.list.sort }}</span>
         <span class="grow" />
-        <span v-if="!loading">{{ m.chat.list.count(shown.length) }}</span>
+        <span v-if="!loading">{{ m.chat.list.count(page.total) }}</span>
       </div>
     </div>
     <div v-if="loading && !chats" role="status" :aria-label="m.loading">
@@ -101,11 +109,21 @@ function preview(chat: AdminChat) {
         </span>
       </NuxtLink>
       <div class="chat-list-foot small muted">
-        {{
-          shown.length || !query
-            ? m.chat.list.all(shown.length)
-            : m.chat.list.noMatch
-        }}
+        <button
+          v-if="page.rest"
+          type="button"
+          class="chat-btn"
+          @click="limit += chatPageSize"
+        >
+          {{ m.chat.list.more(page.rest) }}
+        </button>
+        <span>{{
+          !page.total && query
+            ? m.chat.list.noMatch
+            : page.rest
+              ? m.chat.list.some(shown.length, page.total)
+              : m.chat.list.all(page.total)
+        }}</span>
       </div>
     </template>
   </aside>

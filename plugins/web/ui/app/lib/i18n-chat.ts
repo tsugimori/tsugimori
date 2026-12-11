@@ -1,5 +1,7 @@
 import type { TriggerReason } from '@tsugimori/plugin-sdk';
 
+import { chatPageSize } from './chat.ts';
+
 /** Strings of the chat pages (`/chats`), part of the console catalog in `i18n.ts`. */
 const en = {
   title: 'Chats',
@@ -25,7 +27,11 @@ const en = {
     today: 'Active today',
     stale: 'No activity for over a day',
     none: 'No messages yet',
-    all: (n: number) => `Showing all ${n} chats`,
+    all: (n: number) =>
+      `Showing all ${n} chats (${chatPageSize} more each time)`,
+    some: (shown: number, n: number) =>
+      `Showing ${shown} of ${n} chats (${chatPageSize} more each time)`,
+    more: (n: number) => `Show more (${n} left)`,
     noMatch: 'No chat matches the search',
   },
   noSelection: {
@@ -112,8 +118,6 @@ const en = {
     'route-removing': 'The chat’s agent was being removed',
   } satisfies Record<TriggerReason, string>,
   replyFrom: 'Reply from task',
-  history: 'Plain history',
-  lanes: { model: 'Model', tools: 'Tools', label: 'Model and tool timing' },
   raw: 'Raw',
   rawClose: 'Hide raw',
   rawTitle: (platform: string) => `Platform original · ${platform}`,
@@ -284,7 +288,6 @@ const en = {
         n
           ? `The ${n} schedules approved with this grant are paused; they resume only after an update and a new approval.`
           : 'No schedule was approved with this grant.',
-      undone: 'This cannot be undone.',
     },
     allowlist: {
       on: 'Yes · members trigger the bot by mentioning or replying to it',
@@ -349,6 +352,14 @@ const en = {
       send: 'Send to the bot',
       sending: 'Sending…',
       ok: 'Sent. The bot’s reply appears above, in the console only; it posts in the group only when the command asks it to.',
+      progress: {
+        replied:
+          'The bot replied. Nothing went to the group; the reply is only in the console record above',
+        posted:
+          'The bot replied and, as the command asked, posted in the group',
+        silent: 'The bot finished without a reply',
+        failed: 'The bot’s task failed; see the task above',
+      },
       failed: 'Not sent',
       consoleCommand: (name: string) =>
         `Console command · as ${name} · not shown in the group`,
@@ -381,7 +392,6 @@ const en = {
     show: 'Show',
     hide: 'Hide',
     noArgs: 'Not recorded',
-    scope: 'Scope',
     failure: 'Failure reason',
     image: 'Image',
   },
@@ -542,7 +552,10 @@ const zh: ChatMessages = {
     today: '今天有活動',
     stale: '超過一天沒有活動',
     none: '還沒有訊息',
-    all: (n) => `已顯示全部 ${n} 個聊天室`,
+    all: (n) => `已顯示全部 ${n} 個聊天室（每次多載入 ${chatPageSize} 個）`,
+    some: (shown, n) =>
+      `已顯示 ${shown} / ${n} 個聊天室（每次多載入 ${chatPageSize} 個）`,
+    more: (n) => `顯示更多（還有 ${n} 個）`,
     noMatch: '沒有符合的聊天室',
   },
   noSelection: {
@@ -616,8 +629,6 @@ const zh: ChatMessages = {
     'route-removing': '聊天室的代理正在移除',
   },
   replyFrom: '回覆自任務',
-  history: '純文字紀錄',
-  lanes: { model: '模型', tools: '工具', label: '模型與工具時間軸' },
   raw: '原文',
   rawClose: '收合原文',
   rawTitle: (platform) => `平台原文 · ${platform}`,
@@ -770,7 +781,6 @@ const zh: ChatMessages = {
         n
           ? `靠這個權限核准的 ${n} 個排程會被暫停，之後要更新排程才能恢復。`
           : '沒有排程是靠這個權限核准的。',
-      undone: '不能復原。',
     },
     allowlist: {
       on: '是 · 成員提及或回覆機器人時會觸發',
@@ -828,6 +838,12 @@ const zh: ChatMessages = {
       send: '傳給機器人',
       sending: '傳送中…',
       ok: '已送出。機器人的回覆只在上面的後台紀錄裡；指令要求在群組發言時才會發到群組。',
+      progress: {
+        replied: '機器人已回覆。這次沒有發到群組，回覆只在上面的後台紀錄裡',
+        posted: '機器人已回覆，也依指令發到了群組',
+        silent: '機器人這次沒有回覆',
+        failed: '機器人的任務失敗了，詳情見上面的任務',
+      },
       failed: '沒有送出',
       consoleCommand: (name) => `後台指令 · 以${name}的身分 · 群組看不到`,
       consoleReply: '只在後台 · 回覆後台指令',
@@ -877,7 +893,6 @@ const zh: ChatMessages = {
     show: '展開',
     hide: '收合',
     noArgs: '沒有紀錄',
-    scope: '範圍',
     failure: '失敗原因',
     image: '圖片',
   },

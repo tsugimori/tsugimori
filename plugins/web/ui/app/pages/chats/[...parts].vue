@@ -21,12 +21,12 @@ import {
 } from '@lucide/vue';
 
 import type { ChatWriteFailure } from '../../composables/useChatFeedback.ts';
-import type { ChatMessage } from '../../lib/chat.ts';
+import type { ChatMessage, SentCommand } from '../../lib/chat.ts';
 
 import { getJson } from '../../lib/api.ts';
 import {
-  chatHref,
   chatKey,
+  commandProgress,
   platformName,
   retriggerState,
   timeline,
@@ -71,6 +71,7 @@ watch(
     tab.value = 'messages';
     drawer.value = false;
     earlier.value = [];
+    sent.value = undefined;
   },
 );
 
@@ -133,7 +134,11 @@ const retriggerFocus = computed(
 const draft = ref('');
 const as = ref<string>();
 const composing = ref(false);
-const composed = ref(false);
+/** The last command sent here, followed until its reply arrives. */
+const sent = ref<SentCommand>();
+const progress = computed(
+  () => sent.value && commandProgress(sent.value, messages.value, tasks.value),
+);
 const composeFailure = ref<ChatWriteFailure>();
 const composedNote = ref<HTMLElement>();
 const members = computed(() => details.data.value?.members ?? []);
@@ -150,18 +155,25 @@ async function sendCommand() {
   const text = draft.value.trim();
   if (!ref || !text || !as.value || composing.value) return;
   composing.value = true;
-  composed.value = false;
+  sent.value = undefined;
   composeFailure.value = undefined;
-  const result = await feedback.write('/api/chat/command', {
-    adapter: ref.adapterId,
-    chat: ref.chatId,
-    userId: as.value,
-    text,
-  });
+  const after = Math.max(0, ...messages.value.map(({ seq }) => seq));
+  const result = await feedback.write<{ taskId?: string }>(
+    '/api/chat/command',
+    {
+      adapter: ref.adapterId,
+      chat: ref.chatId,
+      userId: as.value,
+      text,
+    },
+  );
   composing.value = false;
   if (result.ok) {
     draft.value = '';
-    composed.value = true;
+    sent.value = {
+      after,
+      ...(result.data.taskId && { taskId: result.data.taskId }),
+    };
     await nextTick();
     composedNote.value?.scrollIntoView({ block: 'nearest' });
   } else {
@@ -260,12 +272,6 @@ async function copyError() {
   );
   errorCopied.value = true;
 }
-/** The server-rendered plain history of the chat, readable without scripts. */
-const historyHref = computed(() =>
-  selected.value
-    ? chatHref(selected.value) + '?view=history#newest'
-    : undefined,
-);
 const pendingCount = computed(
   () =>
     (data.value?.approvals ?? []).filter(({ status }) => status === 'pending')
@@ -307,6 +313,26 @@ const loading = computed(() =>
   Boolean(selected.value && !error.value && !ready.value),
 );
 const skeletonWidths = ['62%', '48%', '71%', '55%', '40%', '66%', '52%', '58%'];
+/*
+ * The details column stays in view beside a long conversation: it sticks
+ * below the console's sticky header and scrolls on its own (see chat.css).
+ */
+const stickyTop = ref(0);
+let headObserver: ResizeObserver | undefined;
+onMounted(() => {
+  const heads = [...document.querySelectorAll('header')].filter((element) =>
+    ['fixed', 'sticky'].includes(getComputedStyle(element).position),
+  );
+  const measure = () =>
+    (stickyTop.value = Math.max(
+      0,
+      ...heads.map((element) => element.getBoundingClientRect().height),
+    ));
+  headObserver = new ResizeObserver(measure);
+  for (const element of heads) headObserver.observe(element);
+  measure();
+});
+onBeforeUnmount(() => headObserver?.disconnect());
 function openPending() {
   drawer.value = true;
   void nextTick(() =>
@@ -316,7 +342,11 @@ function openPending() {
 </script>
 
 <template>
-  <div class="chats" :class="{ 'has-room': selected, 'drawer-open': drawer }">
+  <div
+    class="chats"
+    :class="{ 'has-room': selected, 'drawer-open': drawer }"
+    :style="{ '--chats-top': stickyTop + 'px' }"
+  >
     <div class="chats-title">
       <h1>{{ t.title }}</h1>
       <span class="small muted">{{ updated }}</span>
@@ -511,7 +541,6 @@ function openPending() {
                 <span class="small muted">{{
                   t.shown(messages.length, chat.messageCount)
                 }}</span>
-                <a :href="historyHref" class="small">{{ t.history }}</a>
               </div>
               <template v-for="item in items" :key="item.message.seq">
                 <div v-if="item.day" class="chats-day">
@@ -610,13 +639,23 @@ function openPending() {
                 :title="composeFailure.reason"
               />
               <div
-                v-else-if="composed"
+                v-else-if="progress"
                 ref="composedNote"
                 class="chats-composer-ok"
+                :class="`is-${progress}`"
                 role="status"
               >
-                <Check :size="13" aria-hidden="true" />
-                {{ t.write.composer.ok }}
+                <CircleAlert
+                  v-if="progress === 'failed'"
+                  :size="13"
+                  aria-hidden="true"
+                />
+                <Check v-else :size="13" aria-hidden="true" />
+                {{
+                  progress === 'sent'
+                    ? t.write.composer.ok
+                    : t.write.composer.progress[progress]
+                }}
               </div>
             </form>
             <div v-else class="chats-foot small muted">
