@@ -12,9 +12,9 @@ import {
   CircleAlert,
   ListFilter,
   MessageSquareOff,
-  SearchX,
   Search,
   X,
+  ZoomOut,
 } from '@lucide/vue';
 
 import type { TaskFilters } from '../lib/tasks.ts';
@@ -188,7 +188,8 @@ function row(task: AdminTaskSummary) {
   const tokens = fullTokens(task);
   return {
     task,
-    failed: task.status === 'failed' || !!task.error,
+    // A delivery-unknown note warns; every other error is a failure.
+    noteTone: task.status === 'delivery-unknown' ? 'warn' : 'bad',
     label: task.silent
       ? m.value.ops.noReply
       : (m.value.ops.status[task.status] ?? task.status),
@@ -452,13 +453,7 @@ const invalidMessage = computed(() =>
             <span role="columnheader">{{ m.tasks.cols.tokens }}</span>
             <span role="columnheader">{{ m.tasks.cols.id }}</span>
           </div>
-          <div
-            v-for="r in rows"
-            :key="r.task.id"
-            role="row"
-            class="gt-row rw"
-            :class="{ failed: r.failed }"
-          >
+          <div v-for="r in rows" :key="r.task.id" role="row" class="gt-row rw">
             <span role="cell" class="tk-status">
               <template v-if="r.task.silent">
                 <button
@@ -516,7 +511,8 @@ const invalidMessage = computed(() =>
               </span>
               <span
                 v-if="r.task.error"
-                class="sub text-bad tr1 tk-error"
+                class="sub tr1 tk-note"
+                :class="r.noteTone"
                 :title="r.task.error"
                 >{{ r.task.error }}</span
               >
@@ -549,12 +545,7 @@ const invalidMessage = computed(() =>
         </div>
       </div>
       <template v-else>
-        <div
-          v-for="r in rows"
-          :key="r.task.id"
-          class="rw tk-card"
-          :class="{ failed: r.failed }"
-        >
+        <div v-for="r in rows" :key="r.task.id" class="rw tk-card">
           <span class="line">
             <span
               class="tg"
@@ -584,8 +575,8 @@ const invalidMessage = computed(() =>
           </span>
           <span
             v-if="r.task.silent || r.task.error"
-            class="sub tr1"
-            :class="r.task.silent ? 'text-wait' : 'text-bad'"
+            class="sub tr1 tk-note tk-card-note"
+            :class="r.task.silent ? 'wait' : r.noteTone"
             >{{ r.task.silent ? m.ops.silentReason : r.task.error }}</span
           >
           <span class="tr1 sub"
@@ -628,7 +619,7 @@ const invalidMessage = computed(() =>
     </template>
 
     <div v-else class="emp tk-empty">
-      <SearchX :size="40" :stroke-width="1.5" aria-hidden="true" />
+      <ZoomOut :size="40" :stroke-width="1.5" aria-hidden="true" />
       <template v-if="activeCount || page">
         <strong>{{ m.tasks.emptyTitle }}</strong>
         <div class="tk-empty-text">{{ m.tasks.emptyBody }}</div>
@@ -910,10 +901,6 @@ const invalidMessage = computed(() =>
     104px 76px 76px minmax(150px, 1fr) minmax(260px, 2.2fr)
     minmax(140px, 1fr) 44px 132px 104px;
 }
-.rw.failed,
-.rw.failed:hover {
-  background: var(--bad-bg);
-}
 .tk-status {
   position: relative;
 }
@@ -955,8 +942,18 @@ const invalidMessage = computed(() =>
 .tk-base {
   align-items: baseline;
 }
-.tk-error {
+.tk-note.bad {
+  color: var(--bad);
   font-weight: 500;
+}
+.tk-note.warn {
+  color: var(--warn);
+}
+.tk-note.wait {
+  color: var(--wait);
+}
+.tk-card-note {
+  line-height: 18px;
 }
 .tk-model {
   font-size: 11px;
@@ -967,9 +964,6 @@ const invalidMessage = computed(() =>
 }
 .strong {
   font-weight: 600;
-}
-.text-wait {
-  color: var(--wait);
 }
 .tk-card {
   display: flex;
@@ -984,6 +978,9 @@ const invalidMessage = computed(() =>
 }
 .tk-empty {
   padding: 48px 16px;
+}
+.tk-empty .bt {
+  margin-top: 4px;
 }
 .tk-empty-text {
   max-width: 440px;
