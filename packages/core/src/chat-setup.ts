@@ -216,14 +216,16 @@ export class ChatSetup {
       const m = systemMessages(this.#deps.runtime.config.locale).setup;
       const text =
         message.chatKind === 'dm' ? m.replyPrivately : m.useDirectMessage;
-      await adapter.send(reply(message, text)).catch((error: unknown) =>
-        this.#deps.log({
-          level: 'warn',
-          event: 'setup.secret_feedback_failed',
-          adapterId: adapter.id,
-          error: describeError(error, this.#deps.redact),
-        }),
-      );
+      await this.#deps.outbound
+        .sendNotice(adapter, reply(message, text), 'setup-notice')
+        .catch((error: unknown) =>
+          this.#deps.log({
+            level: 'warn',
+            event: 'setup.secret_feedback_failed',
+            adapterId: adapter.id,
+            error: describeError(error, this.#deps.redact),
+          }),
+        );
     }
     return Boolean(secret || linked);
   }
@@ -255,7 +257,11 @@ export class ChatSetup {
       run.cancel.signal.aborted ||
       !(inRun || inSecretPrompt)
     ) {
-      await adapter.send(reply(message, m.idle));
+      await this.#deps.outbound.sendNotice(
+        adapter,
+        reply(message, m.idle),
+        'setup-notice',
+      );
       return;
     }
     if (pending?.messageId)
@@ -276,7 +282,12 @@ export class ChatSetup {
     this.#pending = undefined;
     run.cancel.abort();
     const cancelled = await run.done;
-    await adapter.send(reply(message, cancelled?.message ?? m.idle));
+    // The run's own result can carry setup details, so only its kind is kept.
+    await this.#deps.outbound.sendNotice(
+      adapter,
+      reply(message, cancelled?.message ?? m.idle),
+      cancelled?.message === undefined ? 'setup-notice' : 'setup-result',
+    );
   }
 
   async start(

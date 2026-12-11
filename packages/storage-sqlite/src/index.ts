@@ -10,6 +10,7 @@ import type {
   JobRecord,
   PreviewCloseReason,
   PrincipalRef,
+  ReplySystemMessage,
   ReplyTarget,
   TaskEvent,
   TaskExecution,
@@ -20,6 +21,8 @@ import type {
   AgentSession,
   AllowlistChange,
   ApprovalRecord,
+  BotNotice,
+  BotNoticeKind,
   ChatRecord,
   ChatRoute,
   ChatSummary,
@@ -32,6 +35,7 @@ import type {
   HistoryQuery,
   InboundRecord,
   IndexedSticker,
+  MessageMetadata,
   MessageRecord,
   NewMessage,
   ProjectRecord,
@@ -77,6 +81,7 @@ import {
   finalJobStatuses,
 } from '@tsugimori/plugin-sdk';
 import {
+  botNoticeTextKinds,
   isWorkChat,
   parseMirrorId,
   taskTraceLimit,
@@ -132,6 +137,7 @@ import {
   agentSessions,
   allowlistChanges,
   approvals,
+  botNotices,
   chats,
   chatSummaries,
   chatSummaryVersions,
@@ -351,6 +357,7 @@ const platformTables = [
   previews,
   workspaceSettings,
   setupSecrets,
+  botNotices,
   unavailableCommandScopes,
   users,
   owners,
@@ -1182,6 +1189,83 @@ export class SqliteStore implements Store {
       .run();
   }
 
+  recordBotNotice({ text, ...notice }: BotNotice) {
+    const kept = botNoticeTextKinds.has(notice.kind) ? text : null;
+    this.#db
+      .insert(botNotices)
+      .values({ ...notice, text: kept })
+      .onConflictDoUpdate({
+        target: [botNotices.adapterId, botNotices.chatId, botNotices.messageId],
+        set: { kind: notice.kind, text: kept, updatedAt: notice.updatedAt },
+      })
+      .run();
+  }
+
+  getReplyTarget(ref: ChatRef, messageId: string, migratedFromChatId?: string) {
+    const { adapterId, chatId } = ref;
+    const migrated =
+      migratedFromChatId === undefined
+        ? sql``
+        : sql` AND migrated_from_chat_id = ${migratedFromChatId}`;
+    // A stored message wins over a notice with the same ID.
+    const row = this.#db.get<{
+      albumId: string | null;
+      deleted: number;
+      direction: MessageRecord['direction'];
+      incognitoId: number | null;
+      kind: BotNoticeKind | null;
+      metadata: string | null;
+      migratedFromChatId: string;
+      recordedAt: number | null;
+      replyTo: string | null;
+      revision: number;
+      seq: number;
+      text: string | null;
+      threadId: string | null;
+      ticketId: number | null;
+      userId: string | null;
+    }>(sql`
+      SELECT * FROM (
+        SELECT 0 AS source, seq, incognito_id AS incognitoId,
+          migrated_from_chat_id AS migratedFromChatId, direction,
+          user_id AS userId, reply_to AS replyTo, thread_id AS threadId, text,
+          revision, deleted, recorded_at AS recordedAt, album_id AS albumId,
+          metadata, ticket_id AS ticketId, NULL AS kind
+        FROM messages
+        WHERE adapter_id = ${adapterId} AND chat_id = ${chatId}
+          AND message_id = ${messageId}${migrated}
+        UNION ALL
+        SELECT 1, 0, NULL, '', 'outbound', NULL, NULL, NULL, text, 0, 0,
+          updated_at, NULL, NULL, NULL, kind
+        FROM bot_notices
+        WHERE adapter_id = ${adapterId} AND chat_id = ${chatId}
+          AND message_id = ${messageId}
+          AND ${migratedFromChatId ?? ''} = ''
+      )
+      ORDER BY source, migratedFromChatId, direction LIMIT 1
+    `);
+    if (!row) return;
+    const { kind, metadata, deleted, text, ...rest } = row;
+    return {
+      ...rest,
+      adapterId,
+      chatId,
+      messageId,
+      raw: null,
+      deleted: Boolean(deleted),
+      text: text ?? '',
+      metadata: kind
+        ? {
+            botMessage: true,
+            forwarded: false,
+            botNotice: { kind, saved: text !== null },
+          }
+        : metadata === null
+          ? null
+          : (JSON.parse(metadata) as MessageMetadata),
+    } satisfies MessageRecord;
+  }
+
   isSetupSecret(ref: ChatRef, messageId: string, migratedFromChatId = '') {
     const { adapterId, chatId } = ref;
     return Boolean(
@@ -1894,6 +1978,11 @@ export class SqliteStore implements Store {
         threadId: messages.threadId,
         recordedAt: messages.recordedAt,
         displayName: users.display,
+        replySystem: sql<
+          string | null
+        >`CASE WHEN json_extract(${messages.metadata}, '$.replyTo.systemMessage') IS NOT NULL
+          THEN json_object('text', json_extract(${messages.metadata}, '$.replyTo.text'),
+            'systemMessage', json(json_extract(${messages.metadata}, '$.replyTo.systemMessage'))) END`,
       })
       .from(messages)
       .leftJoin(
@@ -1911,7 +2000,21 @@ export class SqliteStore implements Store {
       )
       .orderBy(desc(messages.seq))
       .limit(100)
-      .all();
+      .all()
+      .map(({ replySystem, ...row }) => {
+        if (replySystem === null) return row;
+        const { systemMessage, text } = JSON.parse(replySystem) as {
+          systemMessage: ReplySystemMessage;
+          text: string | null;
+        };
+        return {
+          ...row,
+          replySystemMessage: {
+            ...systemMessage,
+            ...(text !== null && { text }),
+          },
+        };
+      });
   }
 
   listChatTasks(ref: ChatRef) {

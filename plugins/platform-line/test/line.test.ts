@@ -658,7 +658,7 @@ test('LINE approval feedback falls back to push for a rejected postback reply to
   assert.ok(data);
   await f.post([postback('decline', data)]);
   await waitFor(() => f.callbacks.length > 0);
-  await f.adapter.respondToApproval({
+  const response = await f.adapter.respondToApproval({
     chatId: groupId,
     messageId,
     queryId: f.callbacks[0]?.queryId,
@@ -675,6 +675,9 @@ test('LINE approval feedback falls back to push for a rejected postback reply to
       { messages, to: groupId },
     ],
   );
+  // The decision is a new message, which the gateway records as the bot's.
+  assert.equal(response?.sent?.length, 1);
+  assert.ok(response?.sent?.[0]?.messageId);
 });
 
 test('one concurrent send can use the latest reply token and quoted bot messages map to native IDs', async (t) => {

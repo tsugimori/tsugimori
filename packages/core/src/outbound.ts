@@ -1,4 +1,5 @@
 import type {
+  ApprovalFeedback,
   ChatRef,
   ImageCaption,
   MediaDestination,
@@ -14,7 +15,12 @@ import type {
   SentText,
   StatusReaction,
 } from '@tsugimori/plugin-sdk';
-import type { Store, TaskRecord, TraceSpan } from '@tsugimori/storage';
+import type {
+  BotNoticeKind,
+  Store,
+  TaskRecord,
+  TraceSpan,
+} from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import {
@@ -156,6 +162,107 @@ export class Outbound {
     options?: RateOptions<T>,
   ) {
     return this.#rate.run(adapter, chatId, signal, run, options);
+  }
+
+  /**
+   * Records bot messages that stay out of the chat history, such as progress
+   * messages and menus, so a reply to one still reaches the bot after a
+   * restart. The write runs after the caller's send or edit, without
+   * delaying it; a failed write is logged.
+   */
+  recordNotice(
+    adapterId: string,
+    targets: readonly Pick<
+      MessageTarget,
+      'chatId' | 'messageId' | 'threadId'
+    >[],
+    kind: BotNoticeKind,
+    text: string | null = null,
+  ) {
+    if (!targets.length) return;
+    const updatedAt = Date.now();
+    setImmediate(() => {
+      try {
+        for (const target of targets)
+          this.#deps.store.recordBotNotice({
+            adapterId,
+            chatId: conversationId(target),
+            messageId: target.messageId,
+            kind,
+            text,
+            updatedAt,
+          });
+      } catch (error) {
+        this.#deps.log({
+          level: 'warn',
+          event: 'outbound.notice_record_failed',
+          adapterId,
+          kind,
+          error: describeError(error, this.#deps.redact),
+        });
+      }
+    });
+  }
+
+  /**
+   * Sends a bot message that stays out of the chat history and records it
+   * as a notice of `kind`.
+   */
+  async sendNotice(
+    adapter: PlatformAdapter,
+    message: OutboundMessage,
+    kind: BotNoticeKind,
+  ) {
+    const address = this.#address(adapter, message);
+    const receipt = await adapter.send(address);
+    this.#noticeParts(adapter.id, address, receipt, kind, address.text);
+    return receipt;
+  }
+
+  /**
+   * Shows approval or choice feedback and records the new messages an
+   * adapter sent for it, such as LINE's reply with the decision. Resolves to
+   * what the edited message shows when the adapter reports it.
+   */
+  async respondToApproval(
+    adapter: PlatformAdapter,
+    feedback: ApprovalFeedback,
+  ) {
+    const response = await adapter.respondToApproval?.(feedback);
+    if (response?.sent?.length)
+      this.recordNotice(
+        adapter.id,
+        response.sent.map(({ chatId, messageId }) => ({
+          chatId: chatId ?? feedback.chatId,
+          messageId,
+        })),
+        'choice-feedback',
+      );
+    return response?.shown;
+  }
+
+  #noticeParts(
+    adapterId: string,
+    address: Pick<OutboundMessage, 'chatId' | 'threadId'>,
+    receipt: SendReceipt,
+    kind: BotNoticeKind,
+    text: string | null = null,
+  ) {
+    const parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[] = receipt
+      .parts?.length
+      ? receipt.parts
+      : [receipt];
+    this.recordNotice(
+      adapterId,
+      parts.map((part) =>
+        part.chatId === undefined
+          ? { ...address, messageId: part.messageId }
+          : { chatId: part.chatId, messageId: part.messageId },
+      ),
+      kind,
+      // A message the platform split keeps no text, as only its parts show.
+      parts.length === 1 ? text : null,
+    );
   }
 
   /**
@@ -362,6 +469,7 @@ export class Outbound {
       ? receipt.parts
       : [receipt];
     mark(parts);
+    this.#noticeParts(adapter.id, message, receipt, 'setup-secret');
     // The sent message IDs, so a reply to the prompt can be recognized.
     return parts.map(({ chatId, messageId }) => ({
       chatId: chatId ?? chat.chatId,

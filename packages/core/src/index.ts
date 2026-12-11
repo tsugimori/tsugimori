@@ -770,6 +770,7 @@ export class Gateway {
       locale: () => this.#runtime.config.locale,
       log,
       now,
+      outbound: this.#outbound,
       // Like the progress spans, with the secrets that tasks registered.
       redact: (text) => toolDetails.redactor()(text),
       trace: this.#trace,
@@ -3533,7 +3534,11 @@ export class Gateway {
       replyTo: resolvedReply,
       sensitiveReply,
     } = resolveReplyTarget(
-      { store, bot: adapter.botIdentity },
+      {
+        store,
+        bot: adapter.botIdentity,
+        locale: this.#runtime.config.locale,
+      },
       chat,
       event.replyTo ??
         (original.type === 'message' ? original.replyTo : undefined),
@@ -4259,8 +4264,8 @@ export class Gateway {
           ? m.notOpen
           : systemMessages(this.#runtime.config.locale).choices.unavailable;
     if (event.queryId && adapter.respondToApproval)
-      await adapter
-        .respondToApproval({
+      await this.#outbound
+        .respondToApproval(adapter, {
           chatId: event.chatId,
           messageId: event.messageId,
           queryId: event.queryId,
@@ -6330,7 +6335,7 @@ export class Gateway {
         : undefined;
     try {
       await this.#trace.span('approval.feedback', { ...chat }, () =>
-        adapter.respondToApproval?.({
+        this.#outbound.respondToApproval(adapter, {
           ...feedback,
           ...approvalDecisionText(locale, feedback.decision),
           ...(decisionText && { notice: decisionText, decisionText }),

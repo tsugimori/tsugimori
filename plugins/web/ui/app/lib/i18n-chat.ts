@@ -73,6 +73,8 @@ const en = {
     open: (name: string) => `Show ${name}’s personal memory`,
   },
   reply: (who: string, text: string) => `Reply to ${who}: ${text}`,
+  replySystem: (description: string) =>
+    `System message (${description}), platform ID`,
   deleted: 'Message deleted',
   noText: '[attachment]',
   expand: (lines: number) => `Show all (${lines} lines)`,
@@ -559,6 +561,7 @@ const zh: ChatMessages = {
     open: (name) => `查看${name}的個人記憶`,
   },
   reply: (who, text) => `回覆 ${who}：${text}`,
+  replySystem: (description) => `系統訊息（${description}），平台 ID`,
   deleted: '訊息已刪除',
   noText: '［附件］',
   expand: (lines) => `展開全文（共 ${lines} 行）`,

@@ -23,7 +23,12 @@ const props = defineProps<{
   message: ChatMessage;
   /** Personal notes of the sender, when known. */
   memory?: readonly string[];
-  quote?: { text: string; who: string };
+  quote?: {
+    /** A quoted bot system message, which the message list does not hold. */
+    system?: { description: string; id: string; notSaved?: string };
+    text: string;
+    who: string;
+  };
   replyTask?: AdminTask;
   /** Whether the owner can re-trigger the message; see `retriggerState`. */
   retrigger?: 'done' | 'no' | 'ready' | 'running';
@@ -191,6 +196,13 @@ async function toggleRaw() {
       </div>
       <div v-if="quote" class="chat-quote">
         {{ m.chat.reply(quote.who, quote.text) }}
+        <div v-if="quote.system" class="small muted">
+          {{ m.chat.replySystem(quote.system.description) }}
+          · <code>{{ quote.system.id }}</code>
+          <template v-if="quote.system.notSaved">
+            · {{ quote.system.notSaved }}</template
+          >
+        </div>
       </div>
       <div
         class="chat-text"

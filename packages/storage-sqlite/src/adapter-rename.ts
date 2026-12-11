@@ -5,6 +5,7 @@ import { adapterIdRewriter, agentIdRewriter } from '@tsugimori/storage';
 // Original content and records of what happened keep their text.
 const untouched: Record<string, readonly string[]> = {
   approvals: ['failure_reason', 'migrated_prompt'],
+  bot_notices: ['text'],
   chat_summaries: ['text'],
   chat_summary_versions: ['text'],
   context_blobs: ['content'],

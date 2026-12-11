@@ -97,7 +97,25 @@ export interface ReplyTarget {
   /** Resolved thread, oldest first, including the immediate reply target. */
   replyChain?: readonly ReplyChainPart[];
   sender?: MessageSender;
+  /**
+   * Set by the gateway when the replied message is a bot system message kept
+   * out of the chat history, such as a progress message or a menu. It is
+   * framework text, apart from the message's own `text`.
+   */
+  systemMessage?: ReplySystemMessage;
   text?: string;
+}
+
+export interface ReplySystemMessage {
+  /** What kind of system message it is, in the workspace locale. */
+  description: string;
+  /** The kind code, such as `menu`. */
+  kind: string;
+  /**
+   * Set when the message's text was deliberately not kept because it may
+   * hold sensitive data; `text` is then absent.
+   */
+  notSaved?: string;
 }
 
 /** A message of a resolved reply thread, which is always in this chat. */

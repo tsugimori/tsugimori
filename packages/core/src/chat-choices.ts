@@ -5,6 +5,7 @@ import type {
   PlatformAdapter,
   PlatformInboundEvent,
   PromptChoice,
+  SendPart,
   SendReceipt,
 } from '@tsugimori/plugin-sdk';
 import type { Tracer } from '@tsugimori/trace';
@@ -25,7 +26,7 @@ import {
   recordedAttrs,
   recordSent,
 } from './outbound-record.ts';
-import { conversationId } from './outbound.ts';
+import { conversationId, type Outbound } from './outbound.ts';
 import { systemMessages } from './system-messages.ts';
 
 type Callback = Extract<PlatformInboundEvent, { type: 'callback' }>;
@@ -46,6 +47,7 @@ interface Dependencies {
   locale(): Config['locale'];
   log: Logger;
   now?(): number;
+  outbound: Pick<Outbound, 'recordNotice' | 'respondToApproval'>;
   /** Removes secrets from logged errors and from the recorded messages. */
   redact(text: string): string;
   trace: Tracer;
@@ -353,9 +355,13 @@ export class ChatChoices {
     return JSON.stringify([adapter.id, chatId, threadId, messageId]);
   }
 
-  /** Sends a menu straight to the platform, outside the chat history. */
-  #send(adapter: PlatformAdapter, message: OutboundMessage) {
-    return recordSent(
+  /**
+   * Sends a menu straight to the platform, outside the chat history, and
+   * records it as a notice. A menu keeps only its kind: its text and the
+   * results it is edited to show come from each command.
+   */
+  async #send(adapter: PlatformAdapter, message: OutboundMessage) {
+    const receipt = await recordSent(
       this.#deps,
       'outbound.send',
       {
@@ -373,6 +379,20 @@ export class ChatChoices {
             : [{ messageId: receipt.messageId, text: message.text }],
       },
     );
+    const parts: readonly Pick<SendPart, 'chatId' | 'messageId'>[] = receipt
+      .parts?.length
+      ? receipt.parts
+      : [receipt];
+    this.#deps.outbound.recordNotice(
+      adapter.id,
+      parts.map(({ chatId, messageId }) =>
+        chatId === undefined
+          ? { chatId: message.chatId, threadId: message.threadId, messageId }
+          : { chatId, messageId },
+      ),
+      'menu',
+    );
+    return receipt;
   }
 
   async #feedback(
@@ -391,7 +411,11 @@ export class ChatChoices {
     };
     try {
       const shown = await this.#deps.trace.span('choice.feedback', attrs, () =>
-        adapter.respondToApproval?.({ chatId, messageId, ...feedback }),
+        this.#deps.outbound.respondToApproval(adapter, {
+          chatId,
+          messageId,
+          ...feedback,
+        }),
       );
       // An adapter that edited the message reports what it now shows,
       // unless /forgot deleted the message in the meantime.

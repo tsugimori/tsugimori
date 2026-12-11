@@ -6,6 +6,7 @@ import type {
   UpdateReport,
 } from '@tsugimori/launcher/protocol';
 import type { JobStatus, SandboxCapabilities } from '@tsugimori/plugin-sdk';
+import type { BotNoticeKind } from '@tsugimori/storage';
 
 import { pairingCodeHours } from '@tsugimori/auth';
 import {
@@ -207,6 +208,19 @@ const messages = {
       `The task could not be completed: ${reason}`,
     taskQueued: (ahead: number) =>
       `Queued, ${ahead} ${ahead === 1 ? 'task' : 'tasks'} ahead`,
+    botNotices: {
+      kinds: {
+        'choice-feedback': 'The bot’s result of a choice or approval',
+        menu: 'A menu from the bot',
+        progress: 'A progress message from the bot',
+        'progress-status': 'A progress status from the bot',
+        'setup-notice': 'A setup notice from the bot',
+        'setup-result': 'A setup result from the bot',
+        'setup-secret': 'A setup prompt from the bot',
+      } satisfies Record<BotNoticeKind, string>,
+      notSaved:
+        'This is a system message; its content was not saved because it may contain sensitive data.',
+    },
     taskThinking: (elapsed: string) => `Thinking… ${elapsed}`,
     taskPreparingTool: (tool: string, elapsed: string) =>
       `Preparing ${tool}… ${elapsed}`,
@@ -1012,6 +1026,18 @@ const messages = {
     noAgent: '目前沒有接上的代理程式。',
     taskFailed: (reason: string) => `無法完成此任務：${reason}`,
     taskQueued: (ahead: number) => `排隊中，前面還有 ${ahead} 個任務`,
+    botNotices: {
+      kinds: {
+        'choice-feedback': 'bot 回報的選擇或核准結果',
+        menu: 'bot 的選單',
+        progress: 'bot 的進度訊息',
+        'progress-status': 'bot 的進度狀態',
+        'setup-notice': 'bot 的設定通知',
+        'setup-result': 'bot 的設定結果',
+        'setup-secret': 'bot 的設定提示',
+      } satisfies Record<BotNoticeKind, string>,
+      notSaved: '這則為系統訊息，內容因可能含敏感資料未保存。',
+    },
     taskThinking: (elapsed: string) => `思考中… ${elapsed}`,
     taskPreparingTool: (tool: string, elapsed: string) =>
       `準備 ${tool}… ${elapsed}`,

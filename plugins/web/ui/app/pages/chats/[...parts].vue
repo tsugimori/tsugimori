@@ -193,6 +193,18 @@ const byMessageId = computed(
     ),
 );
 function quote(message: ChatMessage) {
+  const system = message.replySystemMessage;
+  // A bot system message stays out of the list: show what the reply kept.
+  if (system && message.replyTo)
+    return {
+      who: data.value?.chat.route.agentId ?? t.value.bot,
+      text: system.text ?? system.description,
+      system: {
+        description: system.description,
+        id: message.replyTo,
+        notSaved: system.notSaved,
+      },
+    };
   const target = message.replyTo
     ? byMessageId.value.get(message.replyTo)
     : undefined;

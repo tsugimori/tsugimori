@@ -57,7 +57,7 @@ function publicReply(
   reply: Omit<ReplyTarget, 'replyChain'>,
   attachments = reply.attachments,
 ) {
-  const { albumId, id, quote, sender, text } = reply;
+  const { albumId, id, quote, sender, systemMessage, text } = reply;
   return {
     ...(albumId !== undefined && { albumId }),
     id,
@@ -65,6 +65,7 @@ function publicReply(
     text,
     ...publicAttachments(attachments),
     quote,
+    ...(systemMessage && { systemMessage }),
   };
 }
 

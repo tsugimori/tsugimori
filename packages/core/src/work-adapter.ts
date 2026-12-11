@@ -627,8 +627,14 @@ export class WorkAdapter implements PlatformAdapter {
       chatId: address.chatId,
       messageId: origin.origin.messageId,
     };
-    if (adapter.respondToApproval) return adapter.respondToApproval(relayed);
-    else if (feedback.notice)
+    // The origin chat records the messages the feedback sent.
+    if (adapter.respondToApproval) {
+      const shown = await this.#deps.outbound.respondToApproval(
+        adapter,
+        relayed,
+      );
+      return shown && { shown };
+    } else if (feedback.notice)
       await this.#deps.outbound.send(adapter, {
         chatId: address.chatId,
         threadId: address.threadId,
