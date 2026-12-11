@@ -166,12 +166,8 @@ const catalogs = {
     separator: ': ',
     reasonSeparator: '; ',
     names: ', ',
-    scheduleSummary: (
-      title: string,
-      when: string,
-      chat: string,
-      content: string,
-    ) => `${title} in ${chat}, ${when}: “${content}”`,
+    scheduleSummary: (when: string, chat: string, content: string) =>
+      `${when} in ${chat}: “${content}”`,
     changes: {
       verbs: { add: 'Add', delete: 'Delete', edit: 'Edit' },
       nouns: {
@@ -328,12 +324,8 @@ const catalogs = {
     separator: '：',
     reasonSeparator: '；',
     names: '、',
-    scheduleSummary: (
-      title: string,
-      when: string,
-      chat: string,
-      content: string,
-    ) => `${title}：${when}在「${chat}」，內容「${content}」`,
+    scheduleSummary: (when: string, chat: string, content: string) =>
+      `${when}在「${chat}」：「${content}」`,
     changes: {
       verbs: { add: '新增', delete: '刪除', edit: '修改' },
       nouns: {
@@ -602,7 +594,6 @@ export function approvalSummary({
   const now = 0;
   return oneLine(
     m.scheduleSummary(
-      m[schedule.operation][schedule.kind],
       repeat
         ? recurringScheduleTime({ dueAt, repeat, timezone, until }, locale, now)
         : scheduleTime(dueAt, timezone, locale, now),
