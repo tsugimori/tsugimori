@@ -21,8 +21,12 @@ import {
   withBrowserRouteFailures,
 } from './browser-network.ts';
 import { BrowserPopups, mainPageId } from './browser-popups.ts';
-import { headedBrowserPath } from './browser-session.ts';
+import { headedBrowserMissing, headedBrowserPath } from './browser-session.ts';
 import { defaultBrowserTiming } from './browser-timing.ts';
+import {
+  chromiumLaunchCause,
+  releaseStaleProfileLock,
+} from './profile-lock.ts';
 
 export function isInternalBrowserUrl(url: string) {
   return /^(?:chrome-extension|chrome|devtools):/iu.test(url);
@@ -69,9 +73,20 @@ async function launchHeadedBrowser(
   signal: AbortSignal,
   ownerAccess: () => boolean,
   resolveRoute: WebRouteResolver,
+  warn: (event: string, reason: string) => void = () => {},
 ): Promise<HeadedBrowser> {
   const profile = join(directory, 'profile');
   await mkdir(profile, { recursive: true, mode: 0o700 });
+  const lock = await releaseStaleProfileLock(profile);
+  if (lock.state === 'held')
+    throw new ToolFailure(
+      `The logged-in browser profile is in use by Chromium process ${lock.lock.pid} on this host. Stop that process, then try again.`,
+    );
+  if (lock.state === 'released')
+    warn(
+      'web.profile_lock_released',
+      `Removed a stale Chromium profile lock of process ${lock.lock.pid} on ${lock.lock.host}.`,
+    );
   const { chromium, errors } = await import('playwright-core');
   const proxy = await startEgressProxy(signal, {
     kind: browserPageKind,
@@ -130,8 +145,11 @@ async function launchHeadedBrowser(
     await context?.close().catch(() => {});
     proxy.close();
     signal.throwIfAborted();
+    // Name Chromium's own cause; only a missing build needs setup.
     throw new ToolFailure(
-      `Headed Chromium could not start on DISPLAY=${display}. Check the X display, or run tsugimori setup --yes as the gateway service user to install Chromium.`,
+      (await headedBrowserMissing(directory).catch(() => false))
+        ? 'Chromium for logged-in browsing is not installed. Run tsugimori setup --yes as the gateway service user.'
+        : `Headed Chromium could not start on DISPLAY=${display}: ${chromiumLaunchCause(error)}`,
       { cause: error },
     );
   }
@@ -170,6 +188,7 @@ export class PersistentBrowser {
   readonly display: string;
   readonly #directory: string;
   readonly #launch: typeof launchHeadedBrowser;
+  readonly #warn?: (event: string, reason: string) => void;
   readonly #controller = new AbortController();
   readonly #egress: BrowserEgress;
   readonly #tasks = new Map<AbortSignal, TaskTab>();
@@ -193,8 +212,10 @@ export class PersistentBrowser {
     routing?: PersistentBrowserRouting,
     handoff?: DisplayHandoffService,
     timing: BrowserTiming = defaultBrowserTiming,
+    warn?: (event: string, reason: string) => void,
   ) {
     this.display = display;
+    this.#warn = warn;
     this.timing = timing;
     this.#directory = directory;
     this.#launch = launch;
@@ -231,6 +252,7 @@ export class PersistentBrowser {
       signal,
       this.#ownerAccess,
       this.resolveRoute,
+      this.#warn,
     )
       .then(async (browser) => {
         try {

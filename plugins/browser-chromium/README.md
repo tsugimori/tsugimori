@@ -70,6 +70,8 @@ Set `display` to the gateway's local X display and add at least one site. The he
 
 The browser stores its profile in `runtime/browser-chromium/profile`, where `runtime` is next to the workspace directory (`ws` in a standard deployment).
 
+Chromium locks the profile for one process on one host. Before it starts the logged-in browser, the gateway removes a lock that no running Chromium holds: one written on another host, such as a profile copied during a move or restored from a backup, or one left by a process on this host that no longer runs, such as after a crash. It removes only `SingletonLock`, `SingletonCookie`, and `SingletonSocket` and logs `web.profile_lock_released`; cookies and other profile files stay. A lock held by a running process on this host is kept, and the browser reports that process.
+
 ## Who can use the logged-in browser
 
 The logged-in profile follows the person whose rights the turn carries: the sender of the message, the creator or last editor of a schedule, the person who started a job, or the person who asked for an update that wakes the chat. A bot is a sender like any other.
@@ -267,10 +269,12 @@ The gateway keeps task tabs open while the owner has control and waits to take s
 
 ## Troubleshooting
 
-| Symptom                                              | Fix                                                                                        |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Browser tools missing and `/status` shows a fix      | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.    |
-| "Chromium headless shell is missing or inaccessible" | Same as above.                                                                             |
-| "Headed Chromium could not start"                    | Check the X display and `XAUTHORITY`, then run setup as above. The log has the full error. |
-| `/display is required for logged-in browsing`        | Set `display` when `sites` is not empty.                                                   |
-| "Browser is in use by the owner"                     | Wait for the owner to disconnect from the control stream, then call again.                 |
+| Symptom                                                         | Fix                                                                                                                                     |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser tools missing and `/status` shows a fix                 | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.                                                 |
+| "Chromium headless shell is missing or inaccessible"            | Same as above.                                                                                                                          |
+| "Headed Chromium could not start on DISPLAY=…: …"               | The text after the colon is Chromium's own cause. For display errors, check the X display and `XAUTHORITY`. The log has the full error. |
+| "Chromium for logged-in browsing is not installed"              | Run setup as above.                                                                                                                     |
+| "The logged-in browser profile is in use by Chromium process …" | Another Chromium on this host holds the profile. Stop that process, then try again.                                                     |
+| `/display is required for logged-in browsing`                   | Set `display` when `sites` is not empty.                                                                                                |
+| "Browser is in use by the owner"                                | Wait for the owner to disconnect from the control stream, then call again.                                                              |

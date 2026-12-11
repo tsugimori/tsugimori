@@ -87,6 +87,7 @@ export default function browserChromium({
       routes && { routes, sites },
       handoff,
       timing,
+      (event, reason) => ctx.warn(event, reason),
     );
     browser = current;
     void current.start().catch((error: unknown) => {
@@ -94,7 +95,7 @@ export default function browserChromium({
       ctx.logError('web.headed_browser_failed', error);
       ctx.warn(
         'web.headed_browser_unavailable',
-        'Headed Chromium could not start. Check the X display, or run tsugimori setup --yes as the gateway service user to install Chromium.',
+        error instanceof Error ? error.message : String(error),
       );
     });
   };
