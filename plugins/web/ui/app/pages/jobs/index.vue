@@ -168,6 +168,16 @@ function pickSummary(value: StatusFilter, day = false) {
     query: { ...(value && { status: value }), ...(day && { range: '1d' }) },
   });
 }
+const skeletonWidths = [
+  'sk-w55p',
+  'sk-w40p',
+  'sk-w62p',
+  'sk-w48p',
+  'sk-w70p',
+  'sk-w38p',
+  'sk-w58p',
+  'sk-w45p',
+];
 const nextRange = computed(() => ranges[ranges.indexOf(range.value) + 1]);
 
 const opened = ref(new Set<string>());
@@ -355,7 +365,14 @@ const cardTime = (job: DevelopJobListItem) => {
           <span>{{ m.jobs.columns.started }}</span>
           <span>{{ m.jobs.columns.ended }}</span>
         </div>
-        <LoadingRows :rows="8" />
+        <div v-for="width in skeletonWidths" :key="width" class="sk-row">
+          <span class="sk sk-w64" />
+          <span class="sk" :class="width" />
+          <span class="grow" />
+          <span class="sk sk-w56 sk-h18" />
+          <span class="sk sk-w72" />
+          <span class="sk sk-w48" />
+        </div>
       </div>
       <template v-else>
         <div v-if="!jobs.length && !filtered" class="empty jobs-empty">
@@ -472,14 +489,9 @@ const cardTime = (job: DevelopJobListItem) => {
                     job.ticketId === null ? '—' : `#${job.ticketId}`
                   }}</span>
                 </span>
-                <span
-                  v-if="reason(job)"
-                  class="small wrap-any"
-                  :class="
-                    job.status === 'waiting_input' ? 'text-wait' : 'text-warn'
-                  "
-                  >{{ reason(job) }}</span
-                >
+                <span v-if="reason(job)" class="small wrap-any text-warn">{{
+                  reason(job)
+                }}</span>
                 <span class="small muted"
                   >{{ job.runnerId ?? '—' }} · {{ total(job) }}／{{
                     duration(job.activeMs, locale)

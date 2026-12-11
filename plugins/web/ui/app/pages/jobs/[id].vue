@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DevelopJobPage, JobStatus } from '@tsugimori/plugin-sdk';
 
-import { Lock, Pause } from '@lucide/vue';
+import { FileText, Lock, Pause } from '@lucide/vue';
 
 import {
   jobReason,
@@ -240,6 +240,18 @@ const noReportBody = computed(() => {
 });
 const reportDialog = useTemplateRef<HTMLDialogElement>('reportDialog');
 
+/** Placeholder widths of the eight facts while the job loads. */
+const factWidths = [
+  'sk-w60p',
+  'sk-w80p',
+  'sk-w50p',
+  'sk-w70p',
+  'sk-w65p',
+  'sk-w85p',
+  'sk-w55p',
+  'sk-w75p',
+];
+
 /* Changes */
 const added = computed(() =>
   (job.value?.files ?? []).reduce((sum, file) => sum + file.insertions, 0),
@@ -316,9 +328,23 @@ async function copyError() {
     </div>
 
     <div v-else-if="!job" class="stack" role="status" :aria-label="m.loading">
-      <LoadingRows :rows="1" />
-      <div class="card"><LoadingRows :rows="4" /></div>
-      <div class="card"><LoadingRows :rows="4" /></div>
+      <div class="sk-head">
+        <span class="sk sk-w80 sk-h18" />
+        <span class="sk sk-w260 sk-h20" />
+        <span class="sk sk-w60 sk-h20" />
+      </div>
+      <div class="card sk-facts">
+        <div v-for="width in factWidths" :key="width">
+          <span class="sk sk-w40p sk-h10" />
+          <span class="sk" :class="width" />
+        </div>
+      </div>
+      <div class="card sk-lines">
+        <span class="sk sk-w120 sk-h16" />
+        <span class="sk sk-w80p" />
+        <span class="sk sk-w65p" />
+        <span class="sk sk-w72p" />
+      </div>
     </div>
 
     <template v-else>
@@ -652,6 +678,7 @@ async function copyError() {
               <MarkdownText :text="job.report" />
             </div>
             <div v-else class="empty">
+              <FileText :size="28" class="no-report-icon" aria-hidden="true" />
               <strong>{{ m.job.noReport }}</strong>
               <div>{{ noReportBody }}</div>
             </div>

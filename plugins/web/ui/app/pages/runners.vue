@@ -168,230 +168,255 @@ function retry() {
       >
     </div>
 
-    <ErrorPanel v-if="error && !ready" :error="error" @retry="retry" />
-    <div v-else-if="!ready" class="stack" role="status" :aria-label="m.loading">
-      <div v-for="n in 2" :key="n" class="card"><LoadingRows :rows="4" /></div>
-    </div>
-    <div v-else-if="!list.length" class="card runners-empty">
-      <div class="empty">
-        <Server :size="40" class="empty-icon" aria-hidden="true" />
-        <strong>{{ m.runners.empty.title }}</strong>
-        <p>{{ m.runners.empty.body }}</p>
-      </div>
-      <div class="command-box">
-        <pre class="mono">{{ addCommand }}</pre>
-        <div class="row center">
-          <Button
-            size="small"
-            :label="copied ? m.runners.empty.copied : m.runners.empty.copy"
-            @click="copyCommand"
-          />
-        </div>
-      </div>
-    </div>
-    <div v-else class="stack">
-      <section
-        v-for="runner in list"
-        :key="runner.id"
-        class="card runner-card"
-        :class="{
-          offline: !runner.connected,
-          differs: runner.connected && versionState(runner) === 'differs',
-        }"
-        :aria-label="runner.id"
+    <div class="runners-body">
+      <ErrorPanel v-if="error && !ready" :error="error" @retry="retry" />
+      <div
+        v-else-if="!ready"
+        class="runners-body-list"
+        role="status"
+        :aria-label="m.loading"
       >
-        <div class="card-head runner-head">
-          <span
-            class="runner-dot"
-            :class="
-              !runner.connected
-                ? 'off'
-                : versionState(runner) === 'differs'
-                  ? 'warn'
-                  : 'ok'
-            "
-            aria-hidden="true"
-          />
-          <h2 class="wrap-any">{{ runner.id }}</h2>
-          <StatusBadge
-            :tone="runner.connected ? 'ok' : 'neutral'"
-            :text="runner.connected ? m.runners.connected : m.runners.offline"
-          />
-          <span
-            v-if="!runner.connected && runner.offlineSince && now"
-            class="small muted"
-            >{{
-              m.runners.offlineSince(
-                monthDay(runner.offlineSince, zone),
-                ago(runner.offlineSince, now, locale),
-              )
-            }}</span
-          >
-          <span class="grow" />
-          <span
-            >{{ m.runners.free }}
-            <b>{{
-              runner.connected && runner.max !== null ? free(runner) : '—'
-            }}</b><span class="muted">／{{ runner.max ?? '—' }}</span></span
-          >
+        <div v-for="n in 2" :key="n" class="card">
+          <div class="sk-panel-head">
+            <span class="sk sk-w140 sk-h16" />
+            <span class="sk sk-w60 sk-h18" />
+            <span class="grow" />
+            <span class="sk sk-w90" />
+          </div>
+          <div class="sk-wrap">
+            <span class="sk sk-w160" />
+            <span class="sk sk-w200" />
+            <span class="sk sk-w120" />
+            <span class="sk sk-w180" />
+          </div>
+          <div class="sk-stack">
+            <span class="sk sk-w70p" />
+            <span class="sk sk-w55p" />
+            <span class="sk sk-w62p" />
+          </div>
         </div>
-        <div v-if="warning(runner)" class="runner-warning" role="note">
-          <TriangleAlert :size="16" aria-hidden="true" />
-          <span>{{ warning(runner) }}</span>
+      </div>
+      <div v-else-if="!list.length" class="card runners-empty">
+        <div class="empty">
+          <Server :size="40" class="empty-icon" aria-hidden="true" />
+          <strong>{{ m.runners.empty.title }}</strong>
+          <p>{{ m.runners.empty.body }}</p>
         </div>
-        <dl class="runner-facts">
-          <div>
-            <dt>{{ m.runners.version }}</dt>
-            <dd class="row">
-              <span class="mono" :title="runner.revision ?? undefined">{{
-                runner.revision ? shortSha(runner.revision) : '—'
-              }}</span>
-              <StatusBadge
-                :tone="
-                  versionState(runner) === 'match'
-                    ? 'ok'
-                    : versionState(runner) === 'differs'
-                      ? 'warn'
-                      : 'neutral'
-                "
-                :text="
-                  versionState(runner) === 'match'
-                    ? m.runners.versionMatch
-                    : versionState(runner) === 'differs'
-                      ? m.runners.versionDiffers
-                      : m.runners.versionUnknown
-                "
-              />
-            </dd>
+        <div class="command-box">
+          <pre class="mono">{{ addCommand }}</pre>
+          <div class="row center">
+            <Button
+              size="small"
+              :label="copied ? m.runners.empty.copied : m.runners.empty.copy"
+              @click="copyCommand"
+            />
           </div>
-          <div>
-            <dt>{{ m.runners.exec }}</dt>
-            <dd class="wrap-any">{{ execText(runner) }}</dd>
+        </div>
+      </div>
+      <div v-else class="runners-body-list">
+        <section
+          v-for="runner in list"
+          :key="runner.id"
+          class="card runner-card"
+          :class="{
+            offline: !runner.connected,
+            differs: runner.connected && versionState(runner) === 'differs',
+          }"
+          :aria-label="runner.id"
+        >
+          <div class="card-head runner-head">
+            <span
+              class="runner-dot"
+              :class="
+                !runner.connected
+                  ? 'off'
+                  : versionState(runner) === 'differs'
+                    ? 'warn'
+                    : 'ok'
+              "
+              aria-hidden="true"
+            />
+            <h2 class="wrap-any">{{ runner.id }}</h2>
+            <StatusBadge
+              :tone="runner.connected ? 'ok' : 'neutral'"
+              :text="runner.connected ? m.runners.connected : m.runners.offline"
+            />
+            <span
+              v-if="!runner.connected && runner.offlineSince && now"
+              class="small muted"
+              >{{
+                m.runners.offlineSince(
+                  monthDay(runner.offlineSince, zone),
+                  ago(runner.offlineSince, now, locale),
+                )
+              }}</span
+            >
+            <span class="grow" />
+            <span
+              >{{ m.runners.free }}
+              <b>{{
+                runner.connected && runner.max !== null ? free(runner) : '—'
+              }}</b><span class="muted">／{{ runner.max ?? '—' }}</span></span
+            >
           </div>
-          <div>
-            <dt>{{ m.runners.claude }}</dt>
-            <dd class="wrap-any">{{ claudeText(runner) }}</dd>
+          <div v-if="warning(runner)" class="runner-warning" role="note">
+            <TriangleAlert :size="16" aria-hidden="true" />
+            <span>{{ warning(runner) }}</span>
           </div>
-          <div>
-            <dt>{{ m.runners.quota }}</dt>
-            <dd>
-              <span
-                class="badge"
-                :class="runner.waitingQuota ? 'tone-warn' : 'tone-outline'"
-                >{{ m.runners.quotaJobs(runner.waitingQuota) }}</span
-              >
-            </dd>
-          </div>
-          <div class="full">
-            <dt>{{ m.runners.tools }}</dt>
-            <dd class="row">
-              <template v-if="runner.tools?.length">
+          <dl class="runner-facts">
+            <div>
+              <dt>{{ m.runners.version }}</dt>
+              <dd class="row">
+                <span class="mono" :title="runner.revision ?? undefined">{{
+                  runner.revision ? shortSha(runner.revision) : '—'
+                }}</span>
+                <StatusBadge
+                  :tone="
+                    versionState(runner) === 'match'
+                      ? 'ok'
+                      : versionState(runner) === 'differs'
+                        ? 'warn'
+                        : 'neutral'
+                  "
+                  :text="
+                    versionState(runner) === 'match'
+                      ? m.runners.versionMatch
+                      : versionState(runner) === 'differs'
+                        ? m.runners.versionDiffers
+                        : m.runners.versionUnknown
+                  "
+                />
+              </dd>
+            </div>
+            <div>
+              <dt>{{ m.runners.exec }}</dt>
+              <dd class="wrap-any">{{ execText(runner) }}</dd>
+            </div>
+            <div>
+              <dt>{{ m.runners.claude }}</dt>
+              <dd class="wrap-any">{{ claudeText(runner) }}</dd>
+            </div>
+            <div>
+              <dt>{{ m.runners.quota }}</dt>
+              <dd>
                 <span
-                  v-for="tool in runner.tools"
-                  :key="tool.name"
                   class="badge"
-                  :class="tool.loggedIn ? 'tone-outline' : 'tone-neutral'"
-                  >{{ m.runners.toolState(tool.name, tool.loggedIn) }}</span
+                  :class="runner.waitingQuota ? 'tone-warn' : 'tone-outline'"
+                  >{{ m.runners.quotaJobs(runner.waitingQuota) }}</span
                 >
-              </template>
-              <span v-else-if="runner.tools" class="badge tone-neutral">{{
-                m.runners.noTools
-              }}</span>
-              <span v-else class="muted">{{ m.runners.unknown }}</span>
-            </dd>
-          </div>
-        </dl>
-        <div class="runner-jobs">
-          <div class="runner-col">
-            <div class="sub">
-              {{ m.runners.live }}
-              <span>{{
-                m.runners.countJobs(jobsOf(runner.id).live.length)
-              }}</span>
+              </dd>
             </div>
-            <NuxtLink
-              v-for="job in jobsOf(runner.id).live"
-              :key="job.id"
-              :to="`/jobs/${job.id}`"
-              class="runner-job"
-            >
-              <span class="mono job-link">{{ shortJobId(job.id) }}</span>
-              <span class="job-name">
-                <span class="truncate">{{ job.label }}</span>
-                <span
-                  v-if="jobNote(job)"
-                  class="small wrap-any"
-                  :class="noteTone(job)"
-                  >{{ jobNote(job) }}</span
-                >
-              </span>
-              <span
-                class="mono small"
-                :class="{ muted: job.ticketId === null }"
-                >{{ job.ticketId === null ? '—' : `#${job.ticketId}` }}</span
+            <div class="full">
+              <dt>{{ m.runners.tools }}</dt>
+              <dd class="row">
+                <template v-if="runner.tools?.length">
+                  <span
+                    v-for="tool in runner.tools"
+                    :key="tool.name"
+                    class="badge"
+                    :class="tool.loggedIn ? 'tone-outline' : 'tone-neutral'"
+                    >{{ m.runners.toolState(tool.name, tool.loggedIn) }}</span
+                  >
+                </template>
+                <span v-else-if="runner.tools" class="badge tone-neutral">{{
+                  m.runners.noTools
+                }}</span>
+                <span v-else class="muted">{{ m.runners.unknown }}</span>
+              </dd>
+            </div>
+          </dl>
+          <div class="runner-jobs">
+            <div class="runner-col">
+              <div class="sub">
+                {{ m.runners.live }}
+                <span>{{
+                  m.runners.countJobs(jobsOf(runner.id).live.length)
+                }}</span>
+              </div>
+              <NuxtLink
+                v-for="job in jobsOf(runner.id).live"
+                :key="job.id"
+                :to="`/jobs/${job.id}`"
+                class="runner-job"
               >
-              <span class="job-state">
-                <StatusBadge
-                  :tone="runnerJobTone(job.status)"
-                  :text="m.jobStatus[job.status]"
-                />
-                <span class="mono muted tiny">{{ jobTime(job) }}</span>
-              </span>
-            </NuxtLink>
-            <div
-              v-if="!jobsOf(runner.id).live.length"
-              class="runner-none muted"
-            >
-              {{
-                runner.connected ? m.runners.liveEmpty : m.runners.liveOffline
-              }}
-            </div>
-          </div>
-          <div class="runner-col">
-            <div class="sub">
-              {{ m.runners.recent }}
-              <span>{{
-                m.runners.countJobs(jobsOf(runner.id).recent.length)
-              }}</span>
-            </div>
-            <NuxtLink
-              v-for="job in jobsOf(runner.id).recent"
-              :key="job.id"
-              :to="`/jobs/${job.id}`"
-              class="runner-job"
-            >
-              <span class="mono job-link">{{ shortJobId(job.id) }}</span>
-              <span class="job-name">
-                <span class="truncate">{{ job.label }}</span>
+                <span class="mono job-link">{{ shortJobId(job.id) }}</span>
+                <span class="job-name">
+                  <span class="truncate">{{ job.label }}</span>
+                  <span
+                    v-if="jobNote(job)"
+                    class="small wrap-any"
+                    :class="noteTone(job)"
+                    >{{ jobNote(job) }}</span
+                  >
+                </span>
                 <span
-                  v-if="jobNote(job)"
-                  class="small wrap-any"
-                  :class="noteTone(job)"
-                  >{{ jobNote(job) }}</span
+                  class="mono small"
+                  :class="job.ticketId === null ? 'muted' : 'ticket-ref'"
+                  >{{ job.ticketId === null ? '—' : `#${job.ticketId}` }}</span
                 >
-              </span>
-              <span
-                class="mono small"
-                :class="{ muted: job.ticketId === null }"
-                >{{ job.ticketId === null ? '—' : `#${job.ticketId}` }}</span
+                <span class="job-state">
+                  <StatusBadge
+                    :tone="runnerJobTone(job.status)"
+                    :text="m.jobStatus[job.status]"
+                  />
+                  <span class="mono muted tiny">{{ jobTime(job) }}</span>
+                </span>
+              </NuxtLink>
+              <div
+                v-if="!jobsOf(runner.id).live.length"
+                class="runner-none muted"
               >
-              <span class="job-state">
-                <StatusBadge
-                  :tone="runnerJobTone(job.status)"
-                  :text="m.jobStatus[job.status]"
-                />
-                <span class="mono muted tiny">{{ jobTime(job) }}</span>
-              </span>
-            </NuxtLink>
-            <div
-              v-if="!jobsOf(runner.id).recent.length"
-              class="runner-none muted"
-            >
-              {{ m.runners.recentEmpty }}
+                {{
+                  runner.connected ? m.runners.liveEmpty : m.runners.liveOffline
+                }}
+              </div>
+            </div>
+            <div class="runner-col">
+              <div class="sub">
+                {{ m.runners.recent }}
+                <span>{{
+                  m.runners.countJobs(jobsOf(runner.id).recent.length)
+                }}</span>
+              </div>
+              <NuxtLink
+                v-for="job in jobsOf(runner.id).recent"
+                :key="job.id"
+                :to="`/jobs/${job.id}`"
+                class="runner-job"
+              >
+                <span class="mono job-link">{{ shortJobId(job.id) }}</span>
+                <span class="job-name">
+                  <span class="truncate">{{ job.label }}</span>
+                  <span
+                    v-if="jobNote(job)"
+                    class="small wrap-any"
+                    :class="noteTone(job)"
+                    >{{ jobNote(job) }}</span
+                  >
+                </span>
+                <span
+                  class="mono small"
+                  :class="job.ticketId === null ? 'muted' : 'ticket-ref'"
+                  >{{ job.ticketId === null ? '—' : `#${job.ticketId}` }}</span
+                >
+                <span class="job-state">
+                  <StatusBadge
+                    :tone="runnerJobTone(job.status)"
+                    :text="m.jobStatus[job.status]"
+                  />
+                  <span class="mono muted tiny">{{ jobTime(job) }}</span>
+                </span>
+              </NuxtLink>
+              <div
+                v-if="!jobsOf(runner.id).recent.length"
+                class="runner-none muted"
+              >
+                {{ m.runners.recentEmpty }}
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   </div>
 </template>

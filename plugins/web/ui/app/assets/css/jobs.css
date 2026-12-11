@@ -72,7 +72,41 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 14px;
-    margin-bottom: 8px;
+    padding: 14px 16px 8px;
+  }
+  /* The job list and the runner page fill the page edge to edge, like /develop. */
+  .jobs-page,
+  .runners-page {
+    margin: -24px;
+    min-height: calc(100vh - 56px);
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .runners-page .page-head {
+    padding-bottom: 10px;
+  }
+  .runners-body {
+    flex: 1;
+    padding: 0 16px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  /* Placeholders drawn in the shape of the content they stand for */
+  .sk {
+    display: block;
+    height: 12px;
+    border-radius: 4px;
+    background: var(--line);
+  }
+  .sk-row {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
   }
   .page-head h1 {
     font-size: 20px;
@@ -136,7 +170,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    margin-bottom: 10px;
+    padding: 0 16px 10px;
   }
   .search-field {
     display: flex;
@@ -229,10 +263,9 @@
 
   /* Job list */
   .jobs-main {
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    flex: 1;
+    border-top: 1px solid var(--line);
     background: var(--card);
-    overflow: hidden;
   }
   .jobs-pad {
     padding: 16px;
@@ -349,12 +382,196 @@
   }
 
   /* Job page */
+  .job-page {
+    margin: -24px;
+    padding: 16px 24px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  /* Panels on the job and runner pages use the design's 14px inset. */
+  .job-page .card-head,
+  .runners-page .card-head {
+    padding: 10px 14px;
+  }
+  .job-page .card-body,
+  .job-page .exchange,
+  .job-page .sibling,
+  .job-page .timeline {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .job-page .card-body {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .job-page .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 32px 16px;
+  }
+  .job-page .empty strong {
+    margin: 0;
+    font-size: 13px;
+  }
   .job-crumbs {
     display: flex;
     gap: 6px;
     align-items: center;
-    margin-bottom: 16px;
+    margin: 0;
+    font-size: 13px;
     color: var(--muted);
+  }
+  .job-crumbs a {
+    color: var(--primary-text);
+  }
+  .sk-head {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+  .sk-facts {
+    padding: 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 14px;
+  }
+  .sk-facts > div,
+  .sk-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sk-lines {
+    padding: 14px;
+    gap: 10px;
+  }
+  .sk-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sk-wrap {
+    padding: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+  }
+  .sk-stack {
+    padding: 0 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .sk-h10 {
+    height: 10px;
+  }
+  .sk-h16 {
+    height: 16px;
+  }
+  .sk-h18 {
+    height: 18px;
+  }
+  .sk-h20 {
+    height: 20px;
+  }
+  .sk-w40p {
+    width: 40%;
+  }
+  .sk-w55p {
+    width: 55%;
+  }
+  .sk-w62p {
+    width: 62%;
+  }
+  .sk-w65p {
+    width: 65%;
+  }
+  .sk-w70p {
+    width: 70%;
+  }
+  .sk-w72p {
+    width: 72%;
+  }
+  .sk-w80p {
+    width: 80%;
+  }
+  .sk-w38p {
+    width: 38%;
+  }
+  .sk-w45p {
+    width: 45%;
+  }
+  .sk-w48p {
+    width: 48%;
+  }
+  .sk-w50p {
+    width: 50%;
+  }
+  .sk-w58p {
+    width: 58%;
+  }
+  .sk-w60p {
+    width: 60%;
+  }
+  .sk-w75p {
+    width: 75%;
+  }
+  .sk-w85p {
+    width: 85%;
+  }
+  .runners-body-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .no-report-icon {
+    color: var(--line2);
+  }
+  .sk-w48 {
+    width: 48px;
+  }
+  .sk-w56 {
+    width: 56px;
+  }
+  .sk-w60 {
+    width: 60px;
+  }
+  .sk-w64 {
+    width: 64px;
+  }
+  .sk-w72 {
+    width: 72px;
+  }
+  .sk-w80 {
+    width: 80px;
+  }
+  .sk-w90 {
+    width: 90px;
+  }
+  .sk-w120 {
+    width: 120px;
+  }
+  .sk-w140 {
+    width: 140px;
+  }
+  .sk-w160 {
+    width: 160px;
+  }
+  .sk-w180 {
+    width: 180px;
+  }
+  .sk-w200 {
+    width: 200px;
+  }
+  .sk-w260 {
+    width: 260px;
   }
   .job-error {
     display: flex;
@@ -389,7 +606,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    margin-bottom: 16px;
   }
   .job-title {
     display: flex;
@@ -560,7 +776,7 @@
   }
   .quota-facts {
     margin: 0;
-    padding: 12px 16px 0;
+    padding: 12px 14px;
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: 12px 20px;
@@ -576,6 +792,9 @@
     gap: 4px;
     padding: 10px 16px;
     border-top: 1px solid var(--line);
+  }
+  .job-quota > .card-body {
+    padding-top: 0;
   }
   .card-head + .exchange {
     border-top: 0;
@@ -643,11 +862,30 @@
   .files-table .num {
     text-align: right;
   }
+  .files-table th,
+  .files-table td {
+    padding: 6px 8px;
+  }
+  .files-table th {
+    font-size: 11px;
+    line-height: 16px;
+  }
+  .files-table th:first-child,
+  .files-table td:first-child,
+  .files-table th:last-child,
+  .files-table td:last-child {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
   .commits {
-    padding: 10px 16px;
+    padding: 10px 14px 12px;
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .commits .label {
+    font-size: 11px;
+    line-height: 16px;
   }
   .sibling {
     display: flex;
@@ -667,6 +905,9 @@
   }
 
   /* Runner page */
+  .runners-empty .empty {
+    padding: 48px 16px 20px;
+  }
   .runners-empty .empty p {
     max-width: 520px;
     margin: 0 auto;
@@ -687,6 +928,9 @@
   }
   .runner-card {
     overflow: hidden;
+  }
+  .runner-card .ticket-ref {
+    color: var(--primary-text);
   }
   .runner-card.differs {
     border-color: var(--warn);
@@ -716,7 +960,7 @@
     display: flex;
     gap: 8px;
     align-items: flex-start;
-    padding: 8px 16px;
+    padding: 8px 14px;
     border-bottom: 1px solid var(--line);
     background: var(--warn-bg);
     color: var(--warn);
@@ -730,7 +974,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
     gap: 10px 20px;
-    padding: 12px 16px;
+    padding: 12px 14px;
     border-bottom: 1px solid var(--line);
   }
   .runner-facts .full {
@@ -751,7 +995,7 @@
     line-height: 16px;
     font-weight: 600;
     color: var(--muted);
-    padding: 10px 16px 6px;
+    padding: 10px 14px 6px;
     display: flex;
     gap: 6px;
   }
@@ -763,7 +1007,7 @@
     grid-template-columns: 72px minmax(0, 1fr) 40px auto;
     column-gap: 10px;
     align-items: start;
-    padding: 6px 16px;
+    padding: 6px 14px;
     border-top: 1px solid var(--line);
     color: var(--fg);
     text-decoration: none;
@@ -788,11 +1032,19 @@
     gap: 2px;
   }
   .runner-none {
-    padding: 10px 16px 14px;
+    padding: 10px 14px 14px;
     border-top: 1px solid var(--line);
   }
 
   @media (max-width: 720px) {
+    .jobs-page,
+    .runners-page {
+      margin: -16px -12px;
+    }
+    .job-page {
+      margin: -16px -12px;
+      padding: 12px 12px 32px;
+    }
     .job-table {
       min-width: 0;
     }
