@@ -2,6 +2,7 @@ import type { Config, WorkspaceConfig } from '@tsugimori/config';
 import type {
   CheckContext,
   CheckItem,
+  HostProgram,
   PluginDefinition,
   PluginInstanceConfig,
   SetupDependencies,
@@ -22,6 +23,7 @@ import type { PluginRegistry } from './registry.ts';
 
 import { runCommand } from './commands.ts';
 import { describeError } from './errors.ts';
+import { coreHostPrograms, hostProgramReports } from './host-programs.ts';
 import {
   contributesToolsOrServices,
   pluginEnabled,
@@ -39,6 +41,8 @@ export interface CheckReport extends Omit<CheckItem, 'error'> {
    * chat text shows its first line.
    */
   cause?: string;
+  /** The declaration behind a missing host program, for its install command. */
+  hostProgram?: HostProgram;
   target: string;
 }
 
@@ -184,7 +188,16 @@ export class EnvironmentChecks {
       status: item.status as CheckItem['status'],
       target: 'core',
     }));
-    return [...checks, ...listenerConflicts(snapshot.config, registry)];
+    return [
+      ...checks,
+      ...(await hostProgramReports(
+        coreHostPrograms,
+        'core',
+        checks,
+        this.#deps.findProgram,
+      )),
+      ...listenerConflicts(snapshot.config, registry),
+    ];
   }
 
   async plugin(
@@ -195,7 +208,7 @@ export class EnvironmentChecks {
   ): Promise<CheckReport[]> {
     try {
       const context = await ctx;
-      return (
+      const reports: CheckReport[] = (
         (await plugin?.checks?.({
           ...context,
           runtimeDir: pluginRuntimeDir(this.#workspace, plugin.name),
@@ -208,6 +221,15 @@ export class EnvironmentChecks {
         ...(output && { output: describeError(output, this.#redact) }),
         target,
       }));
+      return [
+        ...reports,
+        ...(await hostProgramReports(
+          plugin?.hostPrograms ?? [],
+          target,
+          reports,
+          this.#deps.findProgram,
+        )),
+      ];
     } catch (error) {
       return [
         {
@@ -273,7 +295,7 @@ export class EnvironmentChecks {
     for (const plugin of registry.enabled(config)) {
       const options = config.plugins?.[plugin.name];
       if (
-        !plugin.checks ||
+        (!plugin.checks && !plugin.hostPrograms?.length) ||
         (!contributesToolsOrServices(plugin) &&
           (!plugin.workspaceSetup || !options))
       )
@@ -346,7 +368,10 @@ export class EnvironmentChecks {
                   capabilities: ['exec'],
                 },
               ];
-        const failures = reports.filter(({ status }) => status === 'fail');
+        // A missing host program is reported, not a reason to skip the backend.
+        const failures = reports.filter(
+          ({ hostProgram, status }) => status === 'fail' && !hostProgram,
+        );
         return {
           kind,
           reports,

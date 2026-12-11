@@ -1,3 +1,4 @@
+import type { Config } from '@tsugimori/config';
 import type { PublicWebNetwork } from '@tsugimori/egress';
 import type { DownloadResponse } from '@tsugimori/egress/web-download';
 import type {
@@ -21,6 +22,7 @@ import {
   webDownloadTimeoutMs,
 } from '@tsugimori/egress/web-download';
 import {
+  HostProgramMissing,
   ToolFailure,
   toolResultWithImages,
   webDownloadToolName,
@@ -28,6 +30,7 @@ import {
 
 import { visual } from './attachments.ts';
 import { findFfmpeg, prepareImage } from './media.ts';
+import { systemMessages } from './system-messages.ts';
 import { urlFilename } from './web-image.ts';
 
 function fetchWebDownload(
@@ -70,6 +73,7 @@ interface TaskDownloads {
 
 export function webDownloadTool({
   imageLimits,
+  locale = 'en',
   workdir,
   task,
   io,
@@ -77,6 +81,8 @@ export function webDownloadTool({
 }: {
   imageLimits?: ImageLimits;
   io?: PublicWebNetwork;
+  /** The workspace locale of the note about a missing host program. */
+  locale?: Config['locale'];
   observe?: (data: {
     durationMs: number;
     /** Why the download or its image preview failed. */
@@ -174,7 +180,13 @@ export function webDownloadTool({
               note: 'The image exceeds the model’s source size limit.',
             };
           const command = await findFfmpeg();
-          if (!command) throw new Error('ffmpeg is unavailable');
+          if (!command) {
+            failure = new HostProgramMissing('ffmpeg');
+            return {
+              ...result,
+              note: systemMessages(locale).hostPrograms.downloadedImage,
+            };
+          }
           const image = await prepareImage(
             response.bytes,
             attachment,

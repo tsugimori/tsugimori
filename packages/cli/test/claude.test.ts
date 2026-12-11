@@ -16,6 +16,9 @@ import type {
 
 import { Tracer } from '../../trace/src/index.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 type ClaudeQuery = NonNullable<
   ConstructorParameters<typeof ClaudeAgent>[0]['query']
 >;
@@ -193,6 +196,7 @@ test(
       },
     ]);
     const gateway = new Gateway({
+      setup: { findProgram: present },
       workspace,
       registry,
       store,

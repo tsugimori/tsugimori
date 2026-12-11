@@ -11,6 +11,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 type ScheduleRecord = Parameters<SqliteStore['createSchedule']>[0];
 
 test(
@@ -99,6 +102,7 @@ test(
       },
     ]);
     const gateway = new Gateway({
+      setup: { findProgram: present },
       log: (entry) => logs.push(entry),
       registry,
       store,
@@ -601,6 +605,7 @@ test(
       },
     ]);
     const gateway = new Gateway({
+      setup: { findProgram: present },
       log: () => undefined,
       registry,
       store,
@@ -873,6 +878,7 @@ test(
     ]);
     const createGateway = () =>
       new Gateway({
+        setup: { findProgram: present },
         log: (entry) => logs.push(entry),
         registry,
         store,

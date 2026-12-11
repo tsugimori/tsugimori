@@ -25,6 +25,9 @@ import {
   readGatewayWebhook,
 } from '../src/removal.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 async function workspace(t: TestContext, kind: string, long = false) {
   const parent = await mkdtemp(join(tmpdir(), 'tsm-remove-cli-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
@@ -137,6 +140,7 @@ test('CLI removal in a running workspace waits for the gateway to stop the adapt
   ]);
   const logs = t.mock.method(console, 'log', () => {});
   const daemon = main(['start', root], registry, {
+    findProgram: present,
     runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
   });
   try {
@@ -284,6 +288,7 @@ test('CLI doctor rechecks startup tool health through the running gateway', asyn
   ]);
   const log = t.mock.method(console, 'log', () => {});
   const daemon = main(['start', root], registry, {
+    findProgram: present,
     runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
   });
   try {

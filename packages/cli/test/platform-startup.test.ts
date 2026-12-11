@@ -14,6 +14,9 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { namedCredentialStore } from '../../plugin-sdk/src/index.ts';
 import { main } from '../src/index.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 type AdapterContext = Parameters<TelegramAdapter['start']>[0];
 type ScheduleRecord = Parameters<SqliteStore['createSchedule']>[0];
 
@@ -99,6 +102,7 @@ async function fixture(
   };
   const deps = {
     fetch,
+    findProgram: present,
     runCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
   };
   const registry = new PluginRegistry([

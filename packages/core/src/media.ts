@@ -7,14 +7,14 @@ import type {
   MediaUpload,
 } from '@tsugimori/plugin-sdk';
 
-import { ToolFailure } from '@tsugimori/plugin-sdk';
+import { HostProgramMissing, ToolFailure } from '@tsugimori/plugin-sdk';
 import { spawn } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, extname, join, resolve } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
+import { findProgram } from './host-programs.ts';
 import { lottieFrames, stickerEdge, stickerFrames } from './lottie.ts';
 
 const frameBytes = stickerEdge * stickerEdge * 4;
@@ -32,27 +32,8 @@ export class FfmpegMissing extends Error {}
 
 class FfmpegOutputLimit extends Error {}
 
-export async function findFfmpeg() {
-  const executable = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  const pathEnv = process.env.PATH;
-  if (!pathEnv) return;
-  for (const entry of pathEnv.split(delimiter)) {
-    const path = resolve(entry, executable);
-    try {
-      if (!(await stat(path)).isFile()) continue;
-      await access(path, constants.X_OK);
-      return path;
-    } catch (error) {
-      if (!(
-        error instanceof Error &&
-        'code' in error &&
-        (error.code === 'ENOENT' ||
-          error.code === 'ENOTDIR' ||
-          error.code === 'EACCES')
-      ))
-        throw error;
-    }
-  }
+export function findFfmpeg() {
+  return findProgram('ffmpeg');
 }
 
 async function ffmpeg(
@@ -155,11 +136,7 @@ export async function prepareAudio(
 ): Promise<Pick<MediaUpload, 'audioDurationMs' | 'file'>> {
   signal.throwIfAborted();
   const command = await findFfmpeg();
-  const missing = () =>
-    new ToolFailure(
-      'ffmpeg is required to send audio. Install it and make it available on PATH.',
-    );
-  if (!command) throw missing();
+  if (!command) throw new HostProgramMissing('ffmpeg');
 
   const input = [
     ...pipeInput,
@@ -258,7 +235,8 @@ export async function prepareAudio(
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ToolFailure) throw error;
-    if (error instanceof FfmpegMissing) throw missing();
+    if (error instanceof FfmpegMissing)
+      throw new HostProgramMissing('ffmpeg', { cause: error });
     if (error instanceof FfmpegOutputLimit) throw tooLarge();
     throw new ToolFailure(
       'Could not decode and encode this audio with ffmpeg',

@@ -1,4 +1,4 @@
-import type { WebMediaConfig } from '@tsugimori/config';
+import type { Config, WebMediaConfig } from '@tsugimori/config';
 import type { TcpEgressProxy } from '@tsugimori/egress';
 import type {
   MediaFrameLayout,
@@ -55,6 +55,7 @@ import { basename, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 import { findFfmpeg } from './media.ts';
+import { systemMessages } from './system-messages.ts';
 import { createMediaDirectory } from './web-media-storage.ts';
 
 const defaultMaxBytes = 200 * 1024 ** 2;
@@ -233,6 +234,7 @@ export function webMediaTool({
   extractors = [],
   imageLimits,
   ffmpegCommand = findFfmpeg,
+  locale = 'en',
   observe,
   signedInBrowser,
   task,
@@ -242,6 +244,8 @@ export function webMediaTool({
   extractors?: readonly MediaExtractor[];
   ffmpegCommand?: typeof findFfmpeg;
   imageLimits?: ImageLimits;
+  /** The workspace locale of the messages about missing host programs. */
+  locale?: Config['locale'];
   observe?: (observation: MediaObservation) => void;
   /** Whether a turn of the principal may use the signed-in browser profile. */
   signedInBrowser(principal: PrincipalRef): boolean;
@@ -567,9 +571,7 @@ export function webMediaTool({
               }
             } else if (!mime.startsWith('audio/')) {
               observation.incompleteReason ??= 'ffmpeg';
-              hints.push(
-                'Video frames are unavailable because host ffmpeg is missing.',
-              );
+              hints.push(systemMessages(locale).hostPrograms.mediaFrames);
             }
             file = {
               path: relativePath(root, path),
@@ -589,9 +591,7 @@ export function webMediaTool({
               observation.incompleteReason = 'login';
               hints.unshift(loginHint());
             } else if (issue === 'ffmpeg')
-              hints.unshift(
-                'Host ffmpeg is required to download this media or range.',
-              );
+              hints.unshift(systemMessages(locale).hostPrograms.mediaDownload);
             else
               hints.unshift(
                 'Media could not be downloaded. ' + unavailableHint,

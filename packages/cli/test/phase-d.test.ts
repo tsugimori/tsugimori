@@ -33,6 +33,9 @@ import { test, type TestContext } from 'node:test';
 import { namedCredentialStore } from '../../plugin-sdk/src/index.ts';
 import { main } from '../src/index.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 const ok = { exitCode: 0, stdout: '', stderr: '' };
 const missing = { ...ok, exitCode: 1 };
 const asset = 'codex-package-x86_64-unknown-linux-musl.tar.gz';
@@ -103,7 +106,10 @@ test('setup prints the guided platform and registered agent commands for an empt
   const workspace = join(await fixture(t), "owner's workspace");
   const logs = t.mock.method(console, 'log', () => {});
   assert.equal(
-    await main(['setup', workspace], undefined, { runCommand: async () => ok }),
+    await main(['setup', workspace], undefined, {
+      runCommand: async () => ok,
+      findProgram: present,
+    }),
     0,
   );
   const lines = logs.mock.calls.map(({ arguments: [line] }) => line);
@@ -329,6 +335,7 @@ test('doctor reads only enabled checks, reports repairs and leaves the workspace
   const commands: string[][] = [];
   const status = await main(['doctor', workspace, '--json'], undefined, {
     runCommand: cliRunner(commands),
+    findProgram: present,
     fetch: async () => {
       assert.fail('Disabled plugins must not send requests');
     },
@@ -341,6 +348,8 @@ test('doctor reads only enabled checks, reports repairs and leaves the workspace
       'node',
       'database',
       'git',
+      'ffmpeg',
+      'gh',
       'ingress-web',
       'ingress-webhooks',
       'ingress-handoff.control',
@@ -384,7 +393,10 @@ test('startup and doctor report configured listener conflicts and their addresse
       },
     },
   ]);
-  const deps: SetupDependencies = { runCommand: async () => ok };
+  const deps: SetupDependencies = {
+    runCommand: async () => ok,
+    findProgram: present,
+  };
   const logs = t.mock.method(console, 'log', () => {});
   const reports = () =>
     JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0])) as {
@@ -463,6 +475,7 @@ test('doctor reports webhook ingress and the LINE endpoint check', async (t) => 
   const registry = new PluginRegistry([line]);
   const deps: SetupDependencies = {
     runCommand: async () => ok,
+    findProgram: present,
     fetch: async (url) => {
       assert.equal(String(url), 'https://api.line.me/v2/bot/info');
       return Response.json({
@@ -492,7 +505,10 @@ test('terminal setup saves the Bitwarden CLI version and preserves plugin option
   const registry = new PluginRegistry([{ ...bitwarden, install }]);
   t.mock.method(console, 'log', () => {});
   assert.equal(
-    await main(['setup', workspace], registry, { runCommand: async () => ok }),
+    await main(['setup', workspace], registry, {
+      runCommand: async () => ok,
+      findProgram: present,
+    }),
     0,
   );
   assert.deepEqual((await loadSettings(workspace, registry)).plugins, {
@@ -517,6 +533,7 @@ test('setup prints package installs, verifies Codex archives and bumps pins only
     platform: 'linux' as const,
     arch: 'x64',
     runCommand: cliRunner(commands),
+    findProgram: present,
   };
   const runtime = join(workspace, '..', 'runtime', 'codex');
   const previous = join(runtime, '1.2.3');
@@ -1498,6 +1515,7 @@ test('doctor checks only the configured sandbox backends', async (t) => {
     const probes: string[] = [];
     const status = await main(['doctor', workspace, '--json'], undefined, {
       platform: 'linux',
+      findProgram: present,
       async runCommand([bin]) {
         probes.push(bin);
         return bin === 'git' ? ok : missing;
@@ -1506,9 +1524,15 @@ test('doctor checks only the configured sandbox backends', async (t) => {
     assert.equal(status, 1);
     const items = JSON.parse(String(logs.mock.calls.at(-1)?.arguments[0]));
     assert.deepEqual(
-      items
-        .filter(({ target }: { target: string }) => target.startsWith('exec/'))
-        .map(({ target }: { target: string }) => target),
+      [
+        ...new Set(
+          items
+            .filter(({ target }: { target: string }) =>
+              target.startsWith('exec/'),
+            )
+            .map(({ target }: { target: string }) => target),
+        ),
+      ],
       [`exec/${kind}`],
     );
     assert.ok(probes.includes(executable));
@@ -1522,6 +1546,7 @@ test('doctor selects the first usable sandbox backend in order', async (t) => {
     const workspace = await fixture(t, { exec: {} });
     await main(['doctor', workspace, '--json'], undefined, {
       platform: 'linux',
+      findProgram: present,
       async runCommand([bin]) {
         return bin === 'git' || usable.includes(bin) ? ok : missing;
       },
@@ -1544,7 +1569,9 @@ test('doctor selects the first usable sandbox backend in order', async (t) => {
   assert.match(selection?.cause ?? '', /^podman: Podman is unavailable/);
   assert.ok(
     fallback
-      .filter(({ target }) => target === 'exec/podman')
+      .filter(
+        ({ target, status }) => target === 'exec/podman' && status !== 'ok',
+      )
       .every(({ status }) => status === 'warn'),
   );
   assert.ok(!fallback.some(({ status }) => status === 'fail'));
@@ -1572,6 +1599,7 @@ test('setup --yes installs missing bubblewrap with the system package manager', 
   const runs: { command: readonly string[]; interactive?: boolean }[] = [];
   const status = await main(['setup', workspace, '--yes'], undefined, {
     platform: 'linux',
+    findProgram: present,
     async runCommand(command, options) {
       runs.push({ command, interactive: options?.interactive });
       const [bin] = command;

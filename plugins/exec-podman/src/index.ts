@@ -679,6 +679,42 @@ function lastLines(text: string, count = 10) {
 
 export default definePlugin({
   name: 'exec-podman',
+  hostPrograms: [
+    {
+      program: 'podman',
+      debian: 'podman',
+      required: true,
+      installUrl: 'https://podman.io/docs/installation',
+      features: [
+        { en: 'the Podman sandbox backend', 'zh-TW': 'Podman 沙箱後端' },
+      ],
+    },
+    {
+      program: 'newuidmap',
+      debian: 'uidmap',
+      packages: { dnf: 'shadow-utils', pacman: 'shadow' },
+      required: true,
+      installUrl: 'https://podman.io/docs/installation',
+      features: [
+        {
+          en: 'rootless Podman user namespaces',
+          'zh-TW': '無根權限 Podman 的使用者命名空間',
+        },
+      ],
+    },
+    {
+      program: 'passt',
+      debian: 'passt',
+      required: true,
+      installUrl: 'https://passt.top/',
+      features: [
+        {
+          en: 'rootless Podman networking',
+          'zh-TW': '無根權限 Podman 的網路',
+        },
+      ],
+    },
+  ],
   execBackends: [backend],
   async checks({ platform, runCommand, buildSandboxBase }) {
     const client = new PodmanClient();

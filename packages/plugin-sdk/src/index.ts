@@ -34,6 +34,7 @@ import type {
   CliAdditionLocation,
   TriggerReason,
 } from './admin.ts';
+import type { HostProgram } from './host-programs.ts';
 import type {
   AgentImage,
   AttachmentContent,
@@ -61,8 +62,6 @@ import type {
   SetupStep,
   StagedInstall,
 } from './setup.ts';
-
-import type { HostProgram } from './host-programs.ts';
 
 import { compactContextReplies } from './media.ts';
 

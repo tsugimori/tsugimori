@@ -28,6 +28,9 @@ import { conditionLimits } from '../src/condition-wakes.ts';
 import { Gateway, type Logger, PluginRegistry } from '../src/index.ts';
 import { systemMessages, updateReportText } from '../src/system-messages.ts';
 
+/** Host programs count as installed, so checks do not depend on this machine. */
+const present = async (program: string) => `/usr/bin/${program}`;
+
 const owner = '79';
 const fallback = 'fake-owner';
 const telegram = 'telegram-owner';
@@ -254,6 +257,7 @@ async function fixture(
         );
       const connection = await connected;
       const gateway = new Gateway({
+        setup: { findProgram: present },
         workspace,
         registry,
         store,
