@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<title>開發任務列表（定案）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}a:hover{color:var(--priTx)}
+.tb{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;overflow:clip}
+.tb th{font:500 11px/16px var(--sans);color:var(--mut);text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tb td{font:400 13px/20px var(--sans);color:var(--fg);padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb tbody tr:hover td{background:var(--hover)}
+.tg{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:4px;font:500 11px/18px var(--sans);white-space:nowrap;vertical-align:middle}
+.t-ok{color:var(--ok);background:var(--okBg)}.t-run{color:var(--run);background:var(--runBg)}.t-warn{color:var(--warn);background:var(--warnBg)}.t-bad{color:var(--bad);background:var(--badBg)}.t-wait{color:var(--wait);background:var(--waitBg)}.t-neu{color:var(--neu);background:var(--neuBg)}.t-pri{color:var(--priTx);background:var(--hl)}
+.mono{font-family:var(--mono);font-size:12px}.tr1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 8px}
+.bt{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line2);background:var(--card);color:var(--fg);font:500 12px/16px var(--sans);cursor:pointer;white-space:nowrap}
+.bt:hover{background:var(--hover)}.bt-pri{background:var(--pri);border-color:var(--pri);color:var(--priOn)}
+.row{display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}.row:hover{background:var(--hover)}
+.sk{display:block;height:12px;border-radius:4px;background:var(--line)}
+.emp{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center;color:var(--mut);font:400 13px/20px var(--sans)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:1px solid var(--pri);outline-offset:2px}
+</style>
+</helmet>
+<dc-import name="Shell" current="develop" mobile="{{shellMobile}}" theme="{{shellTheme}}" pending="{{pendingNum}}" runners="{{shellRunners}}" min-h="100vh" hint-size="100%,1300px">
+<div style="font-family:var(--sans);background:var(--bg);color:var(--fg);flex:1;display:flex;flex-direction:column">
+
+
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 16px;border-bottom:1px solid var(--line)">
+  <label style="display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;flex:1 1 200px;max-width:280px;border:1px solid var(--line2);border-radius:4px;color:var(--mut)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg><input aria-label="搜尋" placeholder="搜尋…  /" style="border:0;outline:0;background:transparent;color:var(--fg);font:400 12px/16px var(--sans);width:100%;min-width:0"></label>
+  <button class="bt" type="button">專案 · 全部 ▾</button><button class="bt" type="button">聊天室 · 全部 ▾</button><button class="bt" type="button">Runner · 全部 ▾</button>
+  <button class="bt" type="button" style="border-style:dashed;color:var(--mut)">＋ 篩選</button>
+  <span style="flex:1"></span>
+  <span style="font:400 12px/16px var(--sans);color:var(--mut)">{{countLabel}}</span>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;align-items:flex-start;flex:1">
+
+<main style="flex:999 1 640px;min-width:0;order:{{mainOrder}}">
+  <div style="display:{{emptyD}}">
+    <div class="emp" style="padding:72px 16px">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--line2)" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 9h8M8 13h5"></path></svg>
+      <div style="font:600 14px/20px var(--sans);color:var(--fg)">還沒有任何 ticket</div>
+      <div style="max-width:420px">在 Telegram 跟機器人說想開發的功能，它會在這裡開第一張 ticket，並把要你決定的事列成題目。</div>
+      <a class="bt" href="#tg">開啟 Telegram 開發聊天室</a>
+    </div>
+    <div style="margin:0 16px;padding:12px 16px;border:1px dashed var(--line2);border-radius:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font:400 13px/20px var(--sans);color:var(--mut)"><span style="font:500 11px/16px var(--sans);color:var(--mut)">篩選後沒有結果時</span><span style="color:var(--fg)">沒有符合「專案：home-infra · Runner：tpe-02」的 ticket</span><span style="flex:1"></span><button class="bt" type="button">清除篩選</button></div>
+  </div>
+  <div style="display:{{loadD}}" aria-busy="true" aria-label="載入中">
+    <sc-for list="{{skGroups}}" as="g" hint-placeholder-count="3">
+      <div style="display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)"><span class="sk" style="width:8px;height:8px;border-radius:50%"></span><span class="sk" style="width:56px"></span></div>
+      <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="3"><div style="display:flex;align-items:center;gap:24px;padding:10px 16px;border-bottom:1px solid var(--line)"><span class="sk" style="width:32px"></span><span class="sk" style="width:{{r.w}};flex:0 1 auto"></span><span style="flex:1"></span><span class="sk" style="width:48px;height:16px"></span><span class="sk" style="width:40px"></span><span class="sk" style="width:36px"></span></div></sc-for>
+    </sc-for>
+  </div>
+  <div style="display:{{errD}};padding:16px">
+    <div role="alert" style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--bad);border-radius:8px;background:var(--badBg);color:var(--fg);font:400 13px/20px var(--sans)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="margin-top:1px"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4M12 16h.01"></path></svg>
+      <div style="flex:1 1 300px;min-width:0"><div style="font-weight:600;color:var(--bad)">無法載入資料</div><div>閘道器發生錯誤。</div><div style="font-size:12px;color:var(--mut);overflow-wrap:anywhere">HTTP 狀態 500 · 請求 <span class="mono">GET /api/develop</span> · 時間 12/10 15:02:11</div></div>
+      <div style="display:flex;gap:6px"><button class="bt bt-pri" type="button">重試</button><button class="bt" type="button">複製錯誤</button></div>
+    </div>
+    <div class="emp" style="padding:48px 16px">沒有可顯示的快取資料。右側「輪到你」是另一支 API，仍然可以使用。</div>
+  </div>
+  <div style="display:{{okD}}">
+  <div style="display:{{dBlock}};overflow-x:auto">
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--pri)"></span>討論中<span style="font-weight:400;color:var(--mut)">2</span></div>
+    <table class="tb" style="min-width:760px">
+      <thead><tr><th scope="col" style="width:7%;padding-left:16px">編號</th><th scope="col" style="width:41%">標題</th><th scope="col" style="width:10%">狀態</th><th scope="col" style="width:7%">待答</th><th scope="col" style="width:9%">工作</th><th scope="col" style="width:16%">合併 → 上線</th><th scope="col" style="width:10%;text-align:right;padding-right:16px">更新</th></tr></thead>
+      <tbody>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#62</a></td><td><a href="FTicket.dc.html" style="font-weight:500">讓 runner 工作完成後自動部署到 staging</a> <span style="color:var(--mut);font-size:12px">mikobot</span></td><td><span class="tg t-pri">討論中</span></td><td><span class="tg t-wait">? 3</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">2 小時</td></tr>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#66</a></td><td><a href="FTicket.dc.html" style="font-weight:500">runner 斷線時自動把工作改派到其他台</a> <span style="color:var(--mut);font-size:12px">mikobot · 父 #45</span></td><td><span class="tg t-pri">討論中</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">昨天</td></tr>
+      </tbody>
+    </table>
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--run)"></span>進行中<span style="font-weight:400;color:var(--mut)">3</span></div>
+    <table class="tb" style="min-width:760px">
+      <tbody>
+        <tr><td style="width:7%;padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#60</a></td><td style="width:41%"><a href="FTicket.dc.html" style="font-weight:500">時間軸改用事件表儲存</a> <span style="color:var(--mut);font-size:12px">mikobot · 父 #45 · 子 #65</span></td><td style="width:10%"><span class="tg t-run">進行中</span></td><td style="width:7%"><span class="tg t-wait">? 2</span></td><td style="width:9%"><span class="tg t-run">▶ 1</span> <span class="tg t-warn">⏸ 1</span> <span class="tg t-bad">× 1</span></td><td style="width:16%"><span style="color:var(--mut)">PR #231</span></td><td style="width:10%;text-align:right;padding-right:16px;color:var(--mut)">2 分</td></tr>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#61</a></td><td><a href="FTicket.dc.html" style="font-weight:500">審查意見自動分類並寫回 ticket</a> <span style="color:var(--mut);font-size:12px">mikobot</span></td><td><span class="tg t-run">進行中</span></td><td><span style="color:var(--mut)">—</span></td><td><span class="tg t-run">▶ 1</span></td><td><span style="color:var(--mut)">PR #229</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">6 分</td></tr>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#58</a></td><td><a href="FTicket.dc.html" style="font-weight:500">Runner 心跳逾時改為 90 秒</a> <span style="color:var(--mut);font-size:12px">home-infra · 維運</span></td><td><span class="tg t-run">進行中</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td><span class="mono">a3f9c21</span> → <span class="tg t-warn">未上線</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">昨天</td></tr>
+      </tbody>
+    </table>
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--neu)"></span>待辦<span style="font-weight:400;color:var(--mut)">2</span></div>
+    <table class="tb" style="min-width:760px">
+      <tbody>
+        <tr><td style="width:7%;padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#63</a></td><td style="width:41%"><a href="FTicket.dc.html" style="font-weight:500">聊天訊息全文搜尋</a> <span style="color:var(--mut);font-size:12px">mikobot</span></td><td style="width:10%"><span class="tg t-neu">待辦</span></td><td style="width:7%"><span style="color:var(--mut)">—</span></td><td style="width:9%"><span style="color:var(--mut)">—</span></td><td style="width:16%"><span style="color:var(--mut)">—</span></td><td style="width:10%;text-align:right;padding-right:16px;color:var(--mut)">12/08</td></tr>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#64</a></td><td><a href="FTicket.dc.html" style="font-weight:500">runner 偵測到新版本時自動更新並重啟</a> <span style="color:var(--mut);font-size:12px">home-infra · 維運</span></td><td><span class="tg t-neu">待辦</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">12/07</td></tr>
+      </tbody>
+    </table>
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--ok)"></span>完成<span style="font-weight:400;color:var(--mut)">6 · 顯示最近 2 張</span></div>
+    <table class="tb" style="min-width:760px">
+      <tbody>
+        <tr><td style="width:7%;padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#55</a></td><td style="width:41%"><a href="FTicket.dc.html" style="font-weight:500">每日備份改用 restic</a> <span style="color:var(--mut);font-size:12px">home-infra · 維運</span></td><td style="width:10%"><span class="tg t-ok">完成</span></td><td style="width:7%"><span style="color:var(--mut)">—</span></td><td style="width:9%"><span style="color:var(--mut)">—</span></td><td style="width:16%"><span class="mono">e81b0d4</span> → <span class="tg t-warn">待驗證</span></td><td style="width:10%;text-align:right;padding-right:16px;color:var(--mut)">12/09</td></tr>
+        <tr><td style="padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#54</a></td><td><a href="FTicket.dc.html" style="font-weight:500">新增 /status 指令回報 runner 狀態</a> <span style="color:var(--mut);font-size:12px">mikobot</span></td><td><span class="tg t-ok">完成</span></td><td><span style="color:var(--mut)">—</span></td><td><span style="color:var(--mut)">—</span></td><td><span class="mono">7d2e9f0</span> → <span class="tg t-ok">✓ 已驗證</span></td><td style="text-align:right;padding-right:16px;color:var(--mut)">12/07</td></tr>
+      </tbody>
+    </table>
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--mut)"></span>延後<span style="font-weight:400;color:var(--mut)">1</span></div>
+    <table class="tb" style="min-width:760px">
+      <tbody>
+        <tr><td style="width:7%;padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#50</a></td><td style="width:41%"><a href="FTicket.dc.html" style="font-weight:500;color:var(--mut)">多使用者權限</a></td><td style="width:10%"><span class="tg t-neu">延後</span></td><td style="width:7%"><span style="color:var(--mut)">—</span></td><td style="width:9%"><span style="color:var(--mut)">—</span></td><td style="width:16%"><span style="color:var(--mut)">—</span></td><td style="width:10%;text-align:right;padding-right:16px;color:var(--mut)">11/28</td></tr>
+      </tbody>
+    </table>
+    <div style="display:flex;align-items:center;gap:8px;min-width:760px;padding:6px 16px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:var(--mut)"></span>放棄<span style="font-weight:400;color:var(--mut)">1</span></div>
+    <table class="tb" style="min-width:760px">
+      <tbody>
+        <tr><td style="width:7%;padding-left:16px"><a class="mono" href="FTicket.dc.html" style="color:var(--mut)">#47</a></td><td style="width:41%"><a href="FTicket.dc.html" style="font-weight:500;color:var(--mut);text-decoration:line-through">改用 Discord 當主要介面</a></td><td style="width:10%"><span class="tg t-neu">放棄</span></td><td style="width:7%"><span style="color:var(--mut)">—</span></td><td style="width:9%"><span style="color:var(--mut)">—</span></td><td style="width:16%"><span style="color:var(--mut)">—</span></td><td style="width:10%;text-align:right;padding-right:16px;color:var(--mut)">11/20</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div style="display:{{mBlock}}">
+    <sc-for list="{{mgroups}}" as="g" hint-placeholder-count="4">
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--card);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="background:{{g.dot}}"></span>{{g.name}}<span style="font-weight:400;color:var(--mut)">{{g.count}}</span></div>
+      <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="2"><a class="row" href="FTicket.dc.html" style="flex-direction:column;gap:2px"><span style="display:flex;gap:6px;min-width:0"><span class="mono" style="color:var(--mut);line-height:20px">{{r.id}}</span><span class="tr1" style="font:500 13px/20px var(--sans);min-width:0;flex:1">{{r.title}}</span><span style="font-size:12px;color:var(--mut);line-height:20px">{{r.time}}</span></span><span style="display:flex;gap:6px;flex-wrap:wrap;padding-left:34px"><sc-for list="{{r.tags}}" as="x" hint-placeholder-count="2"><span class="tg {{x.c}}">{{x.t}}</span></sc-for></span></a></sc-for>
+    </sc-for>
+  </div>
+
+  <div style="display:flex;align-items:center;gap:8px;padding:6px 16px;margin-top:16px;background:var(--card);border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:600 12px/16px var(--sans)"><span class="dot" style="box-shadow:inset 0 0 0 2px var(--mut)"></span>沒有歸屬 ticket 的工作<span style="font-weight:400;color:var(--mut)">2</span></div>
+  <div style="overflow-x:auto">
+    <table class="tb" style="min-width:560px">
+      <thead><tr><th scope="col" style="width:34%;padding-left:16px">工作</th><th scope="col" style="width:16%">狀態</th><th scope="col" style="width:22%">Runner</th><th scope="col" style="width:12%">總時間</th><th scope="col" style="width:16%;text-align:right;padding-right:16px">結束</th></tr></thead>
+      <tbody>
+        <tr><td style="padding-left:16px"><span class="mono">5d0b8e41</span> <span style="color:var(--mut)">runner 自我檢查</span></td><td><span class="tg t-ok">完成</span></td><td>runner-tpe-01</td><td>3 分</td><td style="text-align:right;padding-right:16px;color:var(--mut)">今天 06:03</td></tr>
+        <tr><td style="padding-left:16px"><span class="mono">c27f1a90</span> <span style="color:var(--mut)">deps-bump</span></td><td><span class="tg t-neu">取消</span></td><td>runner-tpe-02</td><td>1 分</td><td style="text-align:right;padding-right:16px;color:var(--mut)">12/09 11:20</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </div>
+</main>
+
+<aside aria-label="需要注意" style="flex:1 1 360px;min-width:0;max-width:{{railMax}};box-sizing:border-box;border-left:1px solid var(--line);background:var(--card);order:{{railOrder}};align-self:stretch">
+  <section aria-labelledby="bq" style="border-bottom:1px solid var(--line)">
+    <div style="display:flex;align-items:center;gap:8px;padding:10px 12px 6px;box-shadow:inset 0 2px 0 var(--pri)">
+      <h2 id="bq" style="margin:0;font:600 13px/20px var(--sans)">輪到你</h2><span style="display:{{cntD}};gap:8px;flex:1;align-items:center"><span class="tg t-wait">5</span><span style="flex:1"></span><span style="font-size:12px;color:var(--mut)">最久 2 時 14 分</span></span>
+    </div>
+    <div style="display:{{qOkD}}">
+    <sc-for list="{{questions}}" as="q" hint-placeholder-count="5">
+      <div style="display:flex;flex-direction:column;gap:4px;padding:8px 12px;border-top:1px solid var(--line)">
+        <div style="display:flex;gap:6px;align-items:center"><span class="mono" style="color:var(--mut)">{{q.id}}</span><span class="tg {{q.cls}}">{{q.cat}}</span><span style="flex:1"></span><span style="font-size:11px;color:var(--mut)">{{q.wait}}</span></div>
+        <a href="FTicket.dc.html" style="font:500 13px/19px var(--sans)">{{q.title}}</a>
+        <div style="display:flex;gap:6px;align-items:center"><span class="tr1" style="flex:1;min-width:0;font-size:12px;color:var(--mut)">建議：{{q.sug}}</span><button class="bt" type="button" style="height:22px;font-size:11px">照建議</button><a class="bt" href="FTicket.dc.html" style="height:22px;font-size:11px">改答</a></div>
+      </div>
+    </sc-for>
+    </div>
+    <div style="display:{{qEmpD}};align-items:center;gap:8px;padding:12px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);color:var(--mut)"><span style="color:var(--ok)">✓</span>沒有題目在等你。新題目會同時出現在這裡和 Telegram。</div>
+    <div style="display:{{qLoadD}}"><sc-for list="{{sk3}}" as="x" hint-placeholder-count="3"><div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)"><span class="sk" style="width:40%"></span><span class="sk" style="width:{{x.w}}"></span></div></sc-for></div>
+  </section>
+  <section id="jobs" aria-labelledby="bj" style="border-bottom:1px solid var(--line)">
+    <div style="display:flex;align-items:center;gap:8px;padding:10px 12px 6px"><h2 id="bj" style="margin:0;font:600 13px/20px var(--sans)">工作</h2><span style="display:{{cntD}};gap:4px"><span class="tg t-run">▶ 2</span><span class="tg t-warn">⏸ 1</span><span class="tg t-wait">? 1</span><span class="tg t-bad">× 1</span></span></div>
+    <div style="display:{{jErrD}};flex-direction:column;gap:4px;margin:0 12px 8px;padding:8px 10px;border:1px solid var(--bad);border-radius:6px;background:var(--badBg);font:400 12px/18px var(--sans)"><span style="font-weight:600;color:var(--bad)">工作狀態無法更新</span><span>重新載入失敗。下面是 14:59 的資料，可能已經過時。</span><span><button class="bt" type="button" style="height:24px;font-size:12px">重試</button></span></div>
+    <div style="display:{{jOkD}}">
+    <sc-for list="{{jobs}}" as="j" hint-placeholder-count="5">
+      <a href="FTicket.dc.html" style="display:flex;flex-direction:column;gap:3px;padding:8px 12px;border-top:1px solid var(--line)">
+        <span style="display:flex;gap:6px;align-items:center"><span class="dot" style="background:{{j.dot}}"></span><span class="mono" style="font-weight:500">{{j.id}}</span><span class="tr1" style="font-size:12px;color:var(--mut);flex:1;min-width:0">{{j.name}} · {{j.tk}}</span><span class="tg {{j.cls}}">{{j.status}}</span></span>
+        <span class="tr1" style="font-size:12px;padding-left:14px">{{j.note}}</span>
+        <span style="display:flex;gap:8px;align-items:center;padding-left:14px;font-size:11px;color:var(--mut)"><span style="flex:0 0 80px;height:4px;border-radius:2px;background:var(--line);overflow:hidden"><span style="display:block;height:4px;width:{{j.ratio}};background:{{j.dot}}"></span></span>{{j.time}}<span style="flex:1"></span>{{j.runner}}</span>
+      </a>
+    </sc-for>
+    </div>
+    <div style="display:{{jEmpD}};padding:12px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);color:var(--mut)">目前沒有工作在跑 · 3 台 runner 共 5 個空位</div>
+    <div style="display:{{jLoadD}}"><sc-for list="{{sk3}}" as="x" hint-placeholder-count="3"><div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)"><span class="sk" style="width:40%"></span><span class="sk" style="width:{{x.w}}"></span></div></sc-for></div>
+  </section>
+  <section aria-labelledby="bd">
+    <div style="display:flex;align-items:center;gap:8px;padding:10px 12px 6px"><h2 id="bd" style="margin:0;font:600 13px/20px var(--sans)">交付還沒走完</h2><span style="display:{{cntD}}"><span class="tg t-warn">2</span></span></div>
+    <div style="display:{{dOkD}}">
+    
+    <a href="FTicket.dc.html" style="display:flex;flex-direction:column;gap:3px;padding:8px 12px;border-top:1px solid var(--line)"><span style="display:flex;gap:6px"><span class="mono" style="color:var(--mut)">#58</span><span class="tr1" style="font:500 13px/19px var(--sans)">Runner 心跳逾時改為 90 秒</span></span><span style="font-size:12px;color:var(--mut)">合併 <span class="mono" style="color:var(--fg)">a3f9c21</span> · 12/09 22:40 → <span class="tg t-warn">未上線 16 時</span></span></a>
+    <a href="FTicket.dc.html" style="display:flex;flex-direction:column;gap:3px;padding:8px 12px;border-top:1px solid var(--line)"><span style="display:flex;gap:6px"><span class="mono" style="color:var(--mut)">#55</span><span class="tr1" style="font:500 13px/19px var(--sans)">每日備份改用 restic</span></span><span style="font-size:12px;color:var(--mut)">上線 <span class="mono" style="color:var(--fg)">v2026.12.08 · e81b0d4</span> → <span class="tg t-warn">待驗證 36 時</span></span></a>
+    </div>
+    <div style="display:{{dEmpD}};padding:12px;border-top:1px solid var(--line);font:400 13px/20px var(--sans);color:var(--mut)">交付都走完了：合併的都已上線並驗證</div>
+    <div style="display:{{dLoadD}}"><sc-for list="{{sk3}}" as="x" hint-placeholder-count="3"><div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-top:1px solid var(--line)"><span class="sk" style="width:40%"></span><span class="sk" style="width:{{x.w}}"></span></div></sc-for></div>
+  </section>
+</aside>
+</div>
+</div>
+</dc-import>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark","system"],"default":"light"},"st":{"editor":"enum","options":["ok","empty","loading","error"],"default":"ok"},"mobile":{"editor":"boolean","default":false},"$preview":{"width":1440,"height":1300}}'>
+class Component extends DCLogic {
+  renderVals() {
+    // 顏色一律用 Shell 提供的 CSS 變數，Shell 切換主題時內容跟著換
+    const t = {}; 'bg card hover line line2 fg mut pri priHover priTx priOn hl gold field code ok okBg run runBg warn warnBg bad badBg wait waitBg neu neuBg scrim'.split(' ').forEach(k => { t[k] = 'var(--' + k + ')'; });
+    // 待核准數跟聊天室假資料一致：家庭群組 1＋個人私訊 2
+    const pendingNum = 1 + 2;
+    const m = !!this.props.mobile;
+    const questions = [
+      { id:'#62-Q1', cat:'花錢', cls:'t-neu', wait:'2 時', title:'staging 要開新的 VM，還是共用 runner-tpe-02？', sug:'共用 runner-tpe-02，月費不增加' },
+      { id:'#62-Q2', cat:'不可逆', cls:'t-bad', wait:'2 時', title:'部署失敗時，要自動 rollback 資料庫 migration 嗎？', sug:'不自動 rollback，只通知' },
+      { id:'#62-Q3', cat:'偏離決定', cls:'t-neu', wait:'2 時', title:'#48 定了「只部署 main」，要允許 feature 分支部署到 staging 嗎？', sug:'允許，只限 staging' },
+      { id:'#60-Q4', cat:'缺資訊', cls:'t-neu', wait:'47 分', title:'舊事件有 1,284 筆沒有時間戳，要用 ticket 建立時間補嗎？', sug:'用建立時間補，標記 estimated' },
+      { id:'b81e5c07', cat:'lead 提問', cls:'t-wait', wait:'9 分', title:'舊的 tickets.events 欄位要保留多久再刪？', sug:'保留 14 天，期間雙寫' } ];
+    const jobs = [
+      { id:'7c2e41ab', name:'events-table-migration', tk:'#60', status:'執行中', cls:'t-run', dot:t.run, note:'第 3 輪：搬遷腳本完成，跑整合測試中', time:'38 分（實作 31）', ratio:'82%', runner:'tpe-01' },
+      { id:'3f9d0b62', name:'timeline-api', tk:'#60', status:'暫停：額度用完', cls:'t-warn', dot:t.warn, note:'12/15 13:00 恢復 · 第 2 輪停在分頁 cursor', time:'52 分（實作 24）', ratio:'46%', runner:'tpe-02' },
+      { id:'e04a7d19', name:'review-classifier', tk:'#61', status:'執行中', cls:'t-run', dot:t.run, note:'第 4 輪：補上分類規則的測試', time:'1 時 12 分（實作 58）', ratio:'80%', runner:'tpe-01' },
+      { id:'b81e5c07', name:'legacy-cleanup', tk:'#60', status:'等你回答', cls:'t-wait', dot:t.wait, note:'lead 在等：舊欄位要保留多久', time:'9 分（實作 4）', ratio:'44%', runner:'tpe-02' },
+      { id:'9a6c3f2e', name:'events-api', tk:'#60', status:'失敗', cls:'t-bad', dot:t.bad, note:'pytest 3 個失敗', time:'21 分 · 13:58 結束', ratio:'90%', runner:'tpe-01' } ];
+    const mgroups = [
+      { name:'討論中', dot:t.pri, count:'2', rows:[ { id:'#62', title:'讓 runner 工作完成後自動部署到 staging', time:'2 時', tags:[{t:'? 3 待答',c:'t-wait'}] }, { id:'#66', title:'runner 斷線時自動改派', time:'昨天', tags:[{t:'mikobot',c:'t-neu'}] } ] },
+      { name:'進行中', dot:t.run, count:'3', rows:[ { id:'#60', title:'時間軸改用事件表儲存', time:'2 分', tags:[{t:'? 2',c:'t-wait'},{t:'▶ 2',c:'t-run'},{t:'× 1',c:'t-bad'}] }, { id:'#61', title:'審查意見自動分類並寫回 ticket', time:'6 分', tags:[{t:'▶ 1',c:'t-run'}] }, { id:'#58', title:'Runner 心跳逾時改為 90 秒', time:'昨天', tags:[{t:'a3f9c21 未上線',c:'t-warn'}] } ] },
+      { name:'待辦', dot:t.neu, count:'2', rows:[ { id:'#63', title:'聊天訊息全文搜尋', time:'12/08', tags:[{t:'mikobot',c:'t-neu'}] } ] },
+      { name:'完成', dot:t.ok, count:'6', rows:[ { id:'#55', title:'每日備份改用 restic', time:'12/09', tags:[{t:'e81b0d4 待驗證',c:'t-warn'}] } ] } ];
+    const st = this.props.st || 'ok';
+    const sh = (c) => c ? 'block' : 'none';
+    const w = ['62%','48%','71%','55%','40%','66%','52%'];
+    const skGroups = [0,1,2].map(g => ({ rows: [0,1,2].map(r => ({ w: w[(g * 3 + r) % w.length] })) }));
+    const sk3 = [{ w:'90%' },{ w:'75%' },{ w:'84%' }];
+    // 頂列 runner 狀態跟這頁的工作一致：tpe-01 跑 2 個（空位 0/2）、tpe-02 的 timeline-api 等額度；空狀態沒有工作，空位全空
+    const shellRunners = st === 'empty'
+      ? [ { label: 'tpe-01 空位 2/2', tone: 'ok' }, { label: 'tpe-02 空位 2/2', tone: 'ok' }, { label: 'gcp-01 離線', tone: 'off' } ]
+      : [ { label: 'tpe-01 空位 0/2', tone: 'ok' }, { label: 'tpe-02 · 1 個工作等額度', tone: 'warn' }, { label: 'gcp-01 離線', tone: 'off' } ];
+    return { shellMobile: !!this.props.mobile, shellTheme: this.props.theme || 'light', shellRunners, pendingNum, questions, jobs, mgroups, skGroups, sk3,
+      cntD: (st === 'ok' || st === 'error') ? 'inline-flex' : 'none', countLabel: st === 'empty' ? '0 張' : st === 'loading' ? '載入中…' : st === 'error' ? '— 張' : '15 張',
+      okD: sh(st === 'ok'), emptyD: sh(st === 'empty'), loadD: sh(st === 'loading'), errD: sh(st === 'error'),
+      qOkD: sh(st === 'ok' || st === 'error'), qEmpD: st === 'empty' ? 'flex' : 'none', qLoadD: sh(st === 'loading'),
+      jOkD: sh(st === 'ok' || st === 'error'), jErrD: st === 'error' ? 'flex' : 'none', jEmpD: sh(st === 'empty'), jLoadD: sh(st === 'loading'),
+      dOkD: sh(st === 'ok' || st === 'error'), dEmpD: sh(st === 'empty'), dLoadD: sh(st === 'loading'),
+      dBlock: m ? 'none' : 'block', mBlock: m ? 'block' : 'none',
+      mainOrder: m ? '2' : '1', railOrder: m ? '1' : '2', railMax: m ? 'none' : '420px' };
+  }
+}
+</script>
+</body>
+</html>

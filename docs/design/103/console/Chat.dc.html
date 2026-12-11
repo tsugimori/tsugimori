@@ -786,16 +786,17 @@ class Component extends DCLogic {
       errD: q11Fail ? 'flex' : 'none', err: q11Fail ? '⌛ 已逾時：這個請求已過期，沒有執行' : '', errDesc: q11Fail ? '程式結果 decision: expired；沙箱執行的核准只等 2 分鐘，過了就不能再同意或拒絕。' : '', errSrc: q11Fail ? '網頁錯誤代碼 approval_expired（暫定）' : '',
       btnD: owner && !q11Fail ? 'flex' : 'none',
       approve: go('retriggerApproveOk'), reject: () => {} };
-    side.pend = q11Pend ? [q11Card] : (empty || lineRoom || famResolved) ? [] : [{
+    // 移出白名單（allowRemoveOk）時這筆被撤回：跟 approveOk／rejectOk 一樣離開待核准，移到「最近已處理」最上面
+    side.pend = q11Pend ? [q11Card] : (empty || lineRoom || famResolved || famCancelled) ? [] : [{
       rtNote:'', rtNoteD:'none',
       action:'schedule.create', actionZh:'排程提醒', summary:'今晚 18:30 在這個聊天室提醒大家出門（一次）',
       requester:'爸爸', requested:'今天 14:20', task:'t_5c1e7a3f', expires:'今天 18:30', expRule:'（排程：24 小時與下次執行取較早）',
       argsOpen: argsOpen ? 'true' : 'false', argsRot: argsOpen ? 'rotate(90deg)' : 'none', argsLabel: argsOpen ? '收合' : '展開', argsD: argsOpen ? 'block' : 'none',
       args: JSON.stringify({ trigger: { kind: 'once', at: '2026-12-10T18:30:00+08:00' }, action: { kind: 'message', text: '六點半了，準備出門去鼎泰豐信義店（19:30，4 位）' } }, null, 2),
       toggleArgs: () => this.setState({ args: !argsOpen }),
-      codeFg: famCancelled ? 'var(--mut)' : 'var(--fg)', stD: famCancelled ? 'inline-flex' : 'none', stLabel:'🚫 已撤回', cancelNoteD: famCancelled ? 'block' : 'none',
+      codeFg:'var(--fg)', stD:'none', stLabel:'🚫 已撤回', cancelNoteD:'none',
       errD: pendErr ? 'flex' : 'none', err: pendErr ? pendErr.err : '', errDesc: pendErr ? pendErr.errDesc : '', errSrc: pendErr ? pendErr.errSrc : '',
-      btnD: owner && !famCancelled && !pendErr ? 'flex' : 'none',
+      btnD: owner && !pendErr ? 'flex' : 'none',
       approve: go('approveOk'), reject: go('rejectConfirm') }];
     const roomPendN = lineRoom ? q11Pend : famPendN;
     side.pendN = String(roomPendN); side.pendBadgeD = (!empty && roomPendN) ? 'inline-flex' : 'none';
@@ -815,6 +816,7 @@ class Component extends DCLogic {
       { action:'schedule.create', zh:'排程提醒', req:'媽媽', status:'approved', by:'爸爸', at:'12/09 19:12（在聊天室）', nd:ND_BY },
       { action:'schedule.update', zh:'修改排程提醒', req:'爸爸', status:'cancelled', by:'—', at:'11/28 10:02 撤回' } ];
     const doneNew = famResolved ? { action:'schedule.create', zh:'排程提醒', req:'爸爸', status: fb === 'approveOk' ? 'approved' : 'denied', by:'你', at:'15:03', nd:ND_ADMIN, hot:true }
+                  : famCancelled ? { action:'schedule.create', zh:'排程提醒', req:'爸爸', status:'cancelled', by:'你', at:'15:03（移出白名單）', nd:ND_ADMIN, hot:true }
                   : (q11 && fb === 'retriggerApproveOk') ? { action:'exec.request', zh:'沙箱執行指令', req:'小林', status:'approved', by:'你', at:'15:05', nd:ND_ADMIN, hot:true } : null;
     if (doneNew) DONE = [doneNew].concat(DONE);
     DONE = DONE.slice(0, 20);
