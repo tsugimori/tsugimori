@@ -26,7 +26,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 
 import type { WebImageNetwork } from '../src/web-image.ts';
@@ -3998,6 +3998,130 @@ test('offers the first four album images once and removes explicitly downloaded 
     [{ messageId: 'fresh', index: 0 }],
   );
 });
+
+/** Hide host ffmpeg from the gateway for the rest of the test. */
+async function withoutFfmpeg(t: TestContext) {
+  const path = process.env.PATH;
+  const empty = await mkdtemp(join(tmpdir(), 'no-ffmpeg-'));
+  process.env.PATH = empty;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(empty, { recursive: true });
+  });
+}
+
+/** A JPEG holding only the frame header that carries its size. */
+function jpegHeader(width: number, height: number) {
+  const frame = Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0, 0, 0, 0, 0x03, 1, 0x22, 0, 2,
+    0x11, 1, 3, 0x11, 1, 0xff, 0xd9,
+  ]);
+  frame.writeUInt16BE(height, 7);
+  frame.writeUInt16BE(width, 9);
+  return frame;
+}
+
+test('without ffmpeg, JPEG and PNG originals within the limits reach the agent', async (t) => {
+  const requests: AgentRequest[] = [];
+  const jpeg = jpegHeader(16, 8);
+  const f = await fixture(
+    t,
+    async function* (request) {
+      requests.push(request);
+      yield { type: 'text.final', text: 'pong' };
+    },
+    true,
+    {
+      imageLimits: { maxEdge: 16, maxBytes: 2_000 },
+      downloadAttachment: async ({ fileId }) =>
+        fileId === 'jpeg'
+          ? // The declared type does not decide the format.
+            { bytes: jpeg, mime: 'image/png' }
+          : { bytes: staticStickerPng, mime: 'application/octet-stream' },
+    },
+  );
+  await withoutFfmpeg(t);
+  await f.platform.emit(
+    inbound('photos', 'What are these?', {
+      attachments: [
+        { index: 0, kind: 'image', fileId: 'jpeg' },
+        { index: 1, kind: 'image', fileId: 'png' },
+      ],
+    }),
+  );
+  await f.gateway.idle();
+  assert.deepEqual(requests[0]?.images, [
+    {
+      data: jpeg.toString('base64'),
+      mime: 'image/jpeg',
+      source: { messageId: 'photos', index: 0 },
+    },
+    {
+      data: staticStickerPng.toString('base64'),
+      mime: 'image/png',
+      source: { messageId: 'photos', index: 1 },
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(requests[0]?.context), /ffmpeg/);
+});
+
+for (const [locale, notice] of [
+  [
+    'en',
+    '2 images were not converted because host ffmpeg is missing, so you cannot see them: message photos attachment 1, message photos attachment 2.',
+  ],
+  [
+    'zh-TW',
+    '有 2 張圖片因為主機缺 ffmpeg 而未轉換，你看不到：訊息 photos 的第 1 個附件、訊息 photos 的第 2 個附件。',
+  ],
+] as const)
+  test(`without ffmpeg, images that need conversion are named in one ${locale} notice`, async (t) => {
+    const requests: AgentRequest[] = [];
+    const webp = Buffer.from('RIFF\0\0\0\0WEBPVP8X', 'latin1');
+    const f = await fixture(
+      t,
+      async function* (request) {
+        requests.push(request);
+        yield { type: 'text.final', text: 'pong' };
+      },
+      true,
+      {
+        locale,
+        imageLimits: { maxEdge: 16, maxBytes: 2_000 },
+        downloadAttachment: async ({ fileId }) => ({
+          bytes:
+            fileId === 'webp'
+              ? webp
+              : fileId === 'large'
+                ? jpegHeader(32, 8)
+                : staticStickerPng,
+          mime: 'image/jpeg',
+        }),
+      },
+    );
+    await withoutFfmpeg(t);
+    await f.platform.emit(
+      inbound('photos', 'What are these?', {
+        attachments: [
+          { index: 0, kind: 'image', fileId: 'webp' },
+          { index: 1, kind: 'image', fileId: 'large' },
+          { index: 2, kind: 'image', fileId: 'small' },
+        ],
+      }),
+    );
+    await f.gateway.idle();
+    assert.deepEqual(
+      requests[0]?.images?.map(({ source }) => source),
+      [{ messageId: 'photos', index: 2 }],
+    );
+    const notices = requests[0]!.context.filter(({ content }) =>
+      content.includes('ffmpeg'),
+    );
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.source, 'system');
+    assert.equal(notices[0]?.trust, 'trusted');
+    assert.ok(notices[0]?.content.startsWith(notice), notices[0]?.content);
+  });
 
 test('send tools require advertised capabilities and keep files and reactions in the current conversation', async (t) => {
   const offered: string[][] = [];
