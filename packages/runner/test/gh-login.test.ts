@@ -27,6 +27,8 @@ const ends = {
   waits: `${deviceOutput}\nexec sleep 30`,
   expired: `${deviceOutput}\nsleep 0.1\necho 'failed to authenticate via web browser: the device code has expired' >&2\nexit 1`,
   noCode: `echo 'error connecting to github.com' >&2\nexit 1`,
+  // Still asking GitHub for a device code.
+  beforeCode: `exec sleep 30`,
 };
 
 function fixture({
@@ -170,6 +172,33 @@ test('one gh login runs at a time; cancel kills it and frees the lock', async ()
   await f.prompt();
   f.login.cancel();
   assert.equal((await f.result()).error?.code, 'login_cancelled');
+});
+
+test('a gh login cancelled before gh starts never starts gh and ends as cancelled', async () => {
+  const f = fixture();
+  const starting = f.login.start(f.context);
+  // The cancel arrives while the runner still checks for other logins.
+  f.login.cancel();
+  await starting;
+  const result = await f.result();
+  assert.equal(result.ok, false);
+  assert.equal(result.error?.code, 'login_cancelled');
+  assert.equal(f.interactive.length, 0);
+  assert.ok(!f.sent.some((message) => message.type === 'login.prompt'));
+  // The lock is free again.
+  assert.throws(() => f.login.cancel(), { code: 'no_login' });
+});
+
+test('a gh login cancelled after gh started but before its code stops gh and sends no code', async () => {
+  const f = fixture({ end: 'beforeCode' });
+  await f.login.start(f.context);
+  assert.equal(f.interactive.length, 1);
+  f.login.cancel();
+  const result = await f.result();
+  assert.equal(result.ok, false);
+  assert.equal(result.error?.code, 'login_cancelled');
+  assert.ok(!f.sent.some((message) => message.type === 'login.prompt'));
+  assert.ok(f.execs.some((script) => /^kill -TERM "\$\(cat /u.test(script)));
 });
 
 test('a gh auth login a lead started refuses the login and is watched', async () => {
