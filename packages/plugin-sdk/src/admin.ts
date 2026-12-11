@@ -528,6 +528,8 @@ export interface AdminApprovals {
     actionLabel?: string | null;
     args?: string | null;
     chat?: AdminChat;
+    /** The summary as the reject confirmation states it, when it differs, such as without a one-time schedule's (once). */
+    confirmSummary?: string;
     decidedAt: number | null;
     decidedBy: string | null;
     /** The display name of `decidedBy` in the chat's platform, when known. */
@@ -546,9 +548,10 @@ export interface AdminApprovals {
     resource: ResourceRef;
     status: string;
     /**
-     * One sentence of what the approval asks for, stored when it was
-     * requested: the request's description, or for a schedule its time,
-     * destination and content. Absent for older approvals.
+     * One sentence of what the approval asks for: the request's description
+     * stored when it was requested, or for a schedule a sentence of when,
+     * where, what and how often, worded when it is read so its times are
+     * relative to then. Absent for older approvals.
      */
     summary?: string | null;
     /** The task that asked for the approval. */

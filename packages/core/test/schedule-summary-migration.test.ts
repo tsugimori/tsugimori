@@ -4,6 +4,7 @@ import { SqliteStore } from '@tsugimori/storage-sqlite';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { scheduleSummaryText } from '../src/approval-messages.ts';
 import {
   migrateScheduleApprovalSummaries,
   scheduleSummaryMigration,
@@ -88,7 +89,7 @@ function setup(t: { after: (fn: () => void) => void }) {
   return { approval, run, store };
 }
 
-test('pending schedule approvals get the sentence once; decided ones keep the text their card showed', (t) => {
+test('pending schedule approvals keep summary parts once; decided ones keep the text their card showed', (t) => {
   const { approval, run, store } = setup(t);
   approval('once', { schedule: schedule('s-once') });
   approval('daily', {
@@ -121,20 +122,46 @@ test('pending schedule approvals get the sentence once; decided ones keep the te
 
   run();
   const summary = (id: string) => store.getApproval(id)?.summary;
+  const worded = (id: string, at = now) => {
+    const parts = store.getApproval(id)?.scheduleSummary;
+    assert.ok(parts, id);
+    return scheduleSummaryText(parts, {
+      locale: 'zh-TW',
+      now: at,
+      timezone: 'Asia/Taipei',
+    });
+  };
+  // Pending ones keep parts in place of the sentence, worded when read.
+  assert.equal(summary('once'), null);
   assert.equal(
-    summary('once'),
-    '2026年12月11日 18:30 在這個聊天室提醒「該出門了」（一次）',
+    worded('once'),
+    '今晚 18:30 在這個聊天室提醒「該出門了」（一次）',
   );
   assert.equal(
-    summary('daily'),
-    '每天 08:00 在這個聊天室提醒「早安」（2026年12月12日 08:00 起）',
+    worded('daily'),
+    '每天 08:00 在這個聊天室提醒「早安」（明天 08:00 起）',
   );
+  // Read a day later, the converted summary still names the right day.
+  assert.equal(
+    worded('daily', now + 64_800_000),
+    '每天 08:00 在這個聊天室提醒「早安」（今天 08:00 起）',
+  );
+  // Decided ones and other kinds keep the sentence their card showed.
   assert.equal(summary('approved'), oldSummary);
   assert.equal(summary('denied'), oldSummary);
+  assert.equal(store.getApproval('denied')?.scheduleSummary, null);
   assert.equal(summary('exec'), 'curl wiki.example.tw');
   assert.ok(store.dataMigrationApplied(scheduleSummaryMigration));
-  // The store itself never rewrites a decided approval's summary.
-  assert.equal(store.setPendingApprovalSummary('denied', 'rewritten'), false);
+  // The store itself never changes a decided approval's summary.
+  assert.equal(
+    store.setPendingScheduleSummary('denied', {
+      content: 'x',
+      dueAt: now,
+      kind: 'message',
+      place: { kind: 'here' },
+    }),
+    false,
+  );
   assert.equal(summary('denied'), oldSummary);
 
   // Recorded, so a later start leaves every summary alone.

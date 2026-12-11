@@ -35,7 +35,10 @@ import { isWorkChat, taskTraceLimit } from '@tsugimori/storage';
 import type { Tasks } from './tasks.ts';
 
 import { agentTiming } from './agent-timing.ts';
-import { approvalActionLabel } from './approval-messages.ts';
+import {
+  approvalActionLabel,
+  scheduleSummaryText,
+} from './approval-messages.ts';
 import { cliAdditionsView } from './cli-additions.ts';
 import { isConsoleMessage } from './console-adapter.ts';
 import { reconstructContext } from './record-context.ts';
@@ -609,6 +612,28 @@ export function adminReader({
     }
     return { grants, unreadable };
   };
+  /**
+   * What an approval asks for as the console shows it: its stored sentence, or
+   * a schedule's sentence, with the reject confirmation's wording. A pending
+   * schedule approval is worded relative to now; a decided, withdrawn or
+   * expired one as it read when it ended, so it keeps the card's words.
+   */
+  const approvalSummaries = (approval: ApprovalRecord, now: number) => {
+    const parts = approval.scheduleSummary;
+    if (!parts) return { summary: approval.summary ?? null };
+    const { locale, timezone } = config();
+    const ended =
+      approval.status === 'pending'
+        ? approval.expiresAt !== null && approval.expiresAt <= now
+          ? approval.expiresAt
+          : undefined
+        : (approval.decidedAt ?? approval.expiresAt ?? undefined);
+    const options = { locale, now: ended ?? now, timezone };
+    return {
+      summary: scheduleSummaryText(parts, options),
+      confirmSummary: scheduleSummaryText(parts, { ...options, confirm: true }),
+    };
+  };
   /** A chat's current approvals with their expiry, arguments and task. */
   const approvalDetails = (records: readonly ApprovalRecord[], now: number) => {
     const calls = store.taskToolCalls([
@@ -653,7 +678,7 @@ export function adminReader({
         expiresAt: approval.expiresAt,
         failureReason: approval.failureReason ?? null,
         imagePath: approval.imagePath ?? null,
-        summary: approval.summary ?? null,
+        ...approvalSummaries(approval, now),
         taskId: approval.taskId,
         args: call ? showTool(call).args : null,
       };
@@ -873,7 +898,7 @@ export function adminReader({
           requestedAt: approval.requestedAt,
           requester: approval.requester,
           resource: approval.resource,
-          summary: approval.summary ?? null,
+          summary: approvalSummaries(approval, now).summary,
           taskId: approval.taskId,
           status:
             approval.status === 'pending' &&

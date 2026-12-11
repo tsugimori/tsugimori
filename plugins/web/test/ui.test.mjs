@@ -573,7 +573,7 @@ test('a console command follows its task to the reply', () => {
   );
 });
 
-test('the reject confirm states the stored request summary, else ends the sentence', () => {
+test('the reject confirm states the request summary as one sentence, as in the design', () => {
   const p = catalogs['zh-TW'].chat.write.pending;
   assert.equal(
     p.confirmBody(
@@ -581,9 +581,24 @@ test('the reject confirm states the stored request summary, else ends the senten
       'schedule.create',
       '排程提醒',
       '家庭群組',
-      '今晚 18:30 提醒大家出門',
+      '今晚 18:30 在這個聊天室提醒「該出門了」',
     ),
-    '爸爸在「家庭群組」申請 schedule.create（排程提醒）：今晚 18:30 提醒大家出門',
+    '爸爸在「家庭群組」申請 schedule.create（排程提醒）：今晚 18:30 在這個聊天室提醒「該出門了」。',
+  );
+  // A summary that already ends a sentence gets no second mark.
+  assert.equal(
+    p.confirmBody('爸爸', 'exec.request', null, '家庭群組', '查 wiki。'),
+    '爸爸在「家庭群組」申請 exec.request：查 wiki。',
+  );
+  assert.equal(
+    catalogs.en.chat.write.pending.confirmBody(
+      'Dad',
+      'schedule.create',
+      null,
+      'Family',
+      'Tonight at 18:30 in this chat, remind “Go”',
+    ),
+    'Dad asked for schedule.create in “Family”: Tonight at 18:30 in this chat, remind “Go”.',
   );
   assert.equal(
     p.confirmBody('爸爸', 'schedule.create', null, '家庭群組', null),

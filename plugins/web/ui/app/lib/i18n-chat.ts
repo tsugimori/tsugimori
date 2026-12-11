@@ -1,5 +1,9 @@
 import type { TriggerReason } from '@tsugimori/plugin-sdk';
 
+/** Ends a quoted summary with `mark` unless it already ends a sentence. */
+const ended = (text: string, mark: string) =>
+  /[.!?。！？]$/u.test(text) ? text : text + mark;
+
 /** Strings of the chat pages (`/chats`), part of the console catalog in `i18n.ts`. */
 const en = {
   title: 'Chats',
@@ -241,7 +245,7 @@ const en = {
         place: string,
         summary?: string | null,
       ) =>
-        `${who} asked for ${action}${label ? ` (${label})` : ''} in “${place}”${summary ? `: ${summary}` : '.'}`,
+        `${who} asked for ${action}${label ? ` (${label})` : ''} in “${place}”${summary ? `: ${ended(summary, '.')}` : '.'}`,
       confirmNote:
         'The bot will not do it, and the requester sees the card change to ❌ Denied. This cannot be undone; it needs a new request.',
       confirmNoteRetrigger:
@@ -751,7 +755,7 @@ const zh: ChatMessages = {
       rejectFailed: (reason) => `沒有拒絕：${reason}`,
       confirmTitle: '拒絕這個請求？',
       confirmBody: (who, action, label, place, summary) =>
-        `${who}在「${place}」申請 ${action}${label ? `（${label}）` : ''}${summary ? `：${summary}` : '。'}`,
+        `${who}在「${place}」申請 ${action}${label ? `（${label}）` : ''}${summary ? `：${ended(summary, '。')}` : '。'}`,
       confirmNote:
         '拒絕後機器人不會執行，申請人會看到卡片變成 ❌ 已拒絕；不能改回，要做得重新申請。',
       confirmNoteRetrigger:

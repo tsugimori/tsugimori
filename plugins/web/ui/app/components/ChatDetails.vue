@@ -132,7 +132,7 @@ function reject(approval: Approval) {
           approval.action,
           approval.actionLabel,
           chat.value.title ?? chat.value.chatId,
-          approval.summary,
+          approval.confirmSummary ?? approval.summary,
         ),
       },
       {

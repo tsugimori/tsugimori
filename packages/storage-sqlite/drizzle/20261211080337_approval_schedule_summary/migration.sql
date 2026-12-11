@@ -1,0 +1,1 @@
+ALTER TABLE `approvals` ADD `schedule_summary` text;
