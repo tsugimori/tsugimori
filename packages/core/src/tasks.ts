@@ -5465,6 +5465,10 @@ export class Tasks {
         chat,
         hideScheduleDestination,
         locale: runtime.config.locale,
+        reason:
+          sandbox && continuation?.kind === 'tool'
+            ? (continuation.args as { reason?: unknown } | undefined)?.reason
+            : undefined,
         request,
         schedule,
         store,

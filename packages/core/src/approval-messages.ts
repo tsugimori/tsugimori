@@ -558,13 +558,15 @@ function oneLine(text: string, limit: number) {
 
 /**
  * One sentence of what an approval asks for, kept with the approval for the
- * console: the request's description, or for a schedule its time,
- * destination and content. Undefined when the request has no description.
+ * console: the request's description, else the reason the agent gave for
+ * it (a sandbox request), or for a schedule its time, destination and
+ * content. Undefined when the request has neither.
  */
 export function approvalSummary({
   chat,
   hideScheduleDestination = false,
   locale,
+  reason,
   request,
   schedule,
   store,
@@ -573,6 +575,8 @@ export function approvalSummary({
   chat: ChatRef;
   hideScheduleDestination?: boolean;
   locale: Config['locale'];
+  /** The reason the request's arguments give, used without a description. */
+  reason?: unknown;
   request: ApprovalRequest;
   schedule?: ScheduleApprovalRequest;
   store: Store;
@@ -585,8 +589,10 @@ export function approvalSummary({
       typeof description === 'function'
         ? description((path) => approvalPath(path, workdir, workspace))
         : description;
-    const text = typeof content === 'object' ? content.text : content;
-    return text?.trim() ? oneLine(text, summaryLimit) : undefined;
+    const text =
+      (typeof content === 'object' ? content.text : content)?.trim() ||
+      (typeof reason === 'string' ? reason.trim() : undefined);
+    return text ? oneLine(text, summaryLimit) : undefined;
   }
   const m = approvalMessages(locale);
   const { dueAt, repeat, timezone, until } = schedule;
