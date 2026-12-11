@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, StatementSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1021,6 +1021,271 @@ test('task sort cursors preserve ties and the unfinished partition', (t) => {
     assert.deepEqual(
       store.adminTasks({ limit: 1, sort, cursor }, platforms),
       [],
+    );
+  }
+});
+
+test('task summaries keep each task its own trace statistics, silent flag and field order', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const ref = { adapterId: 'telegram-main', chatId: 'group' };
+  const platforms = new Map([['telegram-main', 'telegram']]);
+  for (const [id, createdAt, status] of [
+    ['silent', 4000, 'completed'],
+    ['fallback', 3000, 'completed'],
+    ['sent', 2000, 'sent'],
+    ['bare', 1000, 'completed'],
+  ] as const)
+    store.createTask({
+      ...ref,
+      id,
+      createdAt,
+      status,
+      agentId: 'a',
+      sourceMessageId: 'none',
+      startedAt: createdAt,
+      finishedAt: createdAt + 5,
+      model: 'model',
+    });
+  const recorded = store.createToolCall({
+    taskId: 'silent',
+    approvalId: null,
+    callId: null,
+    args: null,
+    result: null,
+    name: 'fixture',
+    startedAt: 4001,
+    endedAt: 4002,
+    status: 'ok',
+  });
+  assert.ok(recorded);
+  const span = (
+    taskId: string,
+    name: string,
+    startedAt: number,
+    attrs: Record<string, string | number | boolean>,
+  ) => ({
+    name,
+    startedAt,
+    endedAt: startedAt,
+    durationMs: 0,
+    status: 'ok' as const,
+    attrs: { ...attrs, taskId },
+  });
+  store.writeTraceSpans([
+    span('silent', 'outbound.silent', 4003, { reply: 'silent' }),
+    span('silent', 'tool.run', 4001, {
+      name: 'fixture',
+      toolCallSeq: recorded,
+    }),
+    span('silent', 'agent.tool', 4002, { name: 'other' }),
+    span('silent', 'agent.usage', 4002, { inputTokens: 7, contextTokens: 9 }),
+    span('silent', 'task.failed', 4003, { error: 'older' }),
+    span('silent', 'task.failed', 4004, { error: 'newer' }),
+    span('silent', 'task.failed', 4005, { error: 42 }),
+    span('fallback', 'outbound.silent', 3001, {
+      reply: 'silent',
+      fallback: true,
+    }),
+    span('fallback', 'agent.usage', 3001, { outputTokens: 3 }),
+    span('sent', 'outbound.silent', 2001, { reply: 'silent' }),
+    span('sent', 'agent.tool', 2001, { name: 'legacy' }),
+  ]);
+  const rows = store.adminTasks({ limit: 10 }, platforms);
+  assert.deepEqual(Object.keys(rows[0]!), [
+    'id',
+    'adapterId',
+    'chatId',
+    'chatTitle',
+    'status',
+    'purpose',
+    'createdAt',
+    'startedAt',
+    'finishedAt',
+    'durationMs',
+    'agentId',
+    'model',
+    'triggerText',
+    'triggerReason',
+    'toolCount',
+    'inputTokens',
+    'outputTokens',
+    'cachedInputTokens',
+    'cacheWriteTokens',
+    'contextTokens',
+    'error',
+    'silent',
+    'chatKey',
+    'platform',
+  ]);
+  assert.deepEqual(
+    rows.map(
+      ({
+        id,
+        toolCount,
+        inputTokens,
+        outputTokens,
+        contextTokens,
+        error,
+        silent,
+      }) => ({
+        id,
+        toolCount,
+        inputTokens,
+        outputTokens,
+        contextTokens,
+        error,
+        silent,
+      }),
+    ),
+    [
+      {
+        id: 'silent',
+        toolCount: 2,
+        inputTokens: 7,
+        outputTokens: null,
+        contextTokens: 9,
+        error: 'newer',
+        silent: true,
+      },
+      {
+        id: 'fallback',
+        toolCount: 0,
+        inputTokens: null,
+        outputTokens: 3,
+        contextTokens: null,
+        error: null,
+        silent: false,
+      },
+      {
+        id: 'sent',
+        toolCount: 1,
+        inputTokens: null,
+        outputTokens: null,
+        contextTokens: null,
+        error: null,
+        silent: false,
+      },
+      {
+        id: 'bare',
+        toolCount: 0,
+        inputTokens: null,
+        outputTokens: null,
+        contextTokens: null,
+        error: null,
+        silent: false,
+      },
+    ],
+  );
+  assert.equal(rows[0]!.chatTitle, 'group');
+  assert.equal(rows[0]!.platform, 'telegram');
+});
+
+test('task summaries read trace spans through the task index for every filter and sort', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'tsugimori-store-plan-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const path = join(temp, 'store.db');
+  const store = new SqliteStore(path);
+  t.after(() => store.close());
+  const ref = { adapterId: 'telegram-main', chatId: 'group' };
+  store.recordInbound(
+    { ...ref, title: 'Example chat', kind: 'group' },
+    { adapterId: ref.adapterId, userId: 'user', display: 'Participant' },
+    {
+      ...ref,
+      messageId: 'source',
+      direction: 'inbound',
+      userId: 'user',
+      raw: null,
+      replyTo: null,
+      threadId: null,
+      text: 'Some text',
+    },
+  );
+  store.createTask({
+    ...ref,
+    id: 'task',
+    createdAt: 1000,
+    status: 'completed',
+    agentId: 'a',
+    sourceMessageId: 'source',
+    startedAt: 1000,
+    finishedAt: 1005,
+    model: 'model',
+  });
+  store.writeTraceSpans([
+    {
+      name: 'agent.usage',
+      startedAt: 1001,
+      endedAt: 1001,
+      durationMs: 0,
+      status: 'ok',
+      attrs: { taskId: 'task', inputTokens: 1 },
+    },
+  ]);
+  // Record the SQL and values the store sends, to explain them afterwards.
+  const statements: { params: SQLInputValue[]; sql: string }[] = [];
+  const prototype = StatementSync.prototype;
+  const { all, get } = prototype;
+  const recorded = <R>(
+    method: (this: StatementSync, ...params: SQLInputValue[]) => R,
+  ) =>
+    function (this: StatementSync, ...params: SQLInputValue[]) {
+      statements.push({ params, sql: this.sourceSQL });
+      return method.apply(this, params);
+    };
+  prototype.all = recorded(all) as typeof all;
+  prototype.get = recorded(get) as typeof get;
+  try {
+    const platforms = new Map([['telegram-main', 'telegram']]);
+    for (const sort of ['newest', 'oldest', 'duration'] as const)
+      for (const filter of [
+        {},
+        { chat: ref },
+        { agent: 'a' },
+        { platform: 'telegram' },
+        { status: 'completed' },
+        { since: 0, before: 5000 },
+        { q: 'text' },
+        {
+          cursor:
+            sort === 'oldest'
+              ? { createdAt: 0, id: '' }
+              : { createdAt: 5000, id: 'z', durationMs: 10 },
+        },
+      ]) {
+        const rows = store.adminTasks(
+          { limit: 25, sort, ...filter },
+          platforms,
+        );
+        assert.deepEqual(
+          rows.map(({ id, inputTokens }) => ({ id, inputTokens })),
+          [{ id: 'task', inputTokens: 1 }],
+          JSON.stringify({ sort, filter }),
+        );
+      }
+  } finally {
+    prototype.all = all;
+    prototype.get = get;
+  }
+  const traced = statements.filter(({ sql }) => sql.includes('trace_spans'));
+  assert.equal(traced.length, 24);
+  const reader = new DatabaseSync(path, { readOnly: true });
+  t.after(() => reader.close());
+  for (const { sql, params } of traced) {
+    const plan = reader
+      .prepare(`explain query plan ${sql}`)
+      .all(...params)
+      .map(({ detail }) => String(detail));
+    assert.ok(
+      !plan.some((detail) => /^SCAN trace_spans\b/.test(detail)),
+      plan.join('\n'),
+    );
+    assert.ok(
+      plan.some((detail) =>
+        detail.includes('trace_spans USING INDEX trace_spans_task_started'),
+      ),
+      plan.join('\n'),
     );
   }
 });
