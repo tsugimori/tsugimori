@@ -166,3 +166,26 @@ test('a plugin’s host programs are checked with the plugin and skip its own ch
     ],
   );
 });
+
+test('the batched install command adds missing required programs but not optional ones', async () => {
+  const reports = await hostProgramReports(
+    coreHostPrograms,
+    'core',
+    [{ id: 'git' }],
+    async () => undefined,
+  );
+  const plan = await systemInstallPlan(
+    {
+      platform: 'linux',
+      runCommand: async ([bin]) =>
+        bin === 'git' || bin === 'brew' ? ok : { ...ok, exitCode: 1 },
+    },
+    reports,
+  );
+  assert.deepEqual(plan.command, ['brew', 'install', 'ffmpeg']);
+  assert.deepEqual(reports.find(({ id }) => id === 'gh')?.fix?.command, [
+    'brew',
+    'install',
+    'gh',
+  ]);
+});

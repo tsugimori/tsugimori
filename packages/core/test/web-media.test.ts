@@ -500,6 +500,11 @@ test('web.media defaults to one timed sheet and keeps the single JPEG layout', a
   const missing = await sample({}, { ffmpegCommand: async () => undefined });
   assert.match(missing.result.hint, /ffmpeg is missing/u);
   assert.equal(missing.images.length, 0);
+  const zh = await sample(
+    {},
+    { ffmpegCommand: async () => undefined, locale: 'zh-TW' },
+  );
+  assert.match(zh.result.hint, /主機缺 ffmpeg，無法擷取影片影格。/u);
   if (!command) return;
   const times = [91, 93, 95, 97, 99, 101, 103, 105, 107, 109, 111, 113];
   const sheet = await sample();

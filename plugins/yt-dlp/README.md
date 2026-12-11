@@ -5,7 +5,7 @@ The yt-dlp plugin is the default first extractor for the gateway's [`web.media`]
 ## Requirements
 
 - Linux or macOS on x64 or arm64 for the managed binary.
-- Host ffmpeg for time ranges, merging video and audio, converting subtitles to SRT, and sampling frames in `web.media`.
+- Host ffmpeg for time ranges, merging video and audio, converting subtitles to SRT, and sampling frames in `web.media`. It is a core [host program](../../docs/operations.md#host-programs) that the installer installs and `doctor` checks. The yt-dlp binary itself is managed by the plugin, not a host program.
 
 ## Setup
 
@@ -51,5 +51,5 @@ Each extraction goes through the gateway's guarded proxy, which looks up the cur
 | Symptom                                             | Fix                                                                    |
 | --------------------------------------------------- | ---------------------------------------------------------------------- |
 | `doctor` warns that yt-dlp is behind or unavailable | Run `corepack pnpm exec tsugimori setup <workspace> --upgrade`.        |
-| `web.media` says host ffmpeg is required            | Install ffmpeg on the gateway host.                                    |
+| `web.media` says host ffmpeg is missing             | Run `doctor` and the install command it prints for `ffmpeg`.           |
 | `web.media` asks for sign-in or a bot check         | The agent requests the site with `web.request_site`; approve the card. |

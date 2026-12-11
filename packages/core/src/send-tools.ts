@@ -162,22 +162,22 @@ export function sendTools(
   };
   const hostPrograms = () =>
     systemMessages(deps.runtime.config.locale).hostPrograms;
-  /** Delivers one item and names a missing host program in its error. */
+  /** Runs one step of an item and names a missing host program in its error. */
+  const namingMissing = async <T>(run: () => Promise<T>) => {
+    try {
+      return await run();
+    } catch (error) {
+      const program = missingProgram(error);
+      if (program === undefined) throw error;
+      throw new ToolFailure(hostPrograms().conversionNeeded(program), {
+        cause: error,
+      });
+    }
+  };
   const deliver = <T extends object>(
     task: ToolContext,
     run: () => Promise<T>,
-  ) =>
-    runItem(task.signal, deliveryFailure, async () => {
-      try {
-        return await run();
-      } catch (error) {
-        const program = missingProgram(error);
-        if (program === undefined) throw error;
-        throw new ToolFailure(hostPrograms().conversionNeeded(program), {
-          cause: error,
-        });
-      }
-    });
+  ) => runItem(task.signal, deliveryFailure, () => namingMissing(run));
   /** A queued receipt, noting a fallback the platform used for a missing host program. */
   const queuedResult = ({ missingProgram: program }: QueuedMedia) =>
     program === undefined
@@ -237,9 +237,9 @@ export function sendTools(
   ) => {
     const onQueued = current().onMedia(task);
     const prepare = (index: number) =>
-      runItem(task.signal, 'Could not prepare this item', async () => ({
-        run: await prepareItem(items[index]!),
-      }));
+      runItem(task.signal, 'Could not prepare this item', () =>
+        namingMissing(async () => ({ run: await prepareItem(items[index]!) })),
+      );
     const queued: QueuedMedia[] = [];
     const results = [];
     let next = prepare(0);

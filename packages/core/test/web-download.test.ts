@@ -219,3 +219,37 @@ test('web.download cancelled while its directory is created ends after it, witho
   await assert.rejects(run);
   assert.equal(temporaryFiles.size, 0);
 });
+
+test('web.download notes in the workspace locale that host ffmpeg is missing for an image', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsugimori-download-test-'));
+  const path = process.env.PATH;
+  process.env.PATH = directory;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(directory, { recursive: true, force: true });
+  });
+  for (const [locale, note] of [
+    [
+      'en',
+      'The downloaded image was not converted for this model because host ffmpeg is missing.',
+    ],
+    ['zh-TW', '主機缺 ffmpeg，下載的圖片未轉換給這個模型。'],
+  ] as const) {
+    const errors: unknown[] = [];
+    const tool = webDownloadTool({
+      imageLimits: { maxBytes: 1024, maxEdge: 64 },
+      locale,
+      workdir: async () => directory,
+      task: { signal: context.signal, temporaryFiles: new Set() },
+      io: {
+        connect: connectWebSocket,
+        resolve: async () => [address],
+        request: async () => response([png], { 'content-type': 'image/png' }),
+      },
+      observe: ({ error }) => errors.push(error),
+    });
+    const result = (await tool.run({ url }, context)) as { note?: string };
+    assert.equal(result.note, note);
+    assert.match(String(errors[0]), /Host ffmpeg is missing from PATH/);
+  }
+});

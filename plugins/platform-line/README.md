@@ -6,7 +6,7 @@ The LINE plugin connects a LINE Messaging API channel to the gateway through sig
 
 - A LINE Messaging API channel with its channel secret and long-lived channel access token.
 - Verified public HTTPS ingress for the gateway. See [`@tsugimori/ingress`](../../packages/ingress/README.md).
-- `ffmpeg` on PATH for `send.audio`, video previews, large image previews, and GIF or WebP conversion.
+- `ffmpeg` on PATH for `send.audio`, video previews, large image previews, and GIF or WebP conversion. It is a core [host program](../../docs/operations.md#host-programs) that the installer installs and `doctor` checks.
 
 ## Setup
 

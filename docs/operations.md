@@ -14,7 +14,7 @@ The installer prints one plan covering the system packages, Chromium, sandbox ba
 
 ### System packages
 
-Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, and the selected Chromium libraries and fonts in one `apt-get` or `dnf` install command. The fonts include emoji and CJK fonts (`fonts-noto-cjk`, or `google-noto-sans-cjk-fonts` on dnf), so Chinese, Japanese, and Korean pages render as text instead of empty boxes. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
+Podman uses `podman`, `uidmap` (`shadow-utils` on dnf), and `passt`. The bubblewrap fallback uses `bubblewrap`. The installer batches missing packages for the selected backend, Git, `ffmpeg`, and the selected Chromium libraries and fonts in one `apt-get` or `dnf` install command. The fonts include emoji and CJK fonts (`fonts-noto-cjk`, or `google-noto-sans-cjk-fonts` on dnf), so Chinese, Japanese, and Korean pages render as text instead of empty boxes. If the service user needs a Podman mapping in `/etc/subuid` or `/etc/subgid`, the installer adds the missing range `100000-165535` in the same elevated invocation. Existing entries are kept.
 
 The package plan comes from `packages/core/src/system-setup.ts` of the version being installed:
 
@@ -173,9 +173,63 @@ See the [CLI reference](../packages/cli/README.md) for every command.
 corepack pnpm exec tsugimori doctor [dir] [--json]
 ```
 
-`doctor` checks Node.js, the database path, Git, configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies, and for a failed command its last output lines. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
+`doctor` checks Node.js, the database path, Git, [host programs](#host-programs), configured listener conflicts, ingress, enabled plugin capabilities, and each enabled platform and agent. Each line shows the status, target, title, and detail, followed by a fix command or hint when one applies, and for a failed command its last output lines. It exits with status 1 when any check fails. When the gateway is running in the workspace, `doctor` runs the checks inside the gateway so the results match what it sees.
 
 At startup, the gateway logs each failed check as an `environment.check` event and disables the affected capabilities where it can. For example, without Git the gateway disables workspace version recording, and a plugin whose checks fail has its tools hidden. Startup failure notices go to the owner like other [owner notices](#owner-notices). `/status` also lists failed checks, and `/status`, `doctor`, and the admin overview show ingress health.
+
+## Host programs
+
+Core and each plugin declare the programs they run from the gateway host's `PATH` as host programs. `doctor` shows one **Host program** line for each program of core and of each plugin it checks, so `ffmpeg` appears even when it is installed:
+
+| Status | Meaning                                                              |
+| ------ | -------------------------------------------------------------------- |
+| ok     | Found on `PATH`; the detail shows where.                             |
+| fail   | A required program is missing. The detail lists what stops working.  |
+| warn   | An optional program is missing. The detail lists what stops working. |
+
+For a missing program, `doctor` and `tsugimori setup` give the install command for the package manager they find (`apt-get`, `dnf`, `pacman`, or `brew`). Without one of them, the line names the program and its official install page. A missing program does not turn anything off at startup; the owner gets the failed line in the startup notice, and the features that need it say which program is missing when they run.
+
+Core declares these programs (`packages/core/src/host-programs.ts`):
+
+| Program  | Package  | Required | Used for                                                                                                                                                                       |
+| -------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `git`    | `git`    | yes      | Workspace version recording, projects, and self-update. The existing **Git** check reports it.                                                                                 |
+| `ffmpeg` | `ffmpeg` | yes      | `send.audio` conversion, `web.media` frames and clips, `web.download` image previews, received images for the model, sticker indexing, and media previews such as LINE videos. |
+| `gh`     | `gh`     | no       | Sharing the host's `gh` login with runners.                                                                                                                                    |
+
+Each plugin README lists its own host programs. Without `ffmpeg`, the gateway behaves like this:
+
+- Received JPEG and PNG images that fit the agent's image limits reach the model as the original file. Other images, stickers, and videos are not converted, and the agent is told which ones and why.
+- `send.audio`, `web.media`, `web.download`, and `sticker.search` name the missing program in their tool results. The full error stays in the logs and traces.
+- LINE sends videos and large images with a bundled default preview image; see the [LINE plugin](../plugins/platform-line/README.md).
+
+The installer installs the required programs of core and of the selected sandbox backend (see [System packages](#system-packages)). Its list lives in `packages/core/src/system-setup.ts`, because the installer reads that file before the app is checked out; a test keeps it equal to the declared required programs.
+
+### Declaring a host program
+
+Add the program to `coreHostPrograms` for core, egress, the launcher, the CLI, or the plugin SDK, or to the plugin's `hostPrograms`:
+
+```ts
+definePlugin({
+  name: 'example',
+  hostPrograms: [
+    {
+      program: 'ffmpeg', // the executable looked up on PATH
+      debian: 'ffmpeg', // the Debian package, also the doctor check ID
+      packages: { pacman: 'ffmpeg' }, // optional: other package managers' names
+      required: true, // a missing required program fails doctor; optional ones warn
+      installUrl: 'https://ffmpeg.org/download.html', // optional
+      features: [{ en: 'audio conversion', 'zh-TW': '音訊轉檔' }],
+    },
+  ],
+});
+```
+
+A plugin check whose ID equals the Debian package name, such as the local sandbox's `bubblewrap` check, replaces the generic line. `packages/cli/test/host-programs.test.ts` fails when a gateway package spawns a program that its declarations do not list; a program from configuration or a managed binary goes in that test's list of dynamic calls with the reason. A required program also belongs in the installer's list.
+
+### After an update
+
+`/update` and the launcher build and switch releases without installing system packages, so a release that adds a host program does not install it. After an update, run `doctor` as described in [Run CLI commands](#run-cli-commands) and run the install command it prints for any missing program, or run `tsugimori setup --yes`, which runs the install commands for missing required programs.
 
 ## Owner notices
 

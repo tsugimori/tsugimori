@@ -8,7 +8,7 @@ This plugin is the `cloudflare` ingress provider. It publishes workspace endpoin
 - A healthy, remotely managed Cloudflare Tunnel whose connector (`cloudflared`) runs on the gateway host, so it can reach the loopback ingress router.
 - A Cloudflare API token with the permissions below.
 - A Cloudflare Access team domain in `ingress.cloudflare.accessTeam` for restricted endpoints such as `web`.
-- `cloudflared` on the gateway's `PATH` for Quick Tunnel previews.
+- `cloudflared` on the gateway's `PATH` for Quick Tunnel previews, an optional [host program](../../docs/operations.md#host-programs) installed from Cloudflare's package repository. The provider's own `cloudflared` check reports it.
 
 The API token needs these permissions.
 
