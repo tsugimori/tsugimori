@@ -272,6 +272,8 @@ test('the messages scroll inside the conversation and load older pages at the to
 test('desktop chat list and details stay in view beside the conversation', async () => {
   const css = await ui('assets/css/chat.css');
   assert.match(css, /\.chat-list \{[^}]*position: sticky/);
+  // An open filter menu overlaps the conversation instead of going under it.
+  assert.match(css, /\.chat-list \{[^}]*z-index: 1/);
   assert.match(css, /\.chats-side-wrap \{[^}]*position: sticky/);
 });
 
