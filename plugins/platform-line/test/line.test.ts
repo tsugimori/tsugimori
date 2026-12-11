@@ -13,11 +13,14 @@ import type { TestContext } from 'node:test';
 
 import {
   chatSetupText,
+  HostProgramMissing,
+  imageDimensions,
   plainSetupText,
   PlatformStartError,
   PushWithheld,
   SendFailure,
   SetupError,
+  sniffImageMime,
 } from '@tsugimori/plugin-sdk';
 import { checkAdapterContract } from '@tsugimori/plugin-sdk/contract-test';
 import { HostedMedia } from '@tsugimori/plugin-sdk/hosted-media';
@@ -31,6 +34,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { LineApiError, type LineMessage } from '../src/api.ts';
+import { defaultPreview } from '../src/default-preview.ts';
 import line, { LineAdapter } from '../src/index.ts';
 
 const secret = 'test-secret';
@@ -2537,6 +2541,88 @@ test('LINE releases the hosted preview when a mixed image send fails', async (t)
   const preview = await fetch(f.base + new URL(sent.previewImageUrl).pathname);
   assert.equal(preview.status, 404);
   assert.deepEqual(await readdir(f.mediaDirectory), []);
+});
+
+test('LINE bundles a valid default preview JPEG under 1 MB', () => {
+  assert.equal(sniffImageMime(defaultPreview.bytes), 'image/jpeg');
+  assert.deepEqual(imageDimensions(defaultPreview.bytes), {
+    subtype: 'jpeg',
+    width: 240,
+    height: 240,
+  });
+  assert.ok(defaultPreview.bytes.byteLength < 64 * 1024);
+});
+
+/** Hosted preview bytes of each queued image or video, in send order. */
+async function sentPreviews(
+  f: Awaited<ReturnType<typeof fixture>>,
+  media: Parameters<LineAdapter['send']>[1] & {},
+) {
+  const destination = { chatId: userId };
+  await f.adapter.send({ ...destination, text: '' }, media);
+  return Promise.all(
+    (f.api.calls.at(-1)?.body?.messages ?? []).map(async (sent) => {
+      const { previewImageUrl } = sent as { previewImageUrl: string };
+      const response = await fetch(f.base + new URL(previewImageUrl).pathname);
+      return Buffer.from(await response.arrayBuffer());
+    }),
+  );
+}
+
+test('LINE sends videos and large images with the default preview when host ffmpeg is missing', async (t) => {
+  const f = await fixture(t, fakeApi(), { publicMedia: true });
+  const signal = AbortSignal.timeout(3000);
+  const upload = (name: string, bytes: Buffer, sourceUrl?: string) => ({
+    chatId: userId,
+    file: { name, bytes },
+    ...(sourceUrl && { sourceUrl }),
+    async preview(): Promise<never> {
+      throw new HostProgramMissing('ffmpeg');
+    },
+  });
+  const video = await f.adapter.sendFile(
+    upload('clip.mp4', Buffer.from('0000ftypmp42synthetic test video')),
+    signal,
+  );
+  const image = await f.adapter.sendImage(
+    upload(
+      'large.jpg',
+      Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.alloc(1024 ** 2)]),
+    ),
+    signal,
+  );
+  assert.equal(video.missingProgram, 'ffmpeg');
+  assert.equal(image.missingProgram, 'ffmpeg');
+  assert.deepEqual(await sentPreviews(f, { media: [video, image] }), [
+    defaultPreview.bytes,
+    defaultPreview.bytes,
+  ]);
+  for (const bytes of [Buffer.from('GIF89a'), Buffer.from('RIFF\0\0\0\0WEBP')])
+    await assert.rejects(
+      f.adapter.sendImage(upload('web', bytes, imageUrl), signal),
+      (error) =>
+        error instanceof HostProgramMissing && error.program === 'ffmpeg',
+    );
+});
+
+test('LINE uses the preview it prepares when host ffmpeg works', async (t) => {
+  const f = await fixture(t, fakeApi(), { publicMedia: true });
+  const jpeg = Buffer.from('ffd8ff synthetic preview');
+  const video = await f.adapter.sendFile(
+    {
+      chatId: userId,
+      file: {
+        name: 'clip.mp4',
+        bytes: Buffer.from('0000ftypmp42synthetic test video'),
+      },
+      async preview() {
+        return { bytes: jpeg, mime: 'image/jpeg' };
+      },
+    },
+    AbortSignal.timeout(3000),
+  );
+  assert.equal(video.missingProgram, undefined);
+  assert.deepEqual(await sentPreviews(f, { media: [video] }), [jpeg]);
 });
 
 async function sendSmallImage(adapter: LineAdapter, bytes = tinyPng) {

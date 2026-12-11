@@ -489,10 +489,7 @@ export function mediaUpload(
     ...(sourceUrl !== undefined && { sourceUrl }),
     async preview(maxBytes) {
       const ffmpeg = await findFfmpeg();
-      if (!ffmpeg)
-        throw new ToolFailure(
-          'ffmpeg is required to prepare this media preview',
-        );
+      if (!ffmpeg) throw new HostProgramMissing('ffmpeg');
       try {
         const image = await prepareImage(
           file.bytes,
@@ -508,6 +505,8 @@ export function mediaUpload(
         return { bytes: Buffer.from(image.data, 'base64'), mime: image.mime };
       } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof FfmpegMissing)
+          throw new HostProgramMissing('ffmpeg', { cause: error });
         throw new ToolFailure('Could not prepare this media preview', {
           cause: error,
         });

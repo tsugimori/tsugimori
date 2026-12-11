@@ -24,6 +24,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   adapterDirectory,
   definePlugin,
+  HostProgramMissing,
   PlatformStartError,
   PushWithheld,
   SendFailure,
@@ -39,6 +40,7 @@ import type { MessageChunk } from './message-text.ts';
 import type { LinePostback } from './updates.ts';
 
 import { LineApi, LineApiError, nonempty, record } from './api.ts';
+import { defaultPreview } from './default-preview.ts';
 import { maxText, mergeTextParts, messageParts } from './message-text.ts';
 import {
   LinePostbacks,
@@ -670,10 +672,17 @@ export class LineAdapter implements PlatformAdapter {
           : 'LINE images must be JPEG or PNG',
       );
     const original = mime && { bytes: file.bytes, mime };
+    let missingProgram: string | undefined;
     const preview =
       type === 'image' && original && bytes.byteLength <= maxPreview
         ? original
-        : await message.preview(maxPreview);
+        : await message.preview(maxPreview).catch((error: unknown) => {
+            // Web GIFs and WebPs need the conversion for both LINE fields.
+            if (!(error instanceof HostProgramMissing) || !original)
+              throw error;
+            missingProgram = error.program;
+            return defaultPreview;
+          });
     if (
       preview.bytes.byteLength > maxPreview ||
       (preview.mime !== 'image/jpeg' && preview.mime !== 'image/png')
@@ -682,20 +691,29 @@ export class LineAdapter implements PlatformAdapter {
     signal.throwIfAborted();
     // Use the converted JPEG or PNG for both LINE fields on web GIFs and WebPs.
     const hostedPreview = { bytes: preview.bytes, mime: preview.mime };
-    return this.#queue(message, {
-      type,
-      original: directUrl ?? original ?? hostedPreview,
-      preview: hostedPreview,
-    });
+    return this.#queue(
+      message,
+      {
+        type,
+        original: directUrl ?? original ?? hostedPreview,
+        preview: hostedPreview,
+      },
+      missingProgram,
+    );
   }
 
   #queue(
     { chatId, replyTo, threadId }: MediaDestination,
     media: PendingMedia,
+    missingProgram?: string,
   ): QueuedMedia {
     if (!this.#listener || !this.#botIdentity)
       throw new ToolFailure('LINE adapter is detached');
-    const handle = { queued: true as const, id: randomUUID() };
+    const handle: QueuedMedia = {
+      queued: true,
+      id: randomUUID(),
+      ...(missingProgram && { missingProgram }),
+    };
     this.#queued.set(handle, {
       ...media,
       destination: { chatId, replyTo, threadId },

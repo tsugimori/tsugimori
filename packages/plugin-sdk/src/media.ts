@@ -11,6 +11,8 @@ export interface MediaFile extends AttachmentContent {
 
 export interface QueuedMedia {
   id: string;
+  /** Sent with a fallback because this host program is missing; core adds a note to the tool result. */
+  missingProgram?: string;
   queued: true;
 }
 

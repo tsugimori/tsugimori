@@ -7,6 +7,7 @@ import type {
 } from '@tsugimori/plugin-sdk';
 
 import {
+  HostProgramMissing,
   isStableInstruction,
   renderContextLine,
   renderMarkdown,
@@ -33,6 +34,7 @@ import { connectWebSocket } from '../../egress/test/fixtures/public-web.ts';
 import { decideTrigger, shouldTrigger } from '../src/index.ts';
 import { OutboundRate } from '../src/outbound-rate.ts';
 import { noActionsSummary } from '../src/rerun-summary.ts';
+import { systemMessages } from '../src/system-messages.ts';
 import { getAttachment } from './fixtures/gateway-helpers.ts';
 import {
   adapterId,
@@ -5114,6 +5116,135 @@ test('LINE batches send.image uploads followed by the caption bubble', async (t)
     messageId: 'image-1',
     messageIds: ['image-1', 'image-2'],
   });
+});
+
+/** The per-item error when a send fails because host ffmpeg is missing. */
+function ffmpegMissing(locale: 'en' | 'zh-TW') {
+  return `${systemMessages(locale).hostPrograms.conversionNeeded('ffmpeg')} — caused by: Host ffmpeg is missing from PATH`;
+}
+
+test('queued send.image keeps the other images when one needs a missing host program', async (t) => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    await t.test(locale, async (t) => {
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const tool = request.tools.find(({ name }) => name === 'send.image')!;
+          assert.deepEqual(
+            await tool.run({
+              images: [
+                { url: webImageUrl },
+                { url: webImageUrl },
+                { url: webImageUrl },
+              ],
+              caption: 'Pictures',
+            }),
+            {
+              items: [
+                { queued: true },
+                { error: ffmpegMissing(locale) },
+                {
+                  queued: true,
+                  note: systemMessages(locale).hostPrograms.previewDefault(
+                    'ffmpeg',
+                  ),
+                },
+              ],
+            },
+          );
+          yield { type: 'text.final', text: 'NO_REPLY: Caption queued' };
+        },
+        true,
+        { locale, outboundPush: 'metered', webImageNetwork: webImages([]) },
+      );
+      const { platform } = f.platform;
+      platform.capabilities.images = {
+        maxBytes: webPng.length,
+        maxGroup: 4,
+        queued: true,
+      };
+      let calls = 0;
+      platform.sendImage = async () => {
+        const id = `line-${++calls}`;
+        if (calls === 2) throw new HostProgramMissing('ffmpeg');
+        return calls === 3
+          ? { id, missingProgram: 'ffmpeg', queued: true }
+          : { id, queued: true };
+      };
+      const batches: (string[] | undefined)[] = [];
+      platform.send = async (message, options) => {
+        const media = options?.media;
+        batches.push(media?.map(({ id }) => id));
+        return {
+          messageId: 'image-1',
+          parts: [{ messageId: 'image-1', text: message.text }],
+        };
+      };
+      await f.platform.emit(inbound('source', 'Show me the pictures'));
+      await f.gateway.idle();
+      assert.deepEqual(batches, [['line-1', 'line-3']]);
+      assert.equal(f.store.listChatTasks(chat)[0]?.status, 'sent');
+    });
+  }
+});
+
+test('queued send.file names a missing host program and notes the default preview', async (t) => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    await t.test(locale, async (t) => {
+      const f = await fixture(
+        t,
+        async function* (request) {
+          const tool = request.tools.find(({ name }) => name === 'send.file')!;
+          await writeFile(join(request.workdir, 'a.mp4'), 'first');
+          await writeFile(join(request.workdir, 'b.mp4'), 'second');
+          assert.deepEqual(
+            await tool.run({ items: [{ path: 'a.mp4' }, { path: 'b.mp4' }] }),
+            {
+              items: [
+                { error: ffmpegMissing(locale) },
+                {
+                  queued: true,
+                  note: systemMessages(locale).hostPrograms.previewDefault(
+                    'ffmpeg',
+                  ),
+                },
+              ],
+            },
+          );
+          yield { type: 'text.final', text: 'NO_REPLY: Files queued' };
+        },
+        true,
+        { locale, outboundPush: 'metered' },
+      );
+      const { platform } = f.platform;
+      platform.capabilities.files = { maxBytes: 16 };
+      platform.sendFile = async ({ file }) => {
+        if (file.name === 'a.mp4') throw new HostProgramMissing('ffmpeg');
+        return {
+          id: `line-${file.name}`,
+          missingProgram: 'ffmpeg',
+          queued: true,
+        };
+      };
+      const batches: (string[] | undefined)[] = [];
+      platform.send = async (_message, options) => {
+        const media = options?.media;
+        batches.push(media?.map(({ id }) => id));
+        return {
+          messageId: 'video-1',
+          parts: (media ?? []).map(({ id }) => ({
+            messageId: 'video-1',
+            mediaId: id,
+            text: '[file]',
+          })),
+        };
+      };
+      await f.platform.emit(inbound('source', 'Send both videos'));
+      await f.gateway.idle();
+      assert.deepEqual(batches, [['line-b.mp4']]);
+      assert.equal(f.store.listChatTasks(chat)[0]?.status, 'sent');
+    });
+  }
 });
 
 test('queued send.file items go out in one reply batch and report per-item failures', async (t) => {
