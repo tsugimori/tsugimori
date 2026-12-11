@@ -185,22 +185,30 @@ export class RunnerGh {
     if (!capabilities?.tools.includes('gh')) return;
     if (capabilities.loggedInTools.includes('gh')) return;
     const m = this.#m().jobs;
-    let outcome: GhLoginStart;
-    try {
-      outcome = await this.login(runnerId, 'job');
-    } catch (error) {
+    const protocol = this.#deps.hub.protocol(runnerId);
+    if (protocol === undefined || protocol < runnerGhProtocol)
+      return m.prNotLoggedIn('gh', runnerId);
+    // The job.start reply does not wait for the runner: the login starts
+    // in the background, and the DM tells the owner how it went.
+    void this.login(runnerId, 'job').catch(async (error: unknown) => {
+      const detail = describeError(error, this.#deps.redact);
       this.#deps.log({
         level: 'warn',
         event: 'runner.gh_login_start_failed',
         runnerId,
-        error: describeError(error, this.#deps.redact),
+        error: detail,
       });
-      return m.prNotLoggedIn('gh', runnerId);
-    }
-    if (outcome === 'logged_in') return;
-    return outcome === 'started' || outcome === 'running'
-      ? m.prGhLogin(runnerId)
-      : m.prNotLoggedIn('gh', runnerId);
+      await this.#deps
+        .notify(
+          this.#m().runners.gh.failed(
+            runnerId,
+            error instanceof Error ? error.message : String(error),
+          ),
+          `runner/${runnerId}`,
+        )
+        .catch(() => {});
+    });
+    return m.prGhLogin(runnerId);
   }
 
   /**
