@@ -126,6 +126,24 @@ export class GhLogin {
           ([name]) => name !== 'GH_TOKEN' && name !== 'GITHUB_TOKEN',
         ),
       );
+      // Cancelled before `gh` started: it is not started at all.
+      if (login.cancelled) {
+        this.#login = undefined;
+        this.#deps.log('info', 'runner.gh_login_cancelled', {
+          detail: 'cancelled before gh started',
+        });
+        context.send({
+          type: 'login.result',
+          tool: 'gh',
+          loginId: login.id,
+          ok: false,
+          error: {
+            code: 'login_cancelled',
+            message: 'The gh login was cancelled before gh started',
+          },
+        });
+        return;
+      }
       const pidFile = `/tmp/tsugimori-gh-login-${login.id}.pid`;
       // `exec` keeps the shell's PID for `gh`, so it can be stopped by the
       // PID file: `podman exec` and `docker exec` do not pass a signal on.
