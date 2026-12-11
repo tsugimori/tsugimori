@@ -5464,6 +5464,7 @@ export class Tasks {
       );
       const cardWorkspace = await realpath(workspace);
       const summary = approvalSummary({
+        cardChat: approvalChat,
         chat,
         hideScheduleDestination,
         locale: runtime.config.locale,

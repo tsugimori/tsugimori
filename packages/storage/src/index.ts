@@ -1087,12 +1087,12 @@ export interface Store {
     limit: number,
     openedIn?: ChatRef,
   ): TicketRecord[];
-
   /** Arguments and results of one tool's recorded calls in a conversation's tasks. */
   chatToolCalls(
     ref: ChatRef,
     name: string,
   ): Pick<ToolCallRecord, 'args' | 'result'>[];
+
   claimPairing(principal: PrincipalRef, digest: string, now: number): boolean;
   /**
    * Claims a due run and advances the schedule to `nextDueAt`. A schedule
@@ -1648,6 +1648,11 @@ export interface Store {
   setMessageDeleted(seq: number, deleted: boolean): void;
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
+  /**
+   * Replaces the summary of an approval that is still pending; false when it
+   * is missing or already decided, whose summary stays as it was shown.
+   */
+  setPendingApprovalSummary(id: string, summary: string): boolean;
   setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;

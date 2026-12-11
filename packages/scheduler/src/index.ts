@@ -42,11 +42,13 @@ import {
 
 export {
   recurringScheduleTime,
+  repeatingCadence,
   scheduleCadence,
   scheduleChatName,
   scheduleMentionAudience,
   scheduleRecordTime,
   scheduleRef,
+  scheduleRepeat,
   scheduleReplyStyle,
   scheduleTime,
 } from './messages.ts';

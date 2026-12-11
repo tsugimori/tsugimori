@@ -16,6 +16,7 @@ import { approvalCallbackId } from '@tsugimori/auth';
 import { setupCode as c } from '@tsugimori/plugin-sdk';
 import {
   recurringScheduleTime,
+  repeatingCadence,
   scheduleCadence,
   scheduleChatName,
   scheduleMentionAudience,
@@ -166,8 +167,18 @@ const catalogs = {
     separator: ': ',
     reasonSeparator: '; ',
     names: ', ',
-    scheduleSummary: (when: string, chat: string, content: string) =>
-      `${when} in ${chat}: “${content}”`,
+    // The console's schedule card: when, where, what and how often, as one sentence.
+    scheduleSummary: {
+      message: (when: string, place: string, content: string, note: string) =>
+        `${when} in ${place}, remind “${content}” (${note})`,
+      agent: (when: string, place: string, content: string, note: string) =>
+        `${when} in ${place}, run “${content}” (${note})`,
+      here: 'this chat',
+      chat: (name: string) => name,
+      once: 'once',
+      since: (time: string) => `from ${time}`,
+      until: (time: string) => `, until ${time}`,
+    },
     changes: {
       verbs: { add: 'Add', delete: 'Delete', edit: 'Edit' },
       nouns: {
@@ -324,8 +335,17 @@ const catalogs = {
     separator: '：',
     reasonSeparator: '；',
     names: '、',
-    scheduleSummary: (when: string, chat: string, content: string) =>
-      `${when}在「${chat}」：「${content}」`,
+    scheduleSummary: {
+      message: (when: string, place: string, content: string, note: string) =>
+        `${when} 在${place}提醒「${content}」（${note}）`,
+      agent: (when: string, place: string, content: string, note: string) =>
+        `${when} 在${place}執行「${content}」（${note}）`,
+      here: '這個聊天室',
+      chat: (name: string) => `「${name}」`,
+      once: '一次',
+      since: (time: string) => `${time} 起`,
+      until: (time: string) => `，到 ${time} 為止`,
+    },
     changes: {
       verbs: { add: '新增', delete: '刪除', edit: '修改' },
       nouns: {
@@ -556,13 +576,27 @@ function oneLine(text: string, limit: number) {
     : flat.join('');
 }
 
+/** What a schedule approval's summary is made of. */
+export type ScheduleSummarySource = Pick<
+  ScheduleApprovalRequest,
+  | 'content'
+  | 'dueAt'
+  | 'kind'
+  | 'repeat'
+  | 'target'
+  | 'targetUserId'
+  | 'timezone'
+  | 'until'
+>;
+
 /**
  * One sentence of what an approval asks for, kept with the approval for the
  * console: the request's description, else the reason the agent gave for
- * it (a sandbox request), or for a schedule its time, destination and
- * content. Undefined when the request has neither.
+ * it (a sandbox request), or for a schedule a sentence of when, where, what
+ * and how often. Undefined when the request has neither.
  */
 export function approvalSummary({
+  cardChat,
   chat,
   hideScheduleDestination = false,
   locale,
@@ -572,13 +606,15 @@ export function approvalSummary({
   store,
   workspace,
 }: {
+  /** The chat whose card and console page show the approval. */
+  cardChat: ChatRef;
   chat: ChatRef;
   hideScheduleDestination?: boolean;
   locale: Config['locale'];
   /** The reason the request's arguments give, used without a description. */
   reason?: unknown;
   request: ApprovalRequest;
-  schedule?: ScheduleApprovalRequest;
+  schedule?: ScheduleSummarySource;
   store: Store;
   workspace: string;
 }): string | undefined {
@@ -594,25 +630,56 @@ export function approvalSummary({
       (typeof reason === 'string' ? reason.trim() : undefined);
     return text ? oneLine(text, summaryLimit) : undefined;
   }
+  return scheduleSummary({
+    cardChat,
+    hideDestination: hideScheduleDestination,
+    locale,
+    schedule,
+    store,
+  });
+}
+
+/**
+ * The console's sentence for a schedule approval, such as
+ * 「2026年12月11日 18:30 在這個聊天室提醒「該出門了」（一次）」. It is stored
+ * and read later, so it names the date instead of today or tomorrow, and a
+ * repeating schedule leads with its cadence and notes when it starts.
+ */
+export function scheduleSummary({
+  cardChat,
+  hideDestination,
+  locale,
+  schedule,
+  store,
+}: {
+  cardChat: ChatRef;
+  hideDestination: boolean;
+  locale: Config['locale'];
+  schedule: ScheduleSummarySource;
+  store: Store;
+}) {
   const m = approvalMessages(locale);
-  const { dueAt, repeat, timezone, until } = schedule;
-  // The summary is read later, so it names the date instead of today or tomorrow.
-  const now = 0;
+  const words = m.scheduleSummary;
+  const { dueAt, repeat, target, timezone, until } = schedule;
+  const at = (time: number) => scheduleTime(time, timezone, locale, 0);
+  const resolved = store.resolveChat(target);
+  const card = store.resolveChat(cardChat);
+  const place = hideDestination
+    ? m.privateDestination
+    : resolved.adapterId === card.adapterId && resolved.chatId === card.chatId
+      ? words.here
+      : words.chat(
+          scheduleChatName(store, target, locale, schedule.targetUserId),
+        );
+  const [when, note] = repeat
+    ? [
+        repeatingCadence(repeat, locale),
+        words.since(at(dueAt)) +
+          (until === undefined ? '' : words.until(at(until))),
+      ]
+    : [at(dueAt), words.once];
   return oneLine(
-    m.scheduleSummary(
-      repeat
-        ? recurringScheduleTime({ dueAt, repeat, timezone, until }, locale, now)
-        : scheduleTime(dueAt, timezone, locale, now),
-      hideScheduleDestination
-        ? m.privateDestination
-        : scheduleChatName(
-            store,
-            schedule.target,
-            locale,
-            schedule.targetUserId,
-          ),
-      oneLine(schedule.content, 120),
-    ),
+    words[schedule.kind](when, place, oneLine(schedule.content, 120), note),
     summaryLimit,
   );
 }

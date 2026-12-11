@@ -670,7 +670,7 @@ export function chatFixtures(now: number) {
         decidedBy: null,
         taskId: 't_5c1e7a3f',
         summary:
-          '2026年12月10日 18:30在「家庭群組」：「六點半了，準備出門去鼎泰豐信義店（19:30，4 位）」',
+          '2026年12月10日 18:30 在這個聊天室提醒「六點半了，準備出門去鼎泰豐信義店（19:30，4 位）」（一次）',
         resource: { type: 'schedule', id: 'dinner', deliveryKey: 'k' },
         args: JSON.stringify(
           {

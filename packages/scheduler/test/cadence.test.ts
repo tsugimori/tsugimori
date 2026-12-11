@@ -41,3 +41,21 @@ test('chooses units for fixed intervals in both locales', () => {
     assert.equal(intervalCadence(minutes, 'zh-TW'), chinese);
   }
 });
+
+test('names chosen weekdays as repeating only when asked, so other wording stays', () => {
+  for (const [expression, english, chinese] of [
+    ['30 9 * * 1', 'at 09:30 every Monday', '每週一 09:30'],
+    [
+      '30 8 * * 1,3',
+      'at 08:30 every Monday and Wednesday',
+      '每週一、週三 08:30',
+    ],
+    ['30 8 * * 1-5', 'at 08:30 on weekdays', '平日 08:30'],
+    ['30 8 * * *', 'at 08:30 daily', '每天 08:30'],
+  ] as const) {
+    assert.equal(cronCadence(expression, 'en', { every: true }), english);
+    assert.equal(cronCadence(expression, 'zh-TW', { every: true }), chinese);
+  }
+  assert.equal(cronCadence('30 9 * * 1', 'en'), 'at 09:30 on Monday');
+  assert.equal(cronCadence('30 9 * * 1', 'zh-TW'), '週一 09:30');
+});

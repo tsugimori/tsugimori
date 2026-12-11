@@ -123,7 +123,7 @@ test('a decided console card drops the reply instruction and states the result, 
   }
 });
 
-test('an approval summary is its description on one line, or a schedule’s time, destination and content', (t) => {
+test('an approval summary is its description on one line', (t) => {
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
   store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
@@ -137,6 +137,7 @@ test('an approval summary is its description on one line, or a schedule’s time
     >[0]['request']['description'],
   ) =>
     approvalSummary({
+      cardChat: chat,
       chat,
       locale: 'en',
       request: { ...request, description },
@@ -157,41 +158,93 @@ test('an approval summary is its description on one line, or a schedule’s time
   const long = summary('x'.repeat(300))!;
   assert.equal([...long].length, 200);
   assert.ok(long.endsWith('…'));
+});
 
-  const schedule = {
+test('a schedule approval is summarized as one sentence of when, where, what and how often', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
+  const dm = { adapterId: 'test', chatId: 'owner-dm' };
+  store.ensureChat({ ...dm, kind: 'dm', title: 'Owner' }, true);
+  const base = {
     address: chat,
     content: 'Leave for dinner\nat 18:30',
     deliveryKey: 'delivery',
     dueAt: Date.UTC(2026, 11, 10, 10, 30),
     id: 'schedule',
-    kind: 'message' as const,
+    kind: 'message' as 'agent' | 'message',
     operation: 'create' as const,
     reasons: ['delivery' as const],
     recipients: [],
     reuseGrant: false,
     target: chat,
-    timezone: 'UTC',
+    timezone: 'Asia/Taipei',
   };
-  const scheduled = (locale: 'en' | 'zh-TW', hideScheduleDestination = false) =>
+  const summary = (
+    locale: 'en' | 'zh-TW',
+    schedule: Partial<typeof base> & {
+      repeat?: { cron: string } | { minutes: number };
+      until?: number;
+    } = {},
+    { cardChat = chat, hide = false } = {},
+  ) =>
     approvalSummary({
+      cardChat,
       chat,
-      hideScheduleDestination,
+      hideScheduleDestination: hide,
       locale,
       request: { action: 'schedule.create', resource: { type: 'global' } },
-      schedule,
+      schedule: { ...base, ...schedule },
       store,
       workspace: '/workspace',
     })!;
+
+  // One-time, daily and weekly, in both locales.
   assert.equal(
-    scheduled('en'),
-    'Dec 10, 2026 10:30 in Family: “Leave for dinner at 18:30”',
+    summary('zh-TW'),
+    '2026年12月10日 18:30 在這個聊天室提醒「Leave for dinner at 18:30」（一次）',
   );
   assert.equal(
-    scheduled('zh-TW'),
-    '2026年12月10日 10:30在「Family」：「Leave for dinner at 18:30」',
+    summary('en'),
+    'Dec 10, 2026 18:30 in this chat, remind “Leave for dinner at 18:30” (once)',
   );
-  assert.match(scheduled('en', true), / in Another chat: /);
-  assert.doesNotMatch(scheduled('en', true), /Family/);
+  const daily = {
+    content: '早安',
+    dueAt: Date.UTC(2026, 11, 11, 0, 0),
+    repeat: { cron: '0 8 * * *' },
+  };
+  assert.equal(
+    summary('zh-TW', daily),
+    '每天 08:00 在這個聊天室提醒「早安」（2026年12月11日 08:00 起）',
+  );
+  assert.equal(
+    summary('en', daily),
+    'at 08:00 daily in this chat, remind “早安” (from Dec 11, 2026 08:00)',
+  );
+  const weekly = {
+    content: 'Stand-up',
+    dueAt: Date.UTC(2026, 11, 14, 1, 30),
+    kind: 'agent' as const,
+    repeat: { cron: '30 9 * * 1' },
+    until: Date.UTC(2027, 0, 31, 1, 30),
+  };
+  assert.equal(
+    summary('zh-TW', weekly),
+    '每週一 09:30 在這個聊天室執行「Stand-up」（2026年12月14日 09:30 起，到 2027年1月31日 09:30 為止）',
+  );
+  assert.equal(
+    summary('en', weekly),
+    'at 09:30 every Monday in this chat, run “Stand-up” (from Dec 14, 2026 09:30, until Jan 31, 2027 09:30)',
+  );
+
+  // A card shown in another chat names the destination, unless it is private.
+  assert.equal(
+    summary('zh-TW', {}, { cardChat: dm }),
+    '2026年12月10日 18:30 在「Family」提醒「Leave for dinner at 18:30」（一次）',
+  );
+  const hidden = summary('zh-TW', {}, { cardChat: dm, hide: true });
+  assert.match(hidden, /在其他聊天室提醒/);
+  assert.doesNotMatch(hidden, /Family/);
 });
 
 test('a request without a description is summarized by the reason its arguments give', (t) => {
@@ -199,6 +252,7 @@ test('a request without a description is summarized by the reason its arguments 
   t.after(() => store.close());
   const summary = (description: string | undefined, reason: unknown) =>
     approvalSummary({
+      cardChat: chat,
       chat,
       locale: 'zh-TW',
       reason,
@@ -219,4 +273,39 @@ test('a request without a description is summarized by the reason its arguments 
   assert.equal(summary(undefined, undefined), undefined);
   assert.equal(summary(undefined, '  '), undefined);
   assert.equal(summary(undefined, 42), undefined);
+});
+
+test('the chat platform card of a weekly schedule keeps its lines; only the console summary is a sentence', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
+  const prompt = approvalPrompt({
+    chat,
+    locale: 'zh-TW',
+    mentionSyntax: undefined,
+    now: Date.UTC(2026, 11, 11),
+    request: { action: 'schedule.create', resource: { type: 'global' } },
+    schedule: {
+      address: chat,
+      content: 'Stand-up',
+      deliveryKey: 'k',
+      dueAt: Date.UTC(2026, 11, 14, 1, 30),
+      id: 's',
+      kind: 'agent',
+      operation: 'create',
+      reasons: ['delivery'],
+      recipients: [],
+      repeat: { cron: '30 9 * * 1' },
+      reuseGrant: false,
+      target: chat,
+      timezone: 'Asia/Taipei',
+    },
+    store,
+    useButtons: true,
+    workspace: '/workspace',
+  });
+  assert.equal(
+    prompt.text,
+    '🔔 需要你同意：排程代理任務\n對象：不提及任何人\n時間：2026年12月14日 09:30 起，週一 09:30\n位置：Family\n發起：未知使用者\n原因：會定時在群組發訊息\n內容：\nStand-up',
+  );
 });

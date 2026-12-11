@@ -6841,6 +6841,16 @@ export class SqliteStore implements Store {
     return changed.length > 0;
   }
 
+  setPendingApprovalSummary(id: string, summary: string) {
+    return (
+      this.#db
+        .update(approvals)
+        .set({ summary })
+        .where(and(eq(approvals.id, id), eq(approvals.status, 'pending')))
+        .run().changes > 0
+    );
+  }
+
   cancelChatApprovals(
     ref: ChatRef,
     now: number,
