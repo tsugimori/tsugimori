@@ -20,31 +20,11 @@ export const ticketStatusOrder: readonly DevelopTicketStatus[] = [
 export function ticketTone(status: DevelopTicketStatus): Tone {
   switch (status) {
     case 'discussing':
-      return 'wait';
+      return 'primary';
     case 'in_progress':
       return 'run';
     case 'done':
       return 'ok';
-    default:
-      return 'neutral';
-  }
-}
-
-export function jobTone(status: JobStatus): Tone {
-  switch (status) {
-    case 'running':
-    case 'queued':
-      return 'run';
-    case 'waiting_input':
-      return 'primary';
-    case 'waiting_quota':
-      return 'warn';
-    case 'done':
-      return 'ok';
-    case 'failed':
-    case 'timed_out':
-    case 'interrupted':
-      return 'bad';
     default:
       return 'neutral';
   }

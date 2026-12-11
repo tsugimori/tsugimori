@@ -10,6 +10,7 @@ import {
   Circle,
   LoaderCircle,
   Maximize2,
+  Play,
   RefreshCw,
   SkipForward,
   TriangleAlert,
@@ -17,7 +18,8 @@ import {
 
 import { hunks, lineDiff } from '../../lib/diff.ts';
 import { requirementsOpening } from '../../lib/requirements.ts';
-import { jobTone, shortJobId, shortSha, ticketTone } from '../../lib/status.ts';
+import { runnerJobTone } from '../../lib/jobs.ts';
+import { shortJobId, shortSha, ticketTone } from '../../lib/status.ts';
 import { clock, dateTime, duration } from '../../lib/time.ts';
 
 type Tab =
@@ -95,6 +97,8 @@ const counts = computed(() => {
     failed: jobs.filter(({ status }) => failedStatuses.includes(status)).length,
   };
 });
+/** Widths of the loading placeholders. */
+const skWidths = [62, 48, 71, 55, 40, 66];
 const steps = computed(() => {
   const value = ticket.value;
   if (!value) return [];
@@ -306,30 +310,25 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
 </script>
 
 <template>
-  <div>
+  <div class="dev-ticket">
     <nav class="crumbs" aria-label="breadcrumb">
       <NuxtLink to="/develop">{{ m.ticket.crumbs }}</NuxtLink> / #{{ id }}
     </nav>
 
-    <div v-if="missing" class="card">
-      <div class="empty">
-        <strong>{{ m.ticket.notFound(id, missing.latestId) }}</strong>
-        <div class="actions center">
-          <Button
-            as="router-link"
-            to="/develop"
-            size="small"
-            outlined
-            :label="m.ticket.backToList"
-          />
-          <Button
-            v-if="missing.latestId"
-            as="router-link"
-            :to="`/develop/${missing.latestId}`"
-            size="small"
-            :label="m.ticket.openLatest(missing.latestId)"
-          />
-        </div>
+    <div v-if="missing" class="dev-missing">
+      <span class="mono dev-missing-id">#{{ id }}</span>
+      <h1>{{ m.ticket.notFoundTitle(id) }}</h1>
+      <p>{{ m.ticket.notFound(missing.latestId) }}</p>
+      <div class="row">
+        <Button as="router-link" to="/develop" :label="m.ticket.backToList" />
+        <Button
+          v-if="missing.latestId"
+          as="router-link"
+          :to="`/develop/${missing.latestId}`"
+          severity="secondary"
+          outlined
+          :label="m.ticket.openLatest(missing.latestId)"
+        />
       </div>
     </div>
     <ErrorPanel
@@ -337,73 +336,109 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
       :error="page.error.value"
       @retry="page.refresh()"
     />
-    <div v-else-if="!ticket" class="card"><LoadingRows :rows="10" /></div>
-
-    <template v-else>
-      <div class="title-row">
-        <h1>
-          <span class="id">#{{ ticket.id }}</span> {{ ticket.title }}
-        </h1>
-        <StatusBadge
-          :tone="ticketTone(ticket.status)"
-          :text="m.ticketStatus[ticket.status]"
-        />
-        <NuxtLink
-          v-if="ticket.mergedInto"
-          :to="`/develop/${ticket.mergedInto}`"
-          >{{ m.ticket.mergedInto(ticket.mergedInto) }}</NuxtLink
-        >
+    <div
+      v-else-if="!ticket"
+      class="dev-ticket-loading"
+      role="status"
+      :aria-label="m.loading"
+    >
+      <div class="row">
+        <span class="dev-sk dev-w44 dev-h18" />
+        <span class="dev-sk dev-w320 dev-h20" />
+        <span class="dev-sk dev-w52 dev-h20" />
       </div>
-      <div class="meta-line small">
-        <span>{{ m.kind[ticket.kind] }}</span>
-        <span v-if="ticket.project">· {{ ticket.project }}</span>
-        <span v-if="ticket.chat"
-          >·
-          <a
-            v-if="ticket.chat.url"
-            :href="ticket.chat.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            >{{ ticket.chat.title }}</a><template v-else>{{
-            ticket.chat.title
-          }}</template></span
-        >
-        <span v-if="ticket.parent"
-          >·
-          <NuxtLink :to="`/develop/${ticket.parent.id}`">{{
-            m.ticket.parent(ticket.parent.id)
-          }}</NuxtLink></span
-        >
-        <span v-for="child in ticket.children" :key="child.id"
-          >·
-          <NuxtLink :to="`/develop/${child.id}`">{{
-            m.ticket.child(child.id)
-          }}</NuxtLink></span
-        >
-        <span
-          >· {{ m.ticket.opened(dateTime(ticket.createdAt, zone, now)) }}</span
-        >
-        <span
-          >· {{ m.ticket.updated(dateTime(ticket.updatedAt, zone, now)) }}</span
-        >
-      </div>
-
-      <div class="card progress">
-        <div
-          v-for="step in steps"
-          :key="step.name"
-          class="step"
-          :class="step.state"
-        >
-          <div class="name">{{ step.name }}</div>
-          <div class="value">{{ step.text }}</div>
+      <span class="dev-sk dev-w420 dev-wfit" />
+      <div class="dev-sk-steps">
+        <div v-for="n in 5" :key="n">
+          <span class="dev-sk dev-wp40" />
+          <span class="dev-sk" :class="`dev-wp${skWidths[n]}`" />
         </div>
       </div>
+      <div class="card dev-sk-card">
+        <span class="dev-sk dev-w120 dev-h16" />
+        <span class="dev-sk dev-wp70" />
+        <span class="dev-sk dev-wp55" />
+      </div>
+      <div class="card">
+        <div class="dev-sk-tabs">
+          <span v-for="n in 5" :key="n" class="dev-sk dev-w48" />
+        </div>
+        <div v-for="n in 5" :key="n" class="dev-sk-line">
+          <span class="dev-sk dev-w52" />
+          <span class="dev-sk" :class="`dev-wp${skWidths[n]}`" />
+          <span class="grow" />
+          <span class="dev-sk dev-w80" />
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
+      <header class="dev-ticket-head">
+        <div class="title-row dev-ticket-title">
+          <span class="mono muted">#{{ ticket.id }}</span>
+          <h1>{{ ticket.title }}</h1>
+          <StatusBadge
+            :tone="ticketTone(ticket.status)"
+            :text="m.ticketStatus[ticket.status]"
+          />
+          <NuxtLink
+            v-if="ticket.mergedInto"
+            :to="`/develop/${ticket.mergedInto}`"
+            >{{ m.ticket.mergedInto(ticket.mergedInto) }}</NuxtLink
+          >
+        </div>
+        <div class="meta-line small">
+          <span>{{ m.kind[ticket.kind] }}</span>
+          <span v-if="ticket.project">· {{ ticket.project }}</span>
+          <span v-if="ticket.chat"
+            >·
+            <a
+              v-if="ticket.chat.url"
+              :href="ticket.chat.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              >{{ ticket.chat.title }}</a><template v-else>{{
+              ticket.chat.title
+            }}</template></span
+          >
+          <span v-if="ticket.parent"
+            >·
+            <NuxtLink :to="`/develop/${ticket.parent.id}`">{{
+              m.ticket.parent(ticket.parent.id)
+            }}</NuxtLink></span
+          >
+          <span v-for="child in ticket.children" :key="child.id"
+            >·
+            <NuxtLink :to="`/develop/${child.id}`">{{
+              m.ticket.child(child.id)
+            }}</NuxtLink></span
+          >
+          <span
+            >·
+            {{ m.ticket.opened(dateTime(ticket.createdAt, zone, now)) }}</span
+          >
+          <span
+            >·
+            {{ m.ticket.updated(dateTime(ticket.updatedAt, zone, now)) }}</span
+          >
+        </div>
+
+        <ol class="dev-steps" :aria-label="m.ticket.progress">
+          <li v-for="step in steps" :key="step.name" :class="step.state">
+            <span class="name"
+              ><template v-if="step.state === 'done'">✓ </template
+              ><template v-else-if="step.state">● </template
+              >{{ step.name }}</span
+            >
+            <span class="value">{{ step.text }}</span>
+          </li>
+        </ol>
+      </header>
 
       <div
         v-for="item in offlineJobs.slice(0, 1)"
         :key="item.runner"
-        class="notice warn mt"
+        class="notice warn dev-banner"
         role="alert"
       >
         <TriangleAlert :size="16" aria-hidden="true" />
@@ -415,58 +450,71 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
             )
           }}
         </div>
-        <Button size="small" text @click="(page.refresh(), runners.refresh())"
+        <Button
+          size="small"
+          severity="secondary"
+          outlined
+          @click="(page.refresh(), runners.refresh())"
           ><RefreshCw :size="14" aria-hidden="true" />{{ m.retry }}</Button
         >
       </div>
-      <div v-if="runners.error.value" class="notice warn mt" role="status">
+      <div
+        v-if="runners.error.value"
+        class="notice warn dev-banner"
+        role="status"
+      >
         <TriangleAlert :size="16" aria-hidden="true" />
         <div class="grow">{{ m.ticket.partial }}</div>
-        <Button size="small" text @click="runners.refresh()"
+        <Button
+          size="small"
+          severity="secondary"
+          outlined
+          @click="runners.refresh()"
           ><RefreshCw :size="14" aria-hidden="true" />{{ m.retry }}</Button
         >
       </div>
+
+      <div
+        v-if="!openQuestions.length && !jobQuestions.length && !sentNote"
+        class="dev-none"
+      >
+        <span class="text-ok" aria-hidden="true">✓</span
+        >{{ m.ticket.noWaiting }}
+      </div>
+      <section v-else class="card dev-ask" :aria-label="m.ticket.waiting">
+        <div class="card-head">
+          <h2>{{ m.ticket.waiting }}</h2>
+          <span class="dev-pill">{{
+            openQuestions.length + jobQuestions.length
+          }}</span>
+          <span v-if="answered.length" class="small muted">{{
+            m.ticket.answeredSummary(answered.length, answeredSummary)
+          }}</span>
+        </div>
+        <div v-if="sentNote" class="card-body sent-state" role="status">
+          ✓ {{ m.sentItem(sentNote) }}
+        </div>
+        <QuestionCard
+          v-for="question in openQuestions"
+          :key="question.id"
+          class="side-item"
+          :question="question"
+          viewer-hint
+          @sent="onSent"
+        />
+        <JobQuestionCard
+          v-for="job in jobQuestions"
+          :key="job.id"
+          class="side-item"
+          :job="job"
+          :fallback-link="chatUrl"
+          :fallback-platform="chatPlatform"
+          @sent="onSent"
+        />
+      </section>
 
       <div class="ticket-grid">
         <div class="stack">
-          <section
-            v-if="ticket.questions.length || jobQuestions.length || sentNote"
-            class="card"
-            :aria-label="m.ticket.waiting"
-          >
-            <div class="card-head">
-              <h2>
-                {{ m.ticket.waiting }}
-                <span class="text-primary">{{
-                  openQuestions.length + jobQuestions.length
-                }}</span>
-              </h2>
-            </div>
-            <div v-if="sentNote" class="card-body sent-state" role="status">
-              ✓ {{ m.sentItem(sentNote) }}
-            </div>
-            <div v-if="answered.length" class="card-body muted small">
-              {{ m.ticket.answeredSummary(answered.length, answeredSummary) }}
-            </div>
-            <QuestionCard
-              v-for="question in openQuestions"
-              :key="question.id"
-              class="side-item"
-              :question="question"
-              viewer-hint
-              @sent="onSent"
-            />
-            <JobQuestionCard
-              v-for="job in jobQuestions"
-              :key="job.id"
-              class="side-item"
-              :job="job"
-              :fallback-link="chatUrl"
-              :fallback-platform="chatPlatform"
-              @sent="onSent"
-            />
-          </section>
-
           <section class="card">
             <div class="tabs" role="tablist">
               <button
@@ -744,14 +792,22 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
             </div>
 
             <div v-else-if="tab === 'jobs'" role="tabpanel">
-              <div v-if="!ticket.jobs.length" class="empty">
+              <div
+                v-if="!ticket.jobs.length && ticket.status === 'discussing'"
+                class="dev-empty dev-jobs-empty"
+              >
+                <Play :size="32" class="empty-icon" aria-hidden="true" />
+                <strong>{{ m.ticket.notDispatchedTitle }}</strong>
+                <p>{{ m.ticket.newTicket }}</p>
+              </div>
+              <div v-else-if="!ticket.jobs.length" class="empty">
                 {{ m.ticket.jobs.empty }}
               </div>
               <details v-for="job in ticket.jobs" :key="job.id" class="job">
                 <summary>
                   <span class="id">{{ shortJobId(job.id) }}</span>
                   <StatusBadge
-                    :tone="jobTone(job.status)"
+                    :tone="runnerJobTone(job.status)"
                     :text="m.jobStatus[job.status]"
                   />
                   <span class="grow wrap-any">{{ job.label }}</span>
@@ -884,16 +940,9 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
               </div>
             </div>
           </section>
-
-          <div
-            v-if="!ticket.jobs.length && ticket.status === 'discussing'"
-            class="notice ok"
-          >
-            <div class="grow">{{ m.ticket.newTicket }}</div>
-          </div>
         </div>
 
-        <aside class="stack">
+        <aside class="dev-facts">
           <section class="card">
             <div class="card-head">
               <h2>{{ m.ticket.side.delivery }}</h2>
@@ -940,6 +989,11 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?';
                 m.runner.none
               }}</span>
               <div v-for="runner in runnerList" :key="runner.id" class="row">
+                <span
+                  class="runner-dot"
+                  :class="runner.connected ? 'ok' : 'off'"
+                  aria-hidden="true"
+                />
                 <span class="mono grow">{{ runner.id }}</span>
                 <StatusBadge
                   v-if="!runner.connected"

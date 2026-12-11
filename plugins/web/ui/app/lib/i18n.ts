@@ -706,6 +706,9 @@ const en = {
     },
     noMatch: (filter: string) => `No tickets match “${filter}”`,
     clearFilters: 'Clear filters',
+    errorNote:
+      'No cached data to show. “Your turn” on the side uses another API and still works.',
+    doneShown: (n: number) => `showing the latest ${n}`,
     loose: {
       title: 'Jobs without a ticket',
       job: 'Job',
@@ -734,6 +737,8 @@ const en = {
     noJobs: (runners: number, free: number) =>
       `No jobs running · ${runners} ${runners === 1 ? 'runner' : 'runners'} with ${free} free ${free === 1 ? 'slot' : 'slots'}`,
     quiet: (minutes: number) => `no progress for ${minutes}m`,
+    jobTime: (total: string, active: string) => `${total} (${active} active)`,
+    jobEnded: (total: string, time: string) => `${total} · ended ${time}`,
     deliveries: 'Delivery not finished',
     merged: 'merged',
     deployed: 'deployed',
@@ -771,6 +776,7 @@ const en = {
     partial:
       'Runner status could not be loaded; the rest of the page is current.',
     waiting: 'Waiting for your answer',
+    progress: 'Delivery progress',
     answeredSummary: (n: number, list: string) => `Answered ${n}: ${list}`,
     askedAgo: (time: string) => `asked ${time}`,
     botProposal: 'Proposal',
@@ -875,11 +881,14 @@ const en = {
       blocking: 'blocks jobs',
     },
     newTicket:
-      'Not dispatched yet: the requirements are still being discussed.',
-    notFound: (id: number, latest: number | null) =>
+      'The requirements are still being discussed. Once they are settled and the open questions are answered, the agent dispatches the work to a runner.',
+    noWaiting: 'Nothing is waiting for your answer',
+    notDispatchedTitle: 'Not dispatched yet',
+    notFoundTitle: (id: number) => `#${id} not found`,
+    notFound: (latest: number | null) =>
       latest
-        ? `#${id} does not exist, or it was merged into another ticket. The newest ticket is #${latest}.`
-        : `#${id} does not exist, or it was merged into another ticket.`,
+        ? `This ticket does not exist, or it was merged into another ticket. The newest ticket is #${latest}.`
+        : 'This ticket does not exist, or it was merged into another ticket.',
     backToList: 'Back to the list',
     openLatest: (id: number) => `Open #${id}`,
   },
@@ -1804,7 +1813,7 @@ const zh: Messages = {
     chat: '聊天室',
     runner: 'Runner',
     all: '全部',
-    count: (n) => `${n} 張 ticket`,
+    count: (n) => `${n} 張`,
     columns: {
       id: '編號',
       title: '標題',
@@ -1825,6 +1834,9 @@ const zh: Messages = {
     },
     noMatch: (filter) => `沒有符合「${filter}」的 ticket`,
     clearFilters: '清除篩選',
+    errorNote:
+      '沒有可顯示的快取資料。右側「輪到你」是另一支 API，仍然可以使用。',
+    doneShown: (n) => `顯示最近 ${n} 張`,
     loose: {
       title: '沒有歸屬 ticket 的工作',
       job: '工作',
@@ -1853,6 +1865,8 @@ const zh: Messages = {
     noJobs: (runners, free) =>
       `目前沒有工作在跑 · ${runners} 台 runner 共 ${free} 個空位`,
     quiet: (minutes) => `${minutes} 分無進度`,
+    jobTime: (total, active) => `${total}（實作 ${active}）`,
+    jobEnded: (total, time) => `${total} · ${time} 結束`,
     deliveries: '交付還沒走完',
     merged: '合併',
     deployed: '上線',
@@ -1888,6 +1902,7 @@ const zh: Messages = {
       `部分資料沒有更新：${runner} 沒有回應，工作狀態停在 ${time}。`,
     partial: 'Runner 狀態無法載入，頁面其他部分是最新的。',
     waiting: '等你回答',
+    progress: '交付進度',
     answeredSummary: (n, list) => `已答 ${n} 題：${list}`,
     askedAgo: (time) => `${time}`,
     botProposal: '機器人建議',
@@ -1980,11 +1995,15 @@ const zh: Messages = {
       handledBy: (by) => `已由 ${by} 處理`,
       blocking: '擋住派工',
     },
-    newTicket: '還沒派工：需求還在討論中…',
-    notFound: (id, latest) =>
+    newTicket:
+      '需求還在討論中。需求定案、待答題目都回答完之後，機器人會把工作派給 runner。',
+    noWaiting: '沒有題目在等你回答',
+    notDispatchedTitle: '還沒派工',
+    notFoundTitle: (id) => `找不到 #${id}`,
+    notFound: (latest) =>
       latest
-        ? `#${id} 這張 ticket 不存在，或已經被合併到其他 ticket。最新的編號是 #${latest}。`
-        : `#${id} 這張 ticket 不存在，或已經被合併到其他 ticket。`,
+        ? `這張 ticket 不存在，或已經被合併到其他 ticket。最新的編號是 #${latest}。`
+        : '這張 ticket 不存在，或已經被合併到其他 ticket。',
     backToList: '回到列表',
     openLatest: (id) => `開啟 #${id}`,
   },

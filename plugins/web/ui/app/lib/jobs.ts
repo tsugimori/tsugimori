@@ -8,9 +8,8 @@ import { duration, shortTime } from './time.ts';
 const hour = 3_600_000;
 
 /**
- * Tones of the job and runner pages (#103 design): queued and cancelled are
- * neutral, waiting for you is the wait tone. The development pages keep
- * `jobTone`.
+ * Tones of job states (#103 design), on the job, runner and development
+ * pages: queued and cancelled are neutral, waiting for you is the wait tone.
  */
 export function runnerJobTone(status: JobStatus): Tone {
   switch (status) {
