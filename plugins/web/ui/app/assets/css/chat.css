@@ -151,6 +151,9 @@
     position: sticky;
     top: calc(var(--chats-top, 0px) + 16px);
     max-height: var(--chats-fit, calc(100dvh - var(--chats-top, 0px) - 32px));
+    /* Above the conversation, which is sticky too and comes later, so an open
+       filter menu wider than the column is not covered by it. */
+    z-index: 1;
   }
   /* The search and filters stay above the chats, which scroll on their own
      and load the next batch at their end (#133). */
