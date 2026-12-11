@@ -64,12 +64,16 @@ async function act<T>(
     feedback.toast(true, title, sub);
     return;
   }
-  const { title, sub } = failed(result.failure);
+  const toast = failed(result.failure);
   failures.value[key] = {
     failure: result.failure,
     title: result.failure.reason,
   };
-  feedback.toast(false, title, sub ?? result.failure.reason);
+  feedback.toast(
+    false,
+    toast.title,
+    'sub' in toast ? toast.sub : result.failure.reason,
+  );
 }
 
 /* Pending approvals */
@@ -77,6 +81,21 @@ const argsOpen = ref<Record<string, boolean>>({});
 type Approval = NonNullable<AdminConversation['approvals']>[number];
 const requesterName = (approval: Approval) =>
   approval.requesterDisplay || approval.requester;
+/** The action with what it asks for, such as `schedule.create 排程提醒`. */
+const actionName = (approval: Approval) =>
+  approval.actionLabel
+    ? `${approval.action} ${approval.actionLabel}`
+    : approval.action;
+/** A failed decision: the reason in the title, split when the catalog splits it. */
+function decisionFailed(
+  verb: (reason: string) => string,
+  failure: ChatWriteFailure,
+) {
+  const split = w.value.errorsToast[failure.code];
+  return split
+    ? { title: verb(split[0]), sub: split[1] }
+    : { title: verb(failure.reason), sub: undefined };
+}
 /** An approval that an owner-authorized re-trigger asked for, decided only here. */
 function fromRetrigger(approval: Approval) {
   return props.conversation.messages.some(
@@ -94,11 +113,11 @@ function approve(approval: Approval) {
     () => {
       decided(approval.id);
       return {
-        title: w.value.pending.approved(approval.action),
+        title: w.value.pending.approved(actionName(approval)),
         sub: `${requesterName(approval)} · ${chat.value.title ?? chat.value.chatId}`,
       };
     },
-    () => ({ title: w.value.pending.approveFailed }),
+    (failure) => decisionFailed(w.value.pending.approveFailed, failure),
   );
 }
 function reject(approval: Approval) {
@@ -110,6 +129,7 @@ function reject(approval: Approval) {
         text: p.confirmBody(
           requesterName(approval),
           approval.action,
+          approval.actionLabel,
           chat.value.title ?? chat.value.chatId,
         ),
       },
@@ -128,11 +148,11 @@ function reject(approval: Approval) {
         () => {
           decided(approval.id);
           return {
-            title: p.rejected(approval.action),
+            title: p.rejected(actionName(approval)),
             sub: p.rejectedSub(requesterName(approval)),
           };
         },
-        () => ({ title: p.rejectFailed }),
+        (failure) => decisionFailed(p.rejectFailed, failure),
       ),
   });
 }
@@ -339,9 +359,11 @@ function revoke(grant: AdminStandingGrant) {
           body: [
             {
               text: g.operatorItems(
-                grant.person ? `${label} (${grant.person.userId})` : label,
+                label,
+                grant.person &&
+                  `${grant.person.adapterId}:${grant.person.userId}`,
                 where,
-                (grant.items ?? []).join(', '),
+                grant.items ?? [],
               ),
             },
             {
@@ -494,7 +516,12 @@ const unreadable = computed(() =>
         :key="approval.id"
         class="chat-side-item"
       >
-        <code class="mono">{{ approval.action }}</code>
+        <span class="chat-pend-what">
+          <code class="mono">{{ approval.action }}</code>
+          <span v-if="approval.actionLabel" class="chat-pend-label">{{
+            approval.actionLabel
+          }}</span>
+        </span>
         <span v-if="fromRetrigger(approval)" class="chat-note-box">{{
           w.pending.retrigger(requesterName(approval))
         }}</span>
@@ -569,7 +596,7 @@ const unreadable = computed(() =>
           :failure="failures['a:' + approval.id]!.failure"
           :title="failures['a:' + approval.id]!.title"
         />
-        <div v-if="owner" class="chat-actions">
+        <div v-if="owner && !failures['a:' + approval.id]" class="chat-actions">
           <button
             type="button"
             class="chat-btn primary"
@@ -781,9 +808,7 @@ const unreadable = computed(() =>
     <section id="ch-grant" class="card" aria-labelledby="ch-grant-h">
       <div class="card-head">
         <h2 id="ch-grant-h">{{ t.grants.title }}</h2>
-        <span class="aside">{{
-          owner ? t.grants.hint : w.grants.viewerHint
-        }}</span>
+        <span v-if="!owner" class="aside">{{ w.grants.viewerHint }}</span>
       </div>
       <div v-for="group in groups" :key="group.scope" class="chat-grant-group">
         <span class="row chat-base">

@@ -65,6 +65,12 @@ const en = {
   shown: (n: number, total: number) =>
     `Showing the latest ${n} · ${total} in total`,
   today: (date: string) => `Today · ${date}`,
+  date: (d: {
+    day: string;
+    month: string;
+    monthName: string;
+    weekday: string;
+  }) => `${d.weekday}, ${d.monthName} ${d.day}`,
   bot: 'Bot',
   memory: {
     title: (name: string) => `${name}’s personal memory`,
@@ -89,7 +95,7 @@ const en = {
     off: 'Triggering is off in this chat',
     command: 'A command',
     scheduled: 'A schedule ran',
-    manual: 'The owner re-triggered it from the console',
+    manual: 'Owner re-trigger',
     'console-member': 'The owner’s private command from the console',
     job: 'A runner job reported',
     update: 'An update result arrived',
@@ -193,6 +199,10 @@ const en = {
       scheduleNeedsUpdate:
         'Its delivery approval was revoked with an /operator grant. Ask the bot in the chat to update the schedule and approve it again before resuming.',
     } as Record<string, string>,
+    /** A failure that the toast splits into a short title and a line below. */
+    errorsToast: {
+      approvalExpired: ['⌛ Expired', 'This request timed out and did not run'],
+    } as Record<string, readonly [string, string]>,
     code: (code: string) => `Error code ${code}`,
     raw: (text: string) => `Original: ${text}`,
     close: 'Close notification',
@@ -205,11 +215,16 @@ const en = {
       approved: (action: string) => `Approved: ${action}`,
       rejected: (action: string) => `Rejected: ${action}`,
       rejectedSub: (who: string) => `${who} sees the card change to ❌ Denied`,
-      approveFailed: 'Not approved',
-      rejectFailed: 'Not rejected',
+      approveFailed: (reason: string) => `Not approved: ${reason}`,
+      rejectFailed: (reason: string) => `Not rejected: ${reason}`,
       confirmTitle: 'Reject this request?',
-      confirmBody: (who: string, action: string, place: string) =>
-        `${who} asked for ${action} in “${place}”.`,
+      confirmBody: (
+        who: string,
+        action: string,
+        label: string | null | undefined,
+        place: string,
+      ) =>
+        `${who} asked for ${action}${label ? ` (${label})` : ''} in “${place}”.`,
       confirmNote:
         'The bot will not do it, and the requester sees the card change to ❌ Denied. This cannot be undone; it needs a new request.',
       confirmNoteRetrigger:
@@ -254,8 +269,12 @@ const en = {
       confirmOther: (name: string) =>
         `Revoke the standing approval of ${name}?`,
       allChats: 'all chats',
-      operatorItems: (who: string, place: string, items: string) =>
-        `${who} in ${place}: ${items}.`,
+      operatorItems: (
+        who: string,
+        id: string | undefined,
+        place: string,
+        items: readonly string[],
+      ) => `${who}${id ? ` (${id})` : ''} in ${place}: ${items.join(', ')}.`,
       globalNote: 'This is a global item and affects every chat.',
       globalOther: (name: string) =>
         ` The next time the bot needs ${name} in any chat, it asks again.`,
@@ -263,7 +282,7 @@ const en = {
         `The next time the bot needs ${name} in this chat, it asks again.`,
       schedulesNote: (n: number) =>
         n
-          ? `The ${n} schedules approved with this grant are paused and marked revoked; they resume only after an update and a new approval.`
+          ? `The ${n} schedules approved with this grant are paused; they resume only after an update and a new approval.`
           : 'No schedule was approved with this grant.',
       undone: 'This cannot be undone.',
     },
@@ -300,13 +319,11 @@ const en = {
       ownerNote:
         '; the chat is not allowlisted, so the owner authorizes this run',
       end: '.',
-      attachments:
-        'Attachments of an old message may no longer download from the platform.',
       line: 'The LINE reply token has expired, so the reply goes out as a push (may be charged or need approval).',
       ok: 'Re-triggered',
       okSub: (name: string) => `Runs as ${name}`,
       failed: 'The re-triggered task failed',
-      failedTask: (id: string) => `Task ${id}`,
+      failedTask: { before: 'Task ', after: ' error: ' },
       failedNote: 'You can re-trigger it again.',
       refused: 'Not re-triggered',
       confirmTitle: 'Re-trigger this message?',
@@ -318,16 +335,25 @@ const en = {
     composer: {
       as: 'As',
       owner: (name: string) => `${name} (owner)`,
-      note: (bot: string, chat: string) =>
-        `privately to ${bot}; the bot treats it as this person speaking in “${chat}”. Your command does not appear in the group. By default the bot replies only here in the console; it posts in the group only when the command asks it to (for example “remind everyone now”). An approval card names this person as the requester. Only the owner can use this.`,
+      /** Plain and bold parts in turn. */
+      note: (bot: string, chat: string) => [
+        'privately to ',
+        bot,
+        `; the bot treats it as this person speaking in “${chat}”. Your command `,
+        'does not appear in the group',
+        `. By default the bot replies only here in the console; it posts in the group only when the command asks it to (for example “remind everyone now”). An approval card names this person as the requester. Only the owner can use this.`,
+      ],
       label: 'Command to the bot',
       placeholder: 'For example: send the dinner reminder at 17:30 from now on',
-      keys: 'Enter for a new line · Ctrl / ⌘ + Enter to send',
+      keys: { newline: 'Enter for a new line · ', send: ' to send' },
       send: 'Send to the bot',
       sending: 'Sending…',
       ok: 'Sent. The bot’s reply appears above, in the console only; it posts in the group only when the command asks it to.',
       failed: 'Not sent',
-      console: 'Console only',
+      consoleCommand: (name: string) =>
+        `Console command · as ${name} · not shown in the group`,
+      consoleReply: 'Console only · reply to a console command',
+      consoleAria: ' · private console conversation, not shown in the group',
     },
   },
   details: {
@@ -408,7 +434,6 @@ const en = {
   },
   grants: {
     title: 'Standing grants',
-    hint: 'Only the owner can revoke',
     global: 'Global (all chats)',
     globalScope: 'Shared by all chats',
     globalNone: 'No global standing grants',
@@ -551,6 +576,7 @@ const zh: ChatMessages = {
   older: '載入更早的訊息',
   shown: (n, total) => `顯示最近 ${n} 則 · 共 ${total} 則`,
   today: (date) => `今天 · ${date}`,
+  date: (d) => `${d.month} 月 ${d.day} 日（${d.weekday}）`,
   bot: '機器人',
   memory: {
     title: (name) => `${name}的個人記憶`,
@@ -574,7 +600,7 @@ const zh: ChatMessages = {
     off: '這個聊天室已關閉觸發',
     command: '指令',
     scheduled: '排程執行',
-    manual: 'owner 從後台重新觸發',
+    manual: 'owner 重新觸發',
     'console-member': 'owner 從後台私下傳的指令',
     job: 'runner 工作回報',
     update: '更新結果送達',
@@ -674,6 +700,9 @@ const zh: ChatMessages = {
       scheduleNeedsUpdate:
         '這個排程的送達核准已經失效（/operator 授權被移除時自動暫停），要先在聊天室請機器人更新排程、重新核准，才能恢復。',
     },
+    errorsToast: {
+      approvalExpired: ['⌛ 已逾時', '這個請求已過期，沒有執行'],
+    },
     code: (code) => `網頁錯誤代碼 ${code}`,
     raw: (text) => `原文：${text}`,
     close: '關閉通知',
@@ -686,11 +715,11 @@ const zh: ChatMessages = {
       approved: (action) => `已同意：${action}`,
       rejected: (action) => `已拒絕：${action}`,
       rejectedSub: (who) => `${who}會看到卡片變成 ❌ 已拒絕`,
-      approveFailed: '沒有同意',
-      rejectFailed: '沒有拒絕',
+      approveFailed: (reason) => `沒有同意：${reason}`,
+      rejectFailed: (reason) => `沒有拒絕：${reason}`,
       confirmTitle: '拒絕這個請求？',
-      confirmBody: (who, action, place) =>
-        `${who}在「${place}」申請 ${action}。`,
+      confirmBody: (who, action, label, place) =>
+        `${who}在「${place}」申請 ${action}${label ? `（${label}）` : ''}。`,
       confirmNote:
         '拒絕後機器人不會執行，申請人會看到卡片變成 ❌ 已拒絕；不能改回，要做得重新申請。',
       confirmNoteRetrigger:
@@ -730,8 +759,8 @@ const zh: ChatMessages = {
       confirmOperator: (name) => `撤銷${name}的 /operator 授權？`,
       confirmOther: (name) => `撤銷 ${name} 的長期核准？`,
       allChats: '所有聊天室',
-      operatorItems: (who, place, items) =>
-        `${who}在${place}的授權項目：${items}。`,
+      operatorItems: (who, id, place, items) =>
+        `${who}${id ? `（${id}）` : ''}在${place}的授權項目：${items.join('、')}。`,
       globalNote: '這是全域項目，會影響所有聊天室。',
       globalOther: (name) =>
         `撤銷後機器人在任何聊天室下次要再用 ${name}，都得重新核准。`,
@@ -739,7 +768,7 @@ const zh: ChatMessages = {
         `撤銷後，機器人下次在這個聊天室要再用 ${name}，就得重新核准。`,
       schedulesNote: (n) =>
         n
-          ? `靠這個權限核准的 ${n} 個排程會被暫停並標示已撤銷，之後要更新排程才能恢復。`
+          ? `靠這個權限核准的 ${n} 個排程會被暫停，之後要更新排程才能恢復。`
           : '沒有排程是靠這個權限核准的。',
       undone: '不能復原。',
     },
@@ -771,12 +800,11 @@ const zh: ChatMessages = {
       reason: '觸發原因會記為',
       ownerNote: '；聊天室不在白名單，這一次由 owner 授權',
       end: '。',
-      attachments: '舊訊息的附件可能已經無法從平台下載。',
       line: 'LINE 回覆權杖已過期，回覆會改用推播（可能計費或需要核准）',
       ok: '已重新觸發',
       okSub: (name) => `以${name}的身分執行`,
       failed: '重新觸發的任務失敗',
-      failedTask: (id) => `任務 ${id}`,
+      failedTask: { before: '任務 ', after: ' 的 error：' },
       failedNote: '可以再重新觸發一次。',
       refused: '沒有重新觸發',
       confirmTitle: '重新觸發這則訊息？',
@@ -787,16 +815,23 @@ const zh: ChatMessages = {
     composer: {
       as: '以',
       owner: (name) => `${name}（owner）`,
-      note: (bot, chat) =>
-        `的身分私下傳給 ${bot}，機器人會當成這個人在「${chat}」裡說的話處理。你的指令不會出現在群組；機器人預設只回在後台，指令要求在群組發言時（例如「現在提醒大家」）才會發到群組。核准卡會以這個人為申請人；只有 owner 能用。`,
+      note: (bot, chat) => [
+        '的身分私下傳給 ',
+        bot,
+        `，機器人會當成這個人在「${chat}」裡說的話處理。你的指令`,
+        '不會出現在群組',
+        '；機器人預設只回在後台，指令要求在群組發言時（例如「現在提醒大家」）才會發到群組。核准卡會以這個人為申請人；只有 owner 能用。',
+      ],
       label: '給機器人的指令',
       placeholder: '例如：之後晚餐提醒改在 17:30 發',
-      keys: 'Enter 換行 · Ctrl / ⌘ + Enter 傳送',
+      keys: { newline: 'Enter 換行 · ', send: ' 傳送' },
       send: '傳給機器人',
       sending: '傳送中…',
       ok: '已送出。機器人的回覆只在上面的後台紀錄裡；指令要求在群組發言時才會發到群組。',
       failed: '沒有送出',
-      console: '只在後台',
+      consoleCommand: (name) => `後台指令 · 以${name}的身分 · 群組看不到`,
+      consoleReply: '只在後台 · 回覆後台指令',
+      consoleAria: ' · 後台私下對話，群組看不到',
     },
   },
   details: {
@@ -877,7 +912,6 @@ const zh: ChatMessages = {
   },
   grants: {
     title: '長期授權',
-    hint: '只有 owner 能撤銷',
     global: '全域（所有聊天室）',
     globalScope: '所有聊天室共用',
     globalNone: '沒有全域長期授權',

@@ -3,10 +3,12 @@ import type { AdminChat, AdminTask, ChatRef } from '@tsugimori/plugin-sdk';
 
 import {
   ChevronDown,
+  CircleAlert,
   Code,
   Copy,
   LoaderCircle,
   RotateCcw,
+  Send,
   Slash,
   Zap,
 } from '@lucide/vue';
@@ -84,13 +86,27 @@ async function runRetrigger() {
     seq: props.message.seq,
   });
   sending.value = false;
-  if (result.ok)
+  if (result.ok) {
+    started.value = true;
     feedback.toast(true, r.value.ok, r.value.okSub(senderName.value));
-  else {
+  } else {
     retriggerFailure.value = result.failure;
     feedback.toast(false, r.value.refused, result.failure.reason);
   }
 }
+/* A re-trigger started here reports its task's failure as a toast too. */
+const started = ref(false);
+watch(
+  () => lastTask.value?.status,
+  (status) => {
+    if (!started.value || !manual.value || !lastTask.value) return;
+    if (status === 'failed') {
+      started.value = false;
+      feedback.toast(false, r.value.failed, lastTask.value.error ?? undefined);
+    } else if (status && !['queued', 'running', 'sending'].includes(status))
+      started.value = false;
+  },
+);
 const outbound = computed(() => props.message.direction === 'outbound');
 const name = computed(
   () =>
@@ -149,7 +165,7 @@ async function toggleRaw() {
     :id="`msg-${message.seq}`"
     class="chat-msg"
     :class="{ 'is-console': message.console }"
-    :aria-label="`${name} ${message.recordedAt ? clock(message.recordedAt, zone) : ''}`"
+    :aria-label="`${name} ${message.recordedAt ? clock(message.recordedAt, zone) : ''}${message.console ? m.chat.write.composer.consoleAria : ''}`"
   >
     <span class="chat-avatar" :class="`av-${tone}`" aria-hidden="true">{{
       [...name][0]
@@ -178,9 +194,13 @@ async function toggleRaw() {
         <time v-if="message.recordedAt" class="small muted">{{
           clock(message.recordedAt, zone)
         }}</time>
-        <span v-if="message.console" class="badge chat-outline chat-mini">{{
-          m.chat.write.composer.console
-        }}</span>
+        <span v-if="message.console" class="badge chat-outline chat-mini"
+          ><Send :size="11" aria-hidden="true" />{{
+            outbound
+              ? m.chat.write.composer.consoleReply
+              : m.chat.write.composer.consoleCommand(name)
+          }}</span
+        >
       </div>
       <div v-if="memoryOpen && memory" class="chat-pop">
         <span class="row"
@@ -296,7 +316,6 @@ async function toggleRaw() {
           ><template v-if="!chat.allowlisted">{{ r.ownerNote }}</template
           >{{ r.end }}</span
         >
-        <span>{{ r.attachments }}</span>
         <span v-if="line" class="text-warn">{{ r.line }}</span>
       </div>
       <ChatWriteError
@@ -309,15 +328,17 @@ async function toggleRaw() {
         class="chat-ferr"
         role="alert"
       >
+        <CircleAlert :size="14" aria-hidden="true" />
         <span class="chat-ferr-text">
           <b>{{ r.failed }}</b>
           <span
-            >{{ r.failedTask('') }}
-            <NuxtLink :to="taskHref(lastTask.id)" class="mono">{{
+            >{{ r.failedTask.before
+            }}<NuxtLink :to="taskHref(lastTask.id)" class="mono">{{
               lastTask.id
-            }}</NuxtLink>
-            <template v-if="lastTask.error"
-              >: <code class="chat-code">{{ lastTask.error }}</code></template
+            }}</NuxtLink
+            ><template v-if="lastTask.error"
+              >{{ r.failedTask.after
+              }}<code class="chat-code fg">{{ lastTask.error }}</code></template
             ></span
           >
           <span class="chat-src">{{ r.failedNote }}</span>
@@ -325,7 +346,7 @@ async function toggleRaw() {
       </div>
       <div v-if="rawOpen" class="chat-raw">
         <div class="chat-raw-head">
-          <span class="small muted">{{
+          <span class="chat-raw-title">{{
             m.chat.rawTitle(platformName(chat.platform))
           }}</span>
           <span class="grow" />
