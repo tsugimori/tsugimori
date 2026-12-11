@@ -123,7 +123,7 @@ Approval cards always push, in every mode, so no approval card waits behind a pu
 | `send.audio`     | Encodes AAC in M4A with `ffmpeg` and measures the duration. Source and encoded audio are each capped at 20 MiB, within LINE's 200 MB audio limit. [Audio message reference](https://developers.line.biz/en/reference/messaging-api/#audio-message) |
 | `sticker.search` | Searches the bundled catalog of official stickers. See [Stickers](#stickers).                                                                                                                                                                      |
 
-- Video, and JPEG or PNG images over 1 MiB, need `ffmpeg` to make a preview.
+- LINE needs a JPEG or PNG preview of at most 1 MiB for video and images. The preview of a video, or of a JPEG or PNG image over 1 MiB, is made with host `ffmpeg`, a core host program (see [Host programs](../../docs/operations.md#host-programs)). Without `ffmpeg`, these are still sent with a bundled default preview image, and the tool result tells the agent so. Web GIF and WebP images cannot be sent without `ffmpeg`, and the tool result names the missing program.
 - Web JPEG and PNG images use the final URL after redirects when it is HTTPS and at most 2,000 characters. LINE uses the same URL for the preview when the image is at most 1 MiB. Larger images use a hosted preview.
 - LINE includes queued media with the final reply.
 

@@ -1,11 +1,13 @@
 import { HostProgramMissing } from '@tsugimori/plugin-sdk';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { prepareAudio, prepareImage } from '../src/media.ts';
+import { mediaUpload, prepareAudio, prepareImage } from '../src/media.ts';
 
 const signal = new AbortController().signal;
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
@@ -37,6 +39,33 @@ test('audio preparation reports a missing ffmpeg as a missing host program', asy
   } finally {
     if (path !== undefined) process.env.PATH = path;
   }
+});
+
+test('media previews report a missing host ffmpeg by program name', async (t) => {
+  const empty = await mkdtemp(join(tmpdir(), 'tsugimori-path-'));
+  const path = process.env.PATH;
+  process.env.PATH = empty;
+  t.after(async () => {
+    if (path === undefined) delete process.env.PATH;
+    else process.env.PATH = path;
+    await rm(empty, { recursive: true });
+  });
+  const upload = mediaUpload(
+    { chatId: 'chat' },
+    {
+      file: {
+        bytes: Buffer.from('0000ftypmp42'),
+        mime: 'video/mp4',
+        name: 'clip.mp4',
+      },
+    },
+    signal,
+  );
+  await assert.rejects(
+    upload.preview(1024),
+    (error: unknown) =>
+      error instanceof HostProgramMissing && error.program === 'ffmpeg',
+  );
 });
 
 test(

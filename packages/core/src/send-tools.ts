@@ -14,7 +14,11 @@ import type { Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 import type { FileHandle } from 'node:fs/promises';
 
-import { chatConfigDirectory, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  chatConfigDirectory,
+  HostProgramMissing,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
@@ -30,6 +34,7 @@ import {
 
 import type { AttachmentReference } from './attachments.ts';
 import type { BeforeDelivery, Outbound, OutboundImage } from './outbound.ts';
+import type { Runtime } from './runtime.ts';
 import type { SessionCommand } from './supplements.ts';
 import type { ToolDetails } from './tool-details.ts';
 
@@ -46,6 +51,7 @@ import {
 } from './batch-items.ts';
 import { mediaUpload, prepareAudio } from './media.ts';
 import { deliveryMayHaveSucceeded } from './outbound.ts';
+import { systemMessages } from './system-messages.ts';
 import { inSource } from './work-adapter.ts';
 
 const string = { type: 'string', minLength: 1, maxLength: 1024 };
@@ -92,6 +98,12 @@ function deliveryFailure(cause: unknown) {
     : 'Delivery failed';
 }
 
+/** The host program whose absence failed a send, if any. */
+function missingProgram(error: unknown) {
+  for (let cause = error; cause instanceof Error; cause = cause.cause)
+    if (cause instanceof HostProgramMissing) return cause.program;
+}
+
 function sourceLabel(source: ImageSource) {
   return 'path' in source
     ? source.path
@@ -107,6 +119,7 @@ type QueuedUpload =
 interface Dependencies {
   backend(): SandboxBackend | undefined;
   outbound: Outbound;
+  runtime: Pick<Runtime, 'config'>;
   scope(workdir: string): SandboxSpec;
   store: Store;
   toolDetails: Pick<ToolDetails, 'redactor'>;
@@ -147,6 +160,29 @@ export function sendTools(
     if (!round) throw new ToolFailure('Send tools require an active chat task');
     return round;
   };
+  const hostPrograms = () =>
+    systemMessages(deps.runtime.config.locale).hostPrograms;
+  /** Delivers one item and names a missing host program in its error. */
+  const deliver = <T extends object>(
+    task: ToolContext,
+    run: () => Promise<T>,
+  ) =>
+    runItem(task.signal, deliveryFailure, async () => {
+      try {
+        return await run();
+      } catch (error) {
+        const program = missingProgram(error);
+        if (program === undefined) throw error;
+        throw new ToolFailure(hostPrograms().conversionNeeded(program), {
+          cause: error,
+        });
+      }
+    });
+  /** A queued receipt, noting a fallback the platform used for a missing host program. */
+  const queuedResult = ({ missingProgram: program }: QueuedMedia) =>
+    program === undefined
+      ? { queued: true }
+      : { queued: true, note: hostPrograms().previewDefault(program) };
   const send = async (
     task: ToolContext,
     text: string,
@@ -183,7 +219,7 @@ export function sendTools(
     );
     if ('queued' in result) {
       onQueued({ media: [result] });
-      return { queued: true };
+      return queuedResult(result);
     }
     return result;
   };
@@ -214,7 +250,7 @@ export function sendTools(
         results.push(
           failed(item)
             ? item
-            : await runItem(task.signal, deliveryFailure, () =>
+            : await deliver(task, () =>
                 send(task, text, item.run, (upload) => {
                   if ('media' in upload) queued.push(...upload.media);
                 }),
@@ -506,20 +542,39 @@ export function sendTools(
           threadReplyTo: source,
         };
         if (queued) {
+          // Each image is its own platform message, so one failure leaves the others queued.
           const media: QueuedMedia[] = [];
-          for (const image of images) {
-            const result = await deps.outbound.sendImages(
-              adapter,
-              { ...address, text: '' },
-              [image],
-              delivery,
+          const results = [];
+          for (const image of images)
+            results.push(
+              await deliver(task, async () => {
+                const result = await deps.outbound.sendImages(
+                  adapter,
+                  { ...address, text: '' },
+                  [image],
+                  delivery,
+                );
+                if (!('queued' in result))
+                  throw new Error('Expected a queued image receipt');
+                media.push(result);
+                return queuedResult(result);
+              }),
             );
-            if (!('queued' in result))
-              throw new Error('Expected a queued image receipt');
-            media.push(result);
-          }
-          onQueued({ media, caption });
-          return { queued: true };
+          if (media.length) onQueued({ media, caption });
+          const redact = deps.toolDetails.redactor();
+          const items = itemResults(
+            results,
+            (index) => sourceLabel(sources[index]!),
+            itemFailureTrace(deps.trace, redact, {
+              ...task.chat,
+              taskId: task.taskId,
+              tool: 'send.image',
+            }),
+            redact,
+          );
+          if (items.every((item) => !('error' in item) && !('note' in item)))
+            return { queued: true };
+          return 'images' in input ? { items } : items[0]!;
         }
         if (!caption && maxCaption !== undefined) {
           onQueued({
