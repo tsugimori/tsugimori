@@ -20,6 +20,7 @@ import type {
   ScheduleAddress,
   ScheduleRecord,
   ScheduleRun,
+  ScheduleSummaryParts,
   SetupRun,
   StandingGrantRecord,
   StoredGrant,
@@ -328,6 +329,9 @@ export const approvals = sqliteTable(
     >(),
     status: text('status').$type<ApprovalRecord['status']>().notNull(),
     summary: text('summary'),
+    scheduleSummary: text('schedule_summary', {
+      mode: 'json',
+    }).$type<ScheduleSummaryParts>(),
     decidedBy: text('decided_by'),
     decidedVia: text('decided_via').$type<ApprovalDecidedVia>(),
     decidedAt: integer('decided_at'),

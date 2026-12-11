@@ -9,6 +9,8 @@ import {
   approvalPrompt,
   approvalSummary,
   decidedConsoleCard,
+  scheduleSummaryParts,
+  scheduleSummaryText,
 } from '../src/approval-messages.ts';
 import { systemMessages } from '../src/system-messages.ts';
 
@@ -123,10 +125,7 @@ test('a decided console card drops the reply instruction and states the result, 
   }
 });
 
-test('an approval summary is its description on one line', (t) => {
-  const store = new SqliteStore(':memory:');
-  t.after(() => store.close());
-  store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
+test('an approval summary is its description on one line', () => {
   const request = {
     action: 'exec.run',
     resource: { type: 'global' as const },
@@ -137,11 +136,8 @@ test('an approval summary is its description on one line', (t) => {
     >[0]['request']['description'],
   ) =>
     approvalSummary({
-      cardChat: chat,
       chat,
-      locale: 'en',
       request: { ...request, description },
-      store,
       workspace: '/workspace',
     });
   assert.equal(summary(), undefined);
@@ -160,108 +156,157 @@ test('an approval summary is its description on one line', (t) => {
   assert.ok(long.endsWith('…'));
 });
 
-test('a schedule approval is summarized as one sentence of when, where, what and how often', (t) => {
+test('a schedule approval is summarized as one sentence of when, where, what and how often, relative to when it is read', (t) => {
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
   store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
   const dm = { adapterId: 'test', chatId: 'owner-dm' };
   store.ensureChat({ ...dm, kind: 'dm', title: 'Owner' }, true);
+  const timezone = 'Asia/Taipei';
+  // 2026-12-10 15:00 in Taipei.
+  const now = Date.UTC(2026, 11, 10, 7, 0);
+  const day = 86_400_000;
   const base = {
-    address: chat,
     content: 'Leave for dinner\nat 18:30',
-    deliveryKey: 'delivery',
     dueAt: Date.UTC(2026, 11, 10, 10, 30),
-    id: 'schedule',
     kind: 'message' as 'agent' | 'message',
-    operation: 'create' as const,
-    reasons: ['delivery' as const],
-    recipients: [],
-    reuseGrant: false,
     target: chat,
-    timezone: 'Asia/Taipei',
   };
-  const summary = (
-    locale: 'en' | 'zh-TW',
+  const parts = (
     schedule: Partial<typeof base> & {
       repeat?: { cron: string } | { minutes: number };
       until?: number;
     } = {},
     { cardChat = chat, hide = false } = {},
   ) =>
-    approvalSummary({
+    scheduleSummaryParts({
       cardChat,
-      chat,
-      hideScheduleDestination: hide,
-      locale,
-      request: { action: 'schedule.create', resource: { type: 'global' } },
+      hideDestination: hide,
+      locale: 'zh-TW',
+      redact: (text) => text.replace('secret', '***'),
       schedule: { ...base, ...schedule },
       store,
-      workspace: '/workspace',
-    })!;
+    });
+  const text = (
+    locale: 'en' | 'zh-TW',
+    stored: ReturnType<typeof parts>,
+    at = now,
+    confirm = false,
+  ) => scheduleSummaryText(stored, { confirm, locale, now: at, timezone });
 
   // One-time, daily and weekly, in both locales.
+  const once = parts();
   assert.equal(
-    summary('zh-TW'),
-    '2026年12月10日 18:30 在這個聊天室提醒「Leave for dinner at 18:30」（一次）',
+    text('zh-TW', once),
+    '今晚 18:30 在這個聊天室提醒「Leave for dinner at 18:30」（一次）',
   );
   assert.equal(
-    summary('en'),
-    'Dec 10, 2026 18:30 in this chat, remind “Leave for dinner at 18:30” (once)',
+    text('en', once),
+    'Tonight at 18:30 in this chat, remind “Leave for dinner at 18:30” (once)',
   );
-  const daily = {
+  const daily = parts({
     content: '早安',
     dueAt: Date.UTC(2026, 11, 11, 0, 0),
     repeat: { cron: '0 8 * * *' },
-  };
+  });
   assert.equal(
-    summary('zh-TW', daily),
-    '每天 08:00 在這個聊天室提醒「早安」（2026年12月11日 08:00 起）',
+    text('zh-TW', daily),
+    '每天 08:00 在這個聊天室提醒「早安」（明天 08:00 起）',
   );
   assert.equal(
-    summary('en', daily),
-    'at 08:00 daily in this chat, remind “早安” (from Dec 11, 2026 08:00)',
+    text('en', daily),
+    'At 08:00 daily in this chat, remind “早安” (from tomorrow at 08:00)',
   );
-  const weekly = {
+  const weekly = parts({
     content: 'Stand-up',
     dueAt: Date.UTC(2026, 11, 14, 1, 30),
-    kind: 'agent' as const,
+    kind: 'agent',
     repeat: { cron: '30 9 * * 1' },
     until: Date.UTC(2027, 0, 31, 1, 30),
-  };
+  });
   assert.equal(
-    summary('zh-TW', weekly),
-    '每週一 09:30 在這個聊天室執行「Stand-up」（2026年12月14日 09:30 起，到 2027年1月31日 09:30 為止）',
+    text('zh-TW', weekly),
+    '每週一 09:30 在這個聊天室執行「Stand-up」（12月14日 09:30 起，到 2027年1月31日 09:30 為止）',
   );
   assert.equal(
-    summary('en', weekly),
-    'at 09:30 every Monday in this chat, run “Stand-up” (from Dec 14, 2026 09:30, until Jan 31, 2027 09:30)',
+    text('en', weekly),
+    'At 09:30 every Monday in this chat, run “Stand-up” (from Dec 14 at 09:30, until Jan 31, 2027 at 09:30)',
   );
 
-  // A card shown in another chat names the destination, unless it is private.
+  // Read on later days, the same stored parts say the right day.
   assert.equal(
-    summary('zh-TW', {}, { cardChat: dm }),
-    '2026年12月10日 18:30 在「Family」提醒「Leave for dinner at 18:30」（一次）',
+    text('zh-TW', daily, now + day / 2),
+    '每天 08:00 在這個聊天室提醒「早安」（今天 08:00 起）',
   );
-  const hidden = summary('zh-TW', {}, { cardChat: dm, hide: true });
+  assert.equal(
+    text('zh-TW', daily, now + day),
+    '每天 08:00 在這個聊天室提醒「早安」（12月11日 08:00 起）',
+  );
+  assert.equal(
+    text('en', once, now - day),
+    'Tomorrow at 18:30 in this chat, remind “Leave for dinner at 18:30” (once)',
+  );
+
+  // Today before 18:00 and from then, tomorrow, later, past and across a year.
+  const when = (locale: 'en' | 'zh-TW', dueAt: number, at = now) =>
+    text(locale, parts({ content: 'x', dueAt }), at).replace(
+      locale === 'en' ? / in this chat.*$/ : / 在這個聊天室.*$/,
+      '',
+    );
+  const taipei = (month: number, date: number, hour: number, year = 2026) =>
+    Date.UTC(year, month - 1, date, hour - 8);
+  for (const [dueAt, at, english, chinese] of [
+    [taipei(12, 10, 16), now, 'Today at 16:00', '今天 16:00'],
+    [taipei(12, 10, 18), now, 'Tonight at 18:00', '今晚 18:00'],
+    [taipei(12, 11, 9), now, 'Tomorrow at 09:00', '明天 09:00'],
+    [taipei(12, 12, 9), now, 'Dec 12 at 09:00', '12月12日 09:00'],
+    [taipei(12, 10, 9), now, 'Dec 10 at 09:00', '12月10日 09:00'],
+    [taipei(12, 9, 20), now, 'Dec 9 at 20:00', '12月9日 20:00'],
+    [
+      taipei(1, 1, 9, 2027),
+      taipei(12, 31, 12),
+      'Tomorrow at 09:00',
+      '明天 09:00',
+    ],
+    [
+      taipei(1, 2, 9, 2027),
+      taipei(12, 31, 12),
+      'Jan 2, 2027 at 09:00',
+      '2027年1月2日 09:00',
+    ],
+  ] as const) {
+    assert.equal(when('en', dueAt, at), english);
+    assert.equal(when('zh-TW', dueAt, at), chinese);
+  }
+
+  // The reject confirmation leaves out the one-time note only.
+  assert.equal(
+    text('zh-TW', once, now, true),
+    '今晚 18:30 在這個聊天室提醒「Leave for dinner at 18:30」',
+  );
+  assert.equal(text('zh-TW', daily, now, true), text('zh-TW', daily));
+
+  // A card shown in another chat names the destination, unless it is private;
+  // the content is stored redacted.
+  assert.equal(
+    text('zh-TW', parts({ content: 'a secret' }, { cardChat: dm })),
+    '今晚 18:30 在「Family」提醒「a ***」（一次）',
+  );
+  const hidden = text('zh-TW', parts({}, { cardChat: dm, hide: true }));
   assert.match(hidden, /在其他聊天室提醒/);
   assert.doesNotMatch(hidden, /Family/);
 });
 
-test('a request without a description is summarized by the reason its arguments give', (t) => {
-  const store = new SqliteStore(':memory:');
-  t.after(() => store.close());
+test('a request without a description is summarized by the reason its arguments give', () => {
   const summary = (description: string | undefined, reason: unknown) =>
     approvalSummary({
-      cardChat: chat,
       chat,
-      locale: 'zh-TW',
       reason,
       request: {
         action: 'exec.request',
         resource: { type: 'global' },
         ...(description && { description }),
       },
-      store,
       workspace: '/workspace',
     });
   assert.equal(

@@ -296,3 +296,68 @@ test('approvals list their stored summary, and older approvals have none', (t) =
     ],
   );
 });
+
+test('a schedule approval’s summary is worded when the console reads it, and its reject confirmation leaves out the one-time note', (t) => {
+  const { reader, store, task } = setup(t);
+  task('asking');
+  const now = Date.now();
+  store.createApproval({
+    ...chat,
+    id: 'schedule',
+    taskId: 'asking',
+    action: 'schedule.create',
+    resource: { type: 'global' },
+    requester: 'u1',
+    approverId: null,
+    continuation: null,
+    expiresAt: now + 2 * 86_400_000,
+    requestedAt: now,
+    promptMessageId: null,
+    promptFormat: null,
+    decidedAt: null,
+    decidedBy: null,
+    status: 'pending',
+    scheduleSummary: {
+      content: 'Go',
+      dueAt: now + 86_400_000,
+      kind: 'message',
+      place: { kind: 'here' },
+    },
+  });
+  const [approval] = reader.chat(chat)!.approvals!;
+  const clock = new Date(now).toISOString().slice(11, 16);
+  assert.equal(
+    approval?.summary,
+    `Tomorrow at ${clock} in this chat, remind “Go” (once)`,
+  );
+  assert.equal(
+    approval?.confirmSummary,
+    `Tomorrow at ${clock} in this chat, remind “Go”`,
+  );
+  assert.equal(
+    reader.approvals().approvals.find(({ id }) => id === 'schedule')?.summary,
+    approval?.summary,
+  );
+  // Once decided it keeps the words it had then, not ones relative to a later day.
+  store.decideApproval('schedule', {
+    decidedAt: now,
+    decidedBy: 'owner',
+    status: 'denied',
+  });
+  const decided = setupReaderLater(reader, now + 3 * 86_400_000);
+  assert.equal(
+    decided.find(({ id }) => id === 'schedule')?.summary,
+    approval?.summary,
+  );
+});
+
+/** The console's recently decided approvals as read at `at`. */
+function setupReaderLater(reader: ReturnType<typeof adminReader>, at: number) {
+  const real = Date.now;
+  Date.now = () => at;
+  try {
+    return reader.chat(chat)!.recentApprovals ?? [];
+  } finally {
+    Date.now = real;
+  }
+}

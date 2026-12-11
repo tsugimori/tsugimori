@@ -8,6 +8,7 @@ import type {
 import type {
   ApprovalRecord,
   ScheduleRecord,
+  ScheduleSummaryParts,
   Store,
   StoredGrant,
 } from '@tsugimori/storage';
@@ -199,6 +200,8 @@ export class Auth {
     options: {
       approverId?: string;
       continuation?: ApprovalRecord['continuation'];
+      /** What a schedule approval's summary says, worded when the console reads it. */
+      scheduleSummary?: ScheduleSummaryParts;
       /** One sentence of what the approval asks for, kept for the console. */
       summary?: string;
       ttlMs?: number;
@@ -228,6 +231,7 @@ export class Auth {
       approverId: options.approverId ?? null,
       status: 'pending',
       summary: options.summary ?? null,
+      scheduleSummary: options.scheduleSummary ?? null,
       decidedBy: null,
       decidedAt: null,
     };

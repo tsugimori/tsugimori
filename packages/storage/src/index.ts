@@ -518,10 +518,27 @@ export interface ApprovalRecord extends ChatRef {
   requestedAt?: number | null;
   requester: string;
   resource: ResourceRef;
+  /** What a schedule approval's summary says, worded when it is read so its times stay relative to then. */
+  scheduleSummary?: ScheduleSummaryParts | null;
   status: 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
-  /** One sentence of what the approval asks for; null for approvals stored before summaries. */
+  /**
+   * One sentence of what the approval asks for; null for approvals stored
+   * before summaries and for schedule approvals, which keep `scheduleSummary`.
+   */
   summary?: string | null;
   taskId: string;
+}
+
+/** The parts of a schedule approval's summary: what, where, when and how often. */
+export interface ScheduleSummaryParts {
+  /** The reminder text or agent prompt on one line, redacted. */
+  content: string;
+  dueAt: number;
+  kind: 'agent' | 'message';
+  /** The chat that shows the card (`here`), a named chat, or a destination kept private. */
+  place: { kind: 'chat'; name: string } | { kind: 'here' } | { kind: 'hidden' };
+  repeat?: { cron: string } | { minutes: number };
+  until?: number;
 }
 
 /** A chat, and its thread, to wake with a deployment's result, and the user the wake runs as. */
@@ -1649,10 +1666,11 @@ export interface Store {
   setMessageTicket(seq: number, ticketId: number | null): void;
   setParallelLimit(ref: ChatRef, limit: number | null): void;
   /**
-   * Replaces the summary of an approval that is still pending; false when it
-   * is missing or already decided, whose summary stays as it was shown.
+   * Gives a schedule approval that is still pending summary parts in place of
+   * its stored sentence; false when it is missing or already decided, whose
+   * summary stays as it was shown.
    */
-  setPendingApprovalSummary(id: string, summary: string): boolean;
+  setPendingScheduleSummary(id: string, parts: ScheduleSummaryParts): boolean;
   setProjectHead(name: string, head: string): void;
   setSession(session: AgentSession): void;
   setStickerSetBlocked(name: string, blocked: boolean): void;

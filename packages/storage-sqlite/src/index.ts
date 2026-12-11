@@ -49,6 +49,7 @@ import type {
   ScheduleCondition,
   ScheduleRecord,
   ScheduleRun,
+  ScheduleSummaryParts,
   SessionHistory,
   SessionMetric,
   SetupRun,
@@ -6841,11 +6842,11 @@ export class SqliteStore implements Store {
     return changed.length > 0;
   }
 
-  setPendingApprovalSummary(id: string, summary: string) {
+  setPendingScheduleSummary(id: string, parts: ScheduleSummaryParts) {
     return (
       this.#db
         .update(approvals)
-        .set({ summary })
+        .set({ scheduleSummary: parts, summary: null })
         .where(and(eq(approvals.id, id), eq(approvals.status, 'pending')))
         .run().changes > 0
     );

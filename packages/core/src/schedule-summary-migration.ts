@@ -5,16 +5,16 @@ import { scheduleRepeat } from '@tsugimori/scheduler';
 
 import type { Logger } from './hooks.ts';
 
-import { scheduleSummary } from './approval-messages.ts';
+import { scheduleSummaryParts } from './approval-messages.ts';
 import { conversationId } from './outbound.ts';
 
-/** The data migration name recorded once pending schedule summaries use the sentence. */
+/** The data migration name recorded once pending schedule approvals keep summary parts. */
 export const scheduleSummaryMigration = 'schedule-approval-summaries';
 
 /**
- * Rewrites the summary of each schedule approval still waiting for a decision
- * as the console's sentence of when, where, what and how often, once. Decided,
- * expired and withdrawn approvals keep the summary their card showed.
+ * Gives each schedule approval still waiting for a decision the summary parts
+ * that the console words with times relative to when it reads them, once.
+ * Decided, expired and withdrawn approvals keep the sentence their card showed.
  */
 export function migrateScheduleApprovalSummaries({
   locale,
@@ -43,31 +43,30 @@ export function migrateScheduleApprovalSummaries({
       adapterId: schedule.adapterId,
       chatId: conversationId(schedule.target),
     });
-    const summary = scheduleSummary({
+    const parts = scheduleSummaryParts({
       cardChat: approval,
       // As when the card was made: the destination of a request from another chat stays private.
       hideDestination:
         target.chatId !== store.resolveChat(schedule).chatId ||
         Boolean(ownerReviewDestination),
       locale,
+      redact,
       schedule: {
         content: action.kind === 'message' ? action.text : action.prompt,
         dueAt: nextDueAt,
         kind: action.kind,
         repeat: trigger.kind === 'once' ? undefined : scheduleRepeat(trigger),
         target,
-        timezone: schedule.timezone,
         until: trigger.kind === 'once' ? undefined : trigger.until,
       },
       store,
     });
-    if (store.setPendingApprovalSummary(approval.id, redact(summary)))
-      converted++;
+    if (store.setPendingScheduleSummary(approval.id, parts)) converted++;
   }
   store.recordDataMigration(scheduleSummaryMigration, now);
   log({
     level: 'info',
     event: 'approval.schedule_summaries_migrated',
-    reason: `${converted} pending schedule approval summaries rewritten`,
+    reason: `${converted} pending schedule approval summaries converted`,
   });
 }

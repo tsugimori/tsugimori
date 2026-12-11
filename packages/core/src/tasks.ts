@@ -104,6 +104,7 @@ import {
   approvalPrompt,
   approvalSummary,
   sandboxApprovalPrompt,
+  scheduleSummaryParts,
 } from './approval-messages.ts';
 import { reviewApproval } from './approval-review.ts';
 import {
@@ -5463,20 +5464,19 @@ export class Tasks {
             continuation.change.ownerReviewDestination)),
       );
       const cardWorkspace = await realpath(workspace);
-      const summary = approvalSummary({
-        cardChat: approvalChat,
-        chat,
-        hideScheduleDestination,
-        locale: runtime.config.locale,
-        reason:
-          sandbox && continuation?.kind === 'tool'
-            ? (continuation.args as { reason?: unknown } | undefined)?.reason
-            : undefined,
-        request,
-        schedule,
-        store,
-        workspace: cardWorkspace,
-      });
+      const redact = this.#deps.toolDetails.redactor();
+      const summary = schedule
+        ? undefined
+        : approvalSummary({
+            chat,
+            reason:
+              sandbox && continuation?.kind === 'tool'
+                ? (continuation.args as { reason?: unknown } | undefined)
+                    ?.reason
+                : undefined,
+            request,
+            workspace: cardWorkspace,
+          });
       const approval = auth.createApproval(
         approvalChat,
         id,
@@ -5485,7 +5485,17 @@ export class Tasks {
         {
           approverId: schedule?.approverId,
           continuation,
-          summary: summary && this.#deps.toolDetails.redactor()(summary),
+          scheduleSummary:
+            schedule &&
+            scheduleSummaryParts({
+              cardChat: approvalChat,
+              hideDestination: hideScheduleDestination,
+              locale: runtime.config.locale,
+              redact,
+              schedule,
+              store,
+            }),
+          summary: summary && redact(summary),
           ttlMs: sandbox ? sandboxApprovalTtlMs : undefined,
         },
       );
