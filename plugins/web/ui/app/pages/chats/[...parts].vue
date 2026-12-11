@@ -7,7 +7,7 @@ import type {
 
 import {
   ChevronLeft,
-  ChevronUp,
+  CircleAlert,
   Info,
   Check,
   LoaderCircle,
@@ -24,7 +24,11 @@ import type { ChatMessage, SentCommand } from '../../lib/chat.ts';
 import { getJson } from '../../lib/api.ts';
 import {
   chatKey,
+  chatListFilters,
+  chatListQuery,
   commandProgress,
+  keptScrollTop,
+  nearEnd,
   platformName,
   retriggerState,
   timeline,
@@ -44,6 +48,8 @@ const selected = computed(() => {
 const query = (ref: { adapterId: string; chatId: string }) =>
   new URLSearchParams({ adapter: ref.adapterId, id: ref.chatId });
 const rooms = useApi<AdminChat[]>(() => '/api/chats');
+/** The list filters in the URL, kept when going back to the list. */
+const listFilters = computed(() => chatListFilters(route.query));
 const conversation = useApi<AdminConversation>(() =>
   selected.value ? '/api/chat?' + query(selected.value) : undefined,
 );
@@ -68,13 +74,23 @@ watch(
     tab.value = 'messages';
     drawer.value = false;
     earlier.value = [];
+    olderFailed.value = false;
+    atEnd.value = true;
     sent.value = undefined;
   },
 );
 
-/* Older messages: pages loaded with `before`, kept until the chat changes. */
+/*
+ * Older messages: pages loaded with `before`, kept until the chat changes.
+ * The message list scrolls on its own, opens at the newest message and loads
+ * the next older page when scrolled to its top (#133).
+ */
 const earlier = shallowRef<AdminConversation[]>([]);
 const loadingOlder = ref(false);
+const olderFailed = ref(false);
+const scroller = useTemplateRef<HTMLElement>('scroller');
+/** Whether the list shows its end, so new messages keep it there. */
+const atEnd = ref(true);
 const older = computed(() =>
   earlier.value.length
     ? earlier.value.at(-1)!.older
@@ -84,6 +100,7 @@ async function loadOlder() {
   const ref = selected.value;
   if (!ref || !older.value || loadingOlder.value) return;
   loadingOlder.value = true;
+  olderFailed.value = false;
   try {
     const page = await getJson<AdminConversation>(
       '/api/chat?' +
@@ -92,12 +109,52 @@ async function loadOlder() {
           before: String(older.value),
         }),
     );
+    if (!selected.value || chatKey(selected.value) !== chatKey(ref)) return;
+    const element = scroller.value;
+    const before = element && {
+      scrollHeight: element.scrollHeight,
+      scrollTop: element.scrollTop,
+    };
     earlier.value = [...earlier.value, page];
+    await nextTick();
+    if (element && before)
+      element.scrollTop = keptScrollTop(before, element.scrollHeight);
   } catch (cause) {
     console.warn('Older messages request failed', cause);
+    olderFailed.value = true;
   } finally {
     loadingOlder.value = false;
   }
+  void nextTick(fillOlder);
+}
+/** Loads older pages while the list is scrolled to its top or does not fill its box. */
+function fillOlder() {
+  const element = scroller.value;
+  if (!element || olderFailed.value) return;
+  if (element.scrollTop <= 120 || element.scrollHeight <= element.clientHeight)
+    void loadOlder();
+}
+/** Set while the page itself scrolls to the end, so its scroll event keeps `atEnd`. */
+let settling = false;
+function onScroll() {
+  const element = scroller.value;
+  if (!element) return;
+  if (settling) {
+    settling = false;
+    // The list resized while it scrolled, such as when the composer appeared.
+    if (!nearEnd(element, 1)) toEnd();
+    return;
+  }
+  atEnd.value = nearEnd(element);
+  fillOlder();
+}
+function toEnd() {
+  const element = scroller.value;
+  if (!element) return;
+  const end = element.scrollHeight - element.clientHeight;
+  if (element.scrollTop >= end - 1) return;
+  settling = true;
+  element.scrollTop = end;
 }
 
 const data = computed(() => conversation.data.value);
@@ -121,6 +178,35 @@ const items = computed(() =>
     retrigger: retriggerState(item.message, item.tasks),
   })),
 );
+// New messages, a newly opened chat or the messages tab keep the end in view.
+watch(
+  [() => messages.value.at(-1)?.seq, scroller, tab],
+  async () => {
+    if (!atEnd.value) return;
+    await nextTick();
+    toEnd();
+    fillOlder();
+  },
+  { flush: 'post' },
+);
+// Content that grows after it renders, such as expanded tools or loaded
+// fonts, keeps the end in view too while the reader is there.
+let contentObserver: ResizeObserver | undefined;
+watch(
+  [scroller, () => messages.value.length > 0],
+  ([element]) => {
+    contentObserver?.disconnect();
+    if (!element) return;
+    contentObserver ??= new ResizeObserver(() => {
+      if (atEnd.value) toEnd();
+    });
+    // The list itself resizes too, such as when the composer appears.
+    contentObserver.observe(element);
+    for (const child of element.children) contentObserver.observe(child);
+  },
+  { flush: 'post' },
+);
+onBeforeUnmount(() => contentObserver?.disconnect());
 /** The newest message the owner can re-trigger shows what that does. */
 const retriggerFocus = computed(
   () =>
@@ -292,27 +378,49 @@ const loading = computed(() =>
 );
 const skeletonWidths = ['62%', '48%', '71%', '55%', '40%', '66%', '52%', '58%'];
 /*
- * The details column stays in view beside a long conversation: it sticks
- * below the console's sticky header and scrolls on its own (see chat.css).
+ * The three columns stick below the console's sticky header and fill the
+ * rest of the window, so the page keeps the window's height and each column
+ * scrolls on its own (see chat.css, #133).
  */
 const stickyTop = ref(0);
+/** The columns' height that fits the window below the page title. */
+const fit = ref<number>();
+const grid = useTemplateRef<HTMLElement>('grid');
 let headObserver: ResizeObserver | undefined;
+let heads: Element[] = [];
+function measure() {
+  stickyTop.value = Math.max(
+    0,
+    ...heads.map((element) => element.getBoundingClientRect().height),
+  );
+  const element = grid.value;
+  if (!element) return;
+  const main = element.closest('main');
+  const below = main ? parseFloat(getComputedStyle(main).paddingBottom) : 0;
+  const top = element.getBoundingClientRect().top + scrollY;
+  fit.value = Math.max(320, Math.floor(innerHeight - top - (below || 16)));
+}
 onMounted(() => {
-  const heads = [...document.querySelectorAll('header')].filter((element) =>
+  heads = [...document.querySelectorAll('header')].filter((element) =>
     ['fixed', 'sticky'].includes(getComputedStyle(element).position),
   );
-  const measure = () =>
-    (stickyTop.value = Math.max(
-      0,
-      ...heads.map((element) => element.getBoundingClientRect().height),
-    ));
   headObserver = new ResizeObserver(measure);
   for (const element of heads) headObserver.observe(element);
+  const title = document.querySelector('.chats-title');
+  if (title) headObserver.observe(title);
+  addEventListener('resize', measure);
   measure();
 });
-onBeforeUnmount(() => headObserver?.disconnect());
+watch([grid, () => Boolean(selected.value)], measure, { flush: 'post' });
+onBeforeUnmount(() => {
+  removeEventListener('resize', measure);
+  headObserver?.disconnect();
+});
+const sections = useChatSections();
+/** Shows the pending approvals: opens their section, and the drawer below the wide layout. */
 function openPending() {
-  drawer.value = true;
+  sections.set('pend', true);
+  if (matchMedia('(max-width: 1100px)').matches) drawer.value = true;
   void nextTick(() =>
     document.getElementById('ch-pend')?.scrollIntoView({ block: 'start' }),
   );
@@ -323,7 +431,10 @@ function openPending() {
   <div
     class="chats"
     :class="{ 'has-room': selected, 'drawer-open': drawer }"
-    :style="{ '--chats-top': stickyTop + 'px' }"
+    :style="{
+      '--chats-top': stickyTop + 'px',
+      ...(fit && { '--chats-fit': fit + 'px' }),
+    }"
   >
     <div class="chats-title">
       <h1>{{ t.title }}</h1>
@@ -346,7 +457,12 @@ function openPending() {
       </p>
     </section>
 
-    <div v-else class="chats-grid" :class="{ 'with-side': ready || loading }">
+    <div
+      v-else
+      ref="grid"
+      class="chats-grid"
+      :class="{ 'with-side': ready || loading }"
+    >
       <ChatList
         :chats="rooms.data.value"
         :loading="rooms.pending.value"
@@ -385,7 +501,7 @@ function openPending() {
         <template v-else>
           <div class="chats-head">
             <NuxtLink
-              to="/chats"
+              :to="{ path: '/chats', query: chatListQuery(listFilters) }"
               class="chats-back"
               :aria-label="t.header.back"
               :title="t.header.back"
@@ -465,47 +581,59 @@ function openPending() {
           </div>
 
           <template v-else-if="tab === 'messages' && chat">
-            <div v-if="!messages.length" class="chats-empty">
-              <MessageSquare :size="40" aria-hidden="true" class="muted" />
-              <strong>{{ t.empty.title }}</strong>
-              <span>{{ t.empty.body }}</span>
-            </div>
-            <div v-else class="chats-stream">
-              <div class="chats-older">
-                <button
-                  v-if="older"
-                  type="button"
-                  class="chat-btn"
-                  :disabled="loadingOlder"
-                  @click="loadOlder"
-                >
-                  <ChevronUp :size="12" aria-hidden="true" />
-                  {{ loadingOlder ? m.loading : t.older }}
-                </button>
-                <span class="small muted">{{
-                  t.shown(messages.length, chat.messageCount)
-                }}</span>
+            <div
+              ref="scroller"
+              class="chats-scroll"
+              :aria-busy="loadingOlder"
+              @scroll.passive="onScroll"
+            >
+              <div v-if="!messages.length" class="chats-empty">
+                <MessageSquare :size="40" aria-hidden="true" class="muted" />
+                <strong>{{ t.empty.title }}</strong>
+                <span>{{ t.empty.body }}</span>
               </div>
-              <template v-for="item in items" :key="item.message.seq">
-                <div v-if="item.day" class="chats-day">
-                  {{ dayLabel(item.day) }}
+              <div v-else class="chats-stream">
+                <div class="chats-older" role="status">
+                  <span v-if="loadingOlder" class="row">
+                    <LoaderCircle
+                      :size="13"
+                      aria-hidden="true"
+                      class="chat-spin"
+                    />
+                    {{ t.olderLoading }}
+                  </span>
+                  <template v-else-if="olderFailed">
+                    <span class="text-bad">{{ t.olderFailed }}</span>
+                    <button type="button" class="chat-btn" @click="loadOlder">
+                      {{ m.retry }}
+                    </button>
+                  </template>
+                  <span v-else-if="!older">{{ t.oldest }}</span>
+                  <span class="small muted">{{
+                    t.shown(messages.length, chat.messageCount)
+                  }}</span>
                 </div>
-                <ChatMessageItem
-                  :chat="chat"
-                  :message="item.message"
-                  :tasks="item.tasks"
-                  :reply-task="item.replyTask"
-                  :retrigger="item.retrigger"
-                  :retrigger-note="item.message.seq === retriggerFocus"
-                  :quote="quote(item.message)"
-                  :memory="
-                    item.message.userId
-                      ? memories.get(item.message.userId)
-                      : undefined
-                  "
-                  @pending="openPending"
-                />
-              </template>
+                <template v-for="item in items" :key="item.message.seq">
+                  <div v-if="item.day" class="chats-day">
+                    {{ dayLabel(item.day) }}
+                  </div>
+                  <ChatMessageItem
+                    :chat="chat"
+                    :message="item.message"
+                    :tasks="item.tasks"
+                    :reply-task="item.replyTask"
+                    :retrigger="item.retrigger"
+                    :retrigger-note="item.message.seq === retriggerFocus"
+                    :quote="quote(item.message)"
+                    :memory="
+                      item.message.userId
+                        ? memories.get(item.message.userId)
+                        : undefined
+                    "
+                    @pending="openPending"
+                  />
+                </template>
+              </div>
             </div>
             <form
               v-if="owner"
@@ -608,11 +736,9 @@ function openPending() {
             </div>
           </template>
 
-          <ChatTasksTab
-            v-else-if="tab === 'tasks' && selected"
-            :chat="selected"
-            :total="data?.taskCount"
-          />
+          <div v-else-if="tab === 'tasks' && selected" class="chats-scroll">
+            <ChatTasksTab :chat="selected" :total="data?.taskCount" />
+          </div>
         </template>
       </section>
 

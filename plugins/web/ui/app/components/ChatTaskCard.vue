@@ -101,7 +101,9 @@ function toolDuration(tool: AdminTask['tools'][number]) {
       <a href="#ch-pend" class="hide-wide" @click="emit('pending')">{{
         m.chat.task.pendingLinkPhone
       }}</a>
-      <a href="#ch-pend" class="hide-narrow">{{ m.chat.task.pendingLink }}</a>
+      <a href="#ch-pend" class="hide-narrow" @click="emit('pending')">{{
+        m.chat.task.pendingLink
+      }}</a>
     </div>
     <div v-else-if="state === 'silent'" class="chat-task-note small text-wait">
       {{ m.chat.task.silent }}

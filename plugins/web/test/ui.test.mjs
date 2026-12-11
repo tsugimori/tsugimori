@@ -3,8 +3,6 @@ import { test } from 'node:test';
 
 import {
   chatHref,
-  chatKey,
-  chatPage,
   chatTasksHref,
   commandProgress,
   resultLine,
@@ -492,39 +490,6 @@ test('removing a chat from the allowlist always states the cancelled approvals',
     catalogs.en.chat.write.allowlist.removed(1),
     'Removed from the allowlist; 1 pending approval cancelled',
   );
-});
-
-test('the chat list shows eight chats at a time and keeps the selected one', () => {
-  const chats = Array.from({ length: 20 }, (_, index) => ({
-    adapterId: 'telegram',
-    chatId: String(index),
-    title: index % 2 ? `Odd ${index}` : `Even ${index}`,
-    threadId: null,
-    platform: 'telegram',
-  }));
-  const first = chatPage(chats, { limit: 8, query: '' });
-  assert.deepEqual(
-    first.shown.map(({ chatId }) => chatId),
-    ['0', '1', '2', '3', '4', '5', '6', '7'],
-  );
-  assert.equal(first.total, 20);
-  assert.equal(first.rest, 12);
-  assert.equal(chatPage(chats, { limit: 24, query: '' }).rest, 0);
-  const selected = chatPage(chats, {
-    limit: 8,
-    query: '',
-    selected: chatKey(chats[15]),
-  });
-  assert.equal(selected.shown.length, 9);
-  assert.equal(selected.shown.at(-1).chatId, '15');
-  assert.equal(selected.rest, 11);
-  // The search covers every chat, not only the shown ones.
-  const odd = chatPage(chats, { limit: 8, query: 'odd 1' });
-  assert.deepEqual(
-    odd.shown.map(({ chatId }) => chatId),
-    ['1', '11', '13', '15', '17', '19'],
-  );
-  assert.equal(odd.rest, 0);
 });
 
 test('a decided console card keeps its result line', () => {

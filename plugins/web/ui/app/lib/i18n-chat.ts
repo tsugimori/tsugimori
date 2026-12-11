@@ -1,7 +1,5 @@
 import type { TriggerReason } from '@tsugimori/plugin-sdk';
 
-import { chatPageSize } from './chat.ts';
-
 /** Strings of the chat pages (`/chats`), part of the console catalog in `i18n.ts`. */
 const en = {
   title: 'Chats',
@@ -19,20 +17,37 @@ const en = {
     label: 'Chat list',
     search: 'Search chats',
     placeholder: 'Search name, topic or ID…',
-    sort: 'By recent activity',
-    count: (n: number) => `${n} chats`,
+    sort: 'Sort',
+    sorts: {
+      activity: 'Recent activity',
+      name: 'Name',
+      pending: 'Pending approvals',
+    },
+    filters: {
+      label: 'Filter and sort chats',
+      all: 'All',
+      platform: 'Platform',
+      status: 'Status',
+      statuses: {
+        pending: 'Has pending approvals',
+        in: 'On the allowlist',
+        out: 'Not on the allowlist',
+      },
+      clear: 'Clear filters',
+      is: (name: string, value: string) => `${name}: ${value}`,
+      searched: (query: string) => `Search: “${query}”`,
+    },
     pending: (n: number) => `${n} pending approvals`,
     topic: (topic: string) => `Topic: ${topic}`,
     fresh: 'Active in the last 5 minutes',
     today: 'Active today',
     stale: 'No activity for over a day',
     none: 'No messages yet',
-    all: (n: number) =>
-      `Showing all ${n} chats (${chatPageSize} more each time)`,
-    some: (shown: number, n: number) =>
-      `Showing ${shown} of ${n} chats (${chatPageSize} more each time)`,
-    more: (n: number) => `Show more (${n} left)`,
-    noMatch: 'No chat matches the search',
+    all: (n: number) => `${n} chats`,
+    some: (shown: number, n: number) => `Showing ${shown} of ${n} chats`,
+    noMatch: 'No matching chats',
+    noMatchNote: (conditions: string[], total: number) =>
+      [...conditions, `none of the ${total} chats match`].join(' · '),
   },
   noSelection: {
     title: 'Select a chat to see its messages and tasks',
@@ -63,9 +78,10 @@ const en = {
     title: 'No messages in this chat yet',
     body: 'Messages it receives from now on, with why each triggered or not and the tasks they start, appear here. Platforms do not send messages from before the bot joined.',
   },
-  older: 'Load earlier messages',
-  shown: (n: number, total: number) =>
-    `Showing the latest ${n} · ${total} in total`,
+  olderLoading: 'Loading earlier messages…',
+  olderFailed: 'Earlier messages did not load',
+  oldest: 'This is the first message',
+  shown: (n: number, total: number) => `Showing ${n} of ${total} messages`,
   today: (date: string) => `Today · ${date}`,
   date: (d: {
     day: string;
@@ -393,7 +409,7 @@ const en = {
     image: 'Image',
   },
   decided: {
-    title: (n: number) => `Recently decided (${n})`,
+    title: 'Recently decided',
     none: 'No decided approvals yet',
     requester: 'Requested by',
     by: 'Decided by',
@@ -541,19 +557,29 @@ const zh: ChatMessages = {
     label: '聊天室清單',
     search: '搜尋聊天室',
     placeholder: '搜尋名稱、主題或 ID…',
-    sort: '依最近活動排序',
-    count: (n) => `${n} 個`,
+    sort: '排序',
+    sorts: { activity: '最近活動', name: '名稱', pending: '待核准數' },
+    filters: {
+      label: '篩選與排序',
+      all: '全部',
+      platform: '平台',
+      status: '狀態',
+      statuses: { pending: '有待核准', in: '白名單內', out: '白名單外' },
+      clear: '清除篩選',
+      is: (name, value) => `${name}：${value}`,
+      searched: (query) => `搜尋：「${query}」`,
+    },
     pending: (n) => `待核准 ${n} 項`,
     topic: (topic) => `主題：${topic}`,
     fresh: '5 分鐘內有活動',
     today: '今天有活動',
     stale: '超過一天沒有活動',
     none: '還沒有訊息',
-    all: (n) => `已顯示全部 ${n} 個聊天室（每次多載入 ${chatPageSize} 個）`,
-    some: (shown, n) =>
-      `已顯示 ${shown} / ${n} 個聊天室（每次多載入 ${chatPageSize} 個）`,
-    more: (n) => `顯示更多（還有 ${n} 個）`,
+    all: (n) => `共 ${n} 個聊天室`,
+    some: (shown, n) => `已顯示 ${shown} / ${n} 個聊天室`,
     noMatch: '沒有符合的聊天室',
+    noMatchNote: (conditions, total) =>
+      [...conditions, `共 ${total} 個聊天室都不符合`].join(' · '),
   },
   noSelection: {
     title: '選擇聊天室以查看訊息與任務',
@@ -579,8 +605,10 @@ const zh: ChatMessages = {
     title: '這個聊天室還沒有訊息',
     body: '之後收到的訊息、觸發原因和任務都會出現在這裡。加入之前的訊息平台不會送過來。',
   },
-  older: '載入更早的訊息',
-  shown: (n, total) => `顯示最近 ${n} 則 · 共 ${total} 則`,
+  olderLoading: '載入更早的訊息…',
+  olderFailed: '更早的訊息載入失敗',
+  oldest: '已是最早的訊息',
+  shown: (n, total) => `已顯示 ${n} / ${total} 則`,
   today: (date) => `今天 · ${date}`,
   date: (d) => `${d.month} 月 ${d.day} 日（${d.weekday}）`,
   bot: '機器人',
@@ -857,7 +885,7 @@ const zh: ChatMessages = {
     },
   },
   decided: {
-    title: (n) => `最近已處理（${n}）`,
+    title: '最近已處理',
     none: '還沒有處理過的核准',
     requester: '申請人',
     by: '處理',

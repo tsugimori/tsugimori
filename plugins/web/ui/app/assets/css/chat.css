@@ -150,9 +150,40 @@
     flex-direction: column;
     position: sticky;
     top: calc(var(--chats-top, 0px) + 16px);
-    max-height: calc(100dvh - var(--chats-top, 0px) - 32px);
+    max-height: var(--chats-fit, calc(100dvh - var(--chats-top, 0px) - 32px));
+  }
+  /* The search and filters stay above the chats, which scroll on their own
+     and load the next batch at their end (#133). */
+  .chat-list-rooms {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    border-radius: 0 0 8px 8px;
+  }
+  .chat-list-head {
+    position: relative;
+    z-index: 2;
+  }
+  .chat-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .chat-filters .is-on .filter-button {
+    border-color: var(--primary);
+    color: var(--primary-text);
+  }
+  .chat-list-none {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 56px 16px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    text-align: center;
   }
   .chat-list-head {
     display: flex;
@@ -266,10 +297,24 @@
   }
 
   /* Center: header, tabs, messages */
+  /* The conversation keeps the view's height: its header, tabs and composer
+     stay put while the messages scroll inside (#133). */
   .chats-center {
     display: flex;
     flex-direction: column;
     overflow: clip;
+    position: sticky;
+    top: calc(var(--chats-top, 0px) + 16px);
+    height: var(--chats-fit, calc(100dvh - var(--chats-top, 0px) - 32px));
+  }
+  .chats-center > :not(.chats-scroll) {
+    flex: none;
+  }
+  .chats-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .chats-noselect,
   .chats-none,
@@ -678,7 +723,7 @@
   .chats-side-wrap {
     position: sticky;
     top: calc(var(--chats-top, 0px) + 16px);
-    max-height: calc(100dvh - var(--chats-top, 0px) - 32px);
+    max-height: var(--chats-fit, calc(100dvh - var(--chats-top, 0px) - 32px));
     overflow-y: auto;
     overscroll-behavior: contain;
     min-width: 0;
@@ -694,6 +739,49 @@
   }
   .chat-side .card-head {
     padding: 10px 14px;
+  }
+  /* Each details section folds to its title row (#133), with the toggle of
+     the recently decided approvals. */
+  .chat-sec-head {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+  }
+  .chat-sec.is-shut .chat-sec-head {
+    border-bottom: 0;
+  }
+  .chat-sec-head > :not(.chat-sec-h) {
+    padding-right: 14px;
+  }
+  .chat-sec-h {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font: inherit;
+  }
+  .chat-sec-h .chat-xp {
+    min-height: 40px;
+    font-size: 14px;
+    font-weight: 600;
+    border-radius: 8px 8px 0 0;
+  }
+  .chat-sec.is-shut .chat-sec-h .chat-xp {
+    border-radius: 8px;
+  }
+  .chat-sec-h .chat-xp:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+  }
+  .chat-sec-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-sec-head .aside {
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
   }
   .chat-side-hint {
     margin: 0;
@@ -973,7 +1061,19 @@
     .chat-list {
       position: static;
       max-height: none;
+    }
+    .chat-list-rooms {
       overflow-y: visible;
+    }
+    .chats-center {
+      top: var(--chats-top, 0px);
+      height: var(--chats-fit, calc(100dvh - var(--chats-top, 0px) - 16px));
+    }
+    .chat-sec-h .chat-xp {
+      min-height: 44px;
+    }
+    .chat-filters .filter-button {
+      height: 36px;
     }
     .chats-back {
       display: inline-flex;
@@ -1019,14 +1119,6 @@
   }
 
   /* Recently decided approvals, below the pending ones. */
-  .chat-done-h {
-    margin: 0;
-    font: inherit;
-  }
-  .chat-done-xp {
-    font-size: 14px;
-    font-weight: 600;
-  }
   .chat-done-list {
     display: flex;
     flex-direction: column;
@@ -1054,9 +1146,13 @@
   .chat-done-what code {
     font-size: 12px;
   }
-  @media (max-width: 720px) {
-    .chat-done-xp {
-      min-height: 44px;
-    }
+}
+
+@layer components {
+  .chat-list-none strong {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--fg);
   }
 }

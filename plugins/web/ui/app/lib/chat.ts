@@ -228,22 +228,139 @@ export function retriggerConfirm(
   };
 }
 
-/** How many more chats the list shows each time. */
-export const chatPageSize = 8;
+/** How many more chats the list loads each time its end scrolls into view. */
+export const chatPageSize = 20;
+
+export const chatSorts = ['activity', 'name', 'pending'] as const;
+export type ChatSort = (typeof chatSorts)[number];
+
+export const chatStatuses = ['pending', 'in', 'out'] as const;
+export type ChatStatus = (typeof chatStatuses)[number];
+
+/** The chat list's filters and sort, as the URL keeps them. */
+export interface ChatListFilters {
+  /** A platform kind such as `line`; absent for every platform. */
+  platform?: string;
+  sort: ChatSort;
+  /**
+   * One status at a time, as the design's single menu: chats with pending
+   * approvals, or chats in or out of the allowlist; absent for every chat.
+   */
+  status?: ChatStatus;
+}
+
+type QueryValue = null | string | readonly (null | string)[] | undefined;
+const one = (value: QueryValue) =>
+  typeof value === 'string' ? value : undefined;
 
 /**
- * The chats the list shows: those matching the search, the first `limit` of
- * them, plus the selected chat when it matches but falls beyond the limit.
+ * The list filters from URL query values: `platform`, `pending=1` or
+ * `allow=in|out`, and `sort=name|pending`. Unknown values fall back to the
+ * default.
+ */
+export function chatListFilters(
+  query: Record<string, QueryValue>,
+): ChatListFilters {
+  const allow = one(query.allow);
+  const sort = one(query.sort);
+  const platform = one(query.platform);
+  const status =
+    one(query.pending) === '1'
+      ? 'pending'
+      : allow === 'in' || allow === 'out'
+        ? allow
+        : undefined;
+  return {
+    ...(platform && { platform }),
+    ...(status && { status }),
+    sort: chatSorts.includes(sort as ChatSort)
+      ? (sort as ChatSort)
+      : 'activity',
+  };
+}
+
+/** The URL query of the list filters, leaving out the defaults. */
+export function chatListQuery(filters: ChatListFilters) {
+  const query: Record<string, string> = {};
+  if (filters.platform) query.platform = filters.platform;
+  if (filters.status === 'pending') query.pending = '1';
+  else if (filters.status) query.allow = filters.status;
+  if (filters.sort !== 'activity') query.sort = filters.sort;
+  return query;
+}
+
+/** Whether any filter narrows the list; the sort does not. */
+export function chatListFiltered(filters: ChatListFilters) {
+  return Boolean(filters.platform || filters.status);
+}
+
+const chatName = (chat: AdminChat) => chat.title || chat.chatId;
+
+function matchesFilters(chat: AdminChat, filters?: ChatListFilters) {
+  if (!filters) return true;
+  if (filters.platform && chat.platform !== filters.platform) return false;
+  switch (filters.status) {
+    case 'pending':
+      return chat.pendingApprovals > 0;
+    case 'in':
+      return chat.allowlisted;
+    case 'out':
+      return !chat.allowlisted;
+    default:
+      return true;
+  }
+}
+
+/**
+ * The list order. `activity` keeps the API order (newest activity first);
+ * `name` sorts by the shown name; `pending` puts the most pending approvals
+ * first. Ties keep the activity order.
+ */
+function sortChats(
+  chats: readonly AdminChat[],
+  sort: ChatSort,
+  locale?: string,
+) {
+  if (sort === 'activity') return [...chats];
+  const rank = new Map(chats.map((chat, index) => [chat, index]));
+  const collator = new Intl.Collator(locale, { numeric: true });
+  return [...chats].sort(
+    (a, b) =>
+      (sort === 'name'
+        ? collator.compare(chatName(a), chatName(b))
+        : b.pendingApprovals - a.pendingApprovals) ||
+      rank.get(a)! - rank.get(b)!,
+  );
+}
+
+/**
+ * The chats the list shows: those matching the search and filters in the
+ * chosen order, the first `limit` of them, plus the selected chat when it
+ * matches but falls beyond the limit.
  */
 export function chatPage(
   chats: readonly AdminChat[],
   {
+    filters,
     limit,
+    locale,
     query,
     selected,
-  }: { limit: number; query: string; selected?: string },
+  }: {
+    filters?: ChatListFilters;
+    limit: number;
+    locale?: string;
+    query: string;
+    selected?: string;
+  },
 ) {
-  const matches = chats.filter((chat) => matchesSearch(chat, query));
+  const matches = sortChats(
+    chats.filter(
+      (chat) => matchesSearch(chat, query) && matchesFilters(chat, filters),
+    ),
+    filters?.sort ?? 'activity',
+    locale,
+  );
   const shown = matches.slice(0, limit);
   const extra = matches.find(
     (chat, index) => index >= limit && chatKey(chat) === selected,
@@ -253,6 +370,29 @@ export function chatPage(
     total: matches.length,
     rest: Math.max(0, matches.length - limit - (extra ? 1 : 0)),
   };
+}
+
+/**
+ * Where a scroll container must scroll after older messages were added above
+ * the ones in view, so the message the reader was looking at stays put.
+ */
+export function keptScrollTop(
+  before: { scrollHeight: number; scrollTop: number },
+  scrollHeight: number,
+) {
+  return before.scrollTop + (scrollHeight - before.scrollHeight);
+}
+
+/** Whether a message list scrolled this close to its end follows new messages. */
+export function nearEnd(
+  {
+    clientHeight,
+    scrollHeight,
+    scrollTop,
+  }: { clientHeight: number; scrollHeight: number; scrollTop: number },
+  slack = 80,
+) {
+  return scrollHeight - scrollTop - clientHeight <= slack;
 }
 
 /** The decided card's result markers, as the gateway's `decidedConsoleCard` writes them. */
