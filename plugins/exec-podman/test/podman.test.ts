@@ -512,7 +512,7 @@ test('Podman checks report each missing install step with its fix', async (t) =>
     ]),
     [
       ['uidmap', 'fail', ['exec']],
-      ['passt', 'fail', ['exec']],
+      ['passt', 'warn', undefined],
       ['subids', 'fail', ['exec']],
       ['user-bus', 'fail', ['exec']],
     ],
@@ -536,4 +536,21 @@ test('Podman checks report each missing install step with its fix', async (t) =>
   ]);
   for (const item of result)
     assert.ok(item.localized?.['zh-TW']?.title, item.id);
+});
+
+test('a missing passt warns without making the Podman sandbox unusable', async (t) => {
+  await runtimeDirectory(t, true);
+  const result = await plugin.checks!({
+    ...checkContext(async () => {}),
+    runCommand: async ([bin]) => ({
+      exitCode: bin === 'passt' ? 127 : 0,
+      stdout: 'true\n',
+      stderr: '',
+    }),
+  });
+  const passt = result.find(({ id }) => id === 'passt');
+  assert.equal(passt?.status, 'warn');
+  assert.equal(passt?.capabilities, undefined);
+  assert.equal(passt?.fix?.hint, 'Install passt.');
+  assert.ok(!result.some(({ status }) => status === 'fail'));
 });

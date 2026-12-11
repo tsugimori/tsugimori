@@ -38,11 +38,12 @@ function item(
   ok: boolean,
   text: { fail: string; ok: string; zhFail: string; zhOk: string },
   fix: { command?: string[]; hint: { en: string; 'zh-TW': string } },
+  missing: 'fail' | 'warn' = 'fail',
 ): CheckItem {
   return {
     id,
     title,
-    status: ok ? 'ok' : 'fail',
+    status: ok ? 'ok' : missing,
     detail: ok ? text.ok : text.fail,
     ...(!ok && {
       fix: {
@@ -60,15 +61,17 @@ function item(
         ...(!ok && { hint: fix.hint['zh-TW'] }),
       },
     },
-    ...(!ok && { capabilities: ['exec'] }),
+    // A warning must not make the backend unusable.
+    ...(!ok && missing === 'fail' && { capabilities: ['exec'] }),
   };
 }
 
 /**
  * Verifies what the installer set up for rootless Podman besides Podman
  * itself: newuidmap, passt, the service user's subordinate ID ranges, and the
- * user D-Bus socket. The system package planner adds the install command to
- * the `uidmap` and `passt` reports.
+ * user D-Bus socket. The sandbox runs and builds every container with
+ * `--network=none`, which Podman starts without pasta, so a missing passt is
+ * only a warning.
  */
 export async function installChecks(runCommand: Runner): Promise<CheckItem[]> {
   const { uid, username } = userInfo();
@@ -124,9 +127,10 @@ export async function installChecks(runCommand: Runner): Promise<CheckItem[]> {
       passt,
       {
         ok: 'passt is installed.',
-        fail: 'passt is missing, so Podman has no rootless network helper.',
+        fail: 'passt is missing. The sandbox runs without it, but Podman containers with a network cannot start.',
         zhOk: '已安裝 passt。',
-        zhFail: '找不到 passt，Podman 沒有無根權限的網路元件。',
+        zhFail:
+          '找不到 passt。沙箱不需要它也能執行，但有網路的 Podman 容器無法啟動。',
       },
       {
         hint: {
@@ -134,6 +138,7 @@ export async function installChecks(runCommand: Runner): Promise<CheckItem[]> {
           'zh-TW': '請安裝 passt。',
         },
       },
+      'warn',
     ),
     item(
       'subids',

@@ -189,7 +189,7 @@ At startup, the gateway logs each failed check as an `environment.check` event a
 | Linger for the service user                  | `install.sh`                            | `core` · Linger                                                                                     |
 | Podman                                       | `install.sh`                            | `exec/podman` · Podman, Rootless Podman                                                             |
 | `uidmap` (`shadow-utils` on dnf)             | `install.sh`                            | `exec/podman` · newuidmap                                                                           |
-| `passt`                                      | `install.sh`                            | `exec/podman` · passt                                                                               |
+| `passt`                                      | `install.sh`                            | `exec/podman` · passt (a warning, because sandbox containers have no network)                       |
 | Subordinate UID and GID ranges               | `install.sh`                            | `exec/podman` · Subordinate IDs                                                                     |
 | User D-Bus socket                            | `install.sh`                            | `exec/podman` · User D-Bus socket                                                                   |
 | Sandbox base image                           | Gateway, on first use                   | `exec/podman` · Podman base image                                                                   |
