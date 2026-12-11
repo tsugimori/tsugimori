@@ -717,6 +717,10 @@ export class SqliteStore implements Store {
   readonly #sqlite;
   readonly #path: string;
   #migrationNotes: readonly DataMigrationNote[] = [];
+  #scheduleSummaryWording?: (
+    parts: ScheduleSummaryParts,
+    endedAt: number,
+  ) => string;
   readonly #adminListeners = new Set<(event: AdminEvent) => void>();
 
   subscribeAdmin(listener: (event: AdminEvent) => void) {
@@ -1048,13 +1052,14 @@ export class SqliteStore implements Store {
                 .where(workspaceRoute)
                 .run(),
             ),
-            approvals: changed(
+            approvals: this.#keepScheduleSummaries(
               tx
                 .update(approvals)
                 .set({ status: 'cancelled', decidedAt: now })
                 .where(pendingApprovals)
-                .run(),
-            ),
+                .returning()
+                .all(),
+            ).length,
             schedules: changed(
               tx
                 .update(schedules)
@@ -6779,6 +6784,7 @@ export class SqliteStore implements Store {
           .returning()
           .get();
         if (!approval) return;
+        this.#keepScheduleSummaries([approval]);
         const continuation = approval.continuation;
         if (
           decision.status === 'approved' &&
@@ -6838,8 +6844,35 @@ export class SqliteStore implements Store {
       .where(and(eq(approvals.id, id), eq(approvals.status, 'pending')))
       .returning()
       .all();
-    for (const approval of changed) this.#publishApproval(approval);
+    for (const approval of this.#keepScheduleSummaries(changed))
+      this.#publishApproval(approval);
     return changed.length > 0;
+  }
+
+  setScheduleSummaryWording(
+    word: (parts: ScheduleSummaryParts, endedAt: number) => string,
+  ) {
+    this.#scheduleSummaryWording = word;
+  }
+
+  /**
+   * Writes the sentence of each ended schedule approval into its summary
+   * once, so later changes to the wording, locale or time zone leave it as
+   * it was. Other approvals keep their summary.
+   */
+  #keepScheduleSummaries<T extends ApprovalRecord>(ended: readonly T[]): T[] {
+    const word = this.#scheduleSummaryWording;
+    return ended.map((approval) => {
+      const parts = approval.scheduleSummary;
+      if (!word || !parts || approval.summary) return approval;
+      const summary = word(parts, approval.decidedAt ?? Date.now());
+      this.#db
+        .update(approvals)
+        .set({ summary })
+        .where(eq(approvals.id, approval.id))
+        .run();
+      return { ...approval, summary };
+    });
   }
 
   setPendingScheduleSummary(id: string, parts: ScheduleSummaryParts) {
@@ -6893,7 +6926,8 @@ export class SqliteStore implements Store {
       )
       .returning()
       .all();
-    for (const approval of changed) this.#publishApproval(approval);
+    for (const approval of this.#keepScheduleSummaries(changed))
+      this.#publishApproval(approval);
     return changed.map(({ id }) => id);
   }
 
@@ -6912,8 +6946,9 @@ export class SqliteStore implements Store {
       )
       .returning()
       .all();
-    for (const approval of changed) this.#publishApproval(approval);
-    return changed;
+    const ended = this.#keepScheduleSummaries(changed);
+    for (const approval of ended) this.#publishApproval(approval);
+    return ended;
   }
 
   expirePendingApprovals(action: string, now: number, id?: string) {
@@ -6929,8 +6964,9 @@ export class SqliteStore implements Store {
       )
       .returning()
       .all();
-    for (const approval of changed) this.#publishApproval(approval);
-    return changed;
+    const ended = this.#keepScheduleSummaries(changed);
+    for (const approval of ended) this.#publishApproval(approval);
+    return ended;
   }
 
   insertGrant(grant: StoredGrant) {

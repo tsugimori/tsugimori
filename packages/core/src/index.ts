@@ -123,6 +123,7 @@ import {
   approvalMessages,
   decidedConsoleCard,
   sandboxApprovalOptions,
+  scheduleSummaryText,
 } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
@@ -790,6 +791,15 @@ export class Gateway {
       store,
     });
     this.#redact = (text) => toolDetails.redactor()(text);
+    // An ended schedule approval keeps its sentence, with dates, as it read then.
+    store.setScheduleSummaryWording((parts, endedAt) =>
+      scheduleSummaryText(parts, {
+        absolute: true,
+        locale: this.#runtime.config.locale,
+        now: endedAt,
+        timezone: this.#runtime.config.timezone,
+      }),
+    );
     this.#jobs = new Jobs({
       locale: () => this.#runtime.config.locale,
       log,

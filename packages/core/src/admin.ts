@@ -613,22 +613,30 @@ export function adminReader({
     return { grants, unreadable };
   };
   /**
-   * What an approval asks for as the console shows it: its stored sentence, or
-   * a schedule's sentence, with the reject confirmation's wording. A pending
-   * schedule approval is worded relative to now; a decided, withdrawn or
-   * expired one as it read when it ended, so it keeps the card's words.
+   * What an approval asks for as the console shows it. A pending schedule
+   * approval is worded now, with times relative to now, and with the reject
+   * confirmation's wording; an ended one shows the sentence written when it
+   * ended. Until the sweep marks one that is past its expiry, it reads with
+   * dates as that sentence will.
    */
   const approvalSummaries = (approval: ApprovalRecord, now: number) => {
     const parts = approval.scheduleSummary;
-    if (!parts) return { summary: approval.summary ?? null };
+    const pending =
+      approval.status === 'pending' &&
+      (approval.expiresAt === null || approval.expiresAt > now);
+    if (!parts || (!pending && approval.summary))
+      return { summary: approval.summary ?? null };
     const { locale, timezone } = config();
-    const ended =
-      approval.status === 'pending'
-        ? approval.expiresAt !== null && approval.expiresAt <= now
-          ? approval.expiresAt
-          : undefined
-        : (approval.decidedAt ?? approval.expiresAt ?? undefined);
-    const options = { locale, now: ended ?? now, timezone };
+    if (!pending)
+      return {
+        summary: scheduleSummaryText(parts, {
+          absolute: true,
+          locale,
+          now: approval.expiresAt ?? now,
+          timezone,
+        }),
+      };
+    const options = { locale, now, timezone };
     return {
       summary: scheduleSummaryText(parts, options),
       confirmSummary: scheduleSummaryText(parts, { ...options, confirm: true }),
