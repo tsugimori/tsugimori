@@ -21,8 +21,9 @@ import {
 import { dateTime } from '../lib/time.ts';
 
 /**
- * The chat's details column: pending approvals, schedules, standing grants,
- * memory, agent settings, the chat and its latest tasks. The owner also
+ * The chat's details column, each section folding to its title: pending
+ * and recently decided approvals, schedules, the chat with its allowlist,
+ * agent settings, the latest tasks, then memory and standing grants. The owner also
  * decides approvals, pauses, resumes and cancels schedules, revokes grants
  * and switches the allowlist here; a viewer sees no controls.
  */
@@ -165,13 +166,13 @@ const pending = computed(() =>
 
 /*
  * Recently decided approvals, collapsed until opened. An approval the owner
- * just decided here opens the list and is marked at its top.
+ * just decided here opens the section and is marked at its top.
  */
-const recentOpen = ref(false);
+const sections = useChatSections();
 const justDecided = ref<string>();
 function decided(id: string) {
   justDecided.value = id;
-  recentOpen.value = true;
+  sections.set('done', true);
 }
 const decidedList = computed(() => {
   const list = props.conversation.recentApprovals ?? [];
@@ -275,6 +276,17 @@ function grantKind(grant: AdminStandingGrant) {
   if (grant.system) return g.system;
   return grant.scope === 'global' ? g.operatorGlobal : g.operator;
 }
+/** Notes the memory section lists: global, this chat's and every member's. */
+const memoryCount = computed(
+  () =>
+    props.details.memory.global.length +
+    props.details.memory.chat.length +
+    props.details.members.reduce((sum, { memory }) => sum + memory.length, 0),
+);
+/** Standing grants in both scopes, schedule deliveries included. */
+const grantCount = computed(() =>
+  groups.value.reduce((sum, group) => sum + group.items.length, 0),
+);
 const groups = computed(() =>
   (['global', 'chat'] as const).map((scope) => {
     const files = props.details.grants
@@ -500,13 +512,13 @@ const unreadable = computed(() =>
       {{ t.details.unreadable(unreadable) }}
     </p>
 
-    <section id="ch-pend" class="card" aria-labelledby="ch-pend-h">
-      <div class="card-head">
-        <h2 id="ch-pend-h">{{ t.pending.title }}</h2>
-        <span v-if="pending.length" class="badge tone-warn">{{
+    <ChatSection section="pend" :title="t.pending.title">
+      <template #badge
+        ><span v-if="pending.length" class="badge tone-warn chat-mini">{{
           pending.length
-        }}</span>
-      </div>
+        }}</span
+        ><span v-else class="muted">0</span></template
+      >
       <p class="chat-side-hint">
         {{ owner ? w.pending.hint : w.pending.viewerHint }}
       </p>
@@ -596,27 +608,12 @@ const unreadable = computed(() =>
         </div>
       </div>
       <p v-if="!pending.length" class="chat-side-empty">{{ t.pending.none }}</p>
-    </section>
-
-    <section id="ch-done" class="card" aria-labelledby="ch-done-h">
-      <h2 id="ch-done-h" class="chat-done-h">
-        <button
-          type="button"
-          class="chat-xp chat-done-xp"
-          :aria-expanded="recentOpen"
-          aria-controls="ch-done-list"
-          @click="recentOpen = !recentOpen"
-        >
-          <span>{{ t.decided.title(decidedList.length) }}</span>
-          <span class="grow" />
-          <ChevronDown
-            :size="12"
-            aria-hidden="true"
-            :class="{ 'chat-rot': recentOpen }"
-          />
-        </button>
-      </h2>
-      <div v-if="recentOpen" id="ch-done-list" class="chat-done-list">
+    </ChatSection>
+    <ChatSection section="done" :title="t.decided.title">
+      <template #badge
+        ><span class="muted">{{ decidedList.length }}</span></template
+      >
+      <div class="chat-done-list">
         <div
           v-for="approval in decidedList"
           :key="approval.id"
@@ -653,13 +650,11 @@ const unreadable = computed(() =>
           {{ t.decided.none }}
         </p>
       </div>
-    </section>
-
-    <section id="ch-sched" class="card" aria-labelledby="ch-sched-h">
-      <div class="card-head">
-        <h2 id="ch-sched-h">{{ t.schedules.title }}</h2>
-        <span v-if="live.length" class="small muted">{{ live.length }}</span>
-      </div>
+    </ChatSection>
+    <ChatSection section="sched" :title="t.schedules.title">
+      <template #badge
+        ><span class="muted">{{ live.length }}</span></template
+      >
       <div
         v-for="schedule in live"
         :id="'sched-' + schedule.id"
@@ -783,74 +778,152 @@ const unreadable = computed(() =>
           }}</span>
         </div>
       </div>
-    </section>
-
-    <section id="ch-grant" class="card" aria-labelledby="ch-grant-h">
-      <div class="card-head">
-        <h2 id="ch-grant-h">{{ t.grants.title }}</h2>
-        <span v-if="!owner" class="aside">{{ w.grants.viewerHint }}</span>
-      </div>
-      <div v-for="group in groups" :key="group.scope" class="chat-grant-group">
-        <span class="row chat-base">
-          <b class="small">{{ group.title }}</b>
-          <span class="small muted">{{ group.items.length }}</span>
-          <span class="grow" />
-          <span class="tiny muted">{{ group.note }}</span>
-        </span>
-        <div v-for="item in group.items" :key="item.key" class="chat-grant">
-          <span class="row chat-top">
-            <span class="grow chat-grant-name">
-              <span class="tiny muted">{{ item.kind }}</span>
-              <span class="row">
-                <span v-if="item.who" class="label">{{ item.who }}</span>
-                <span class="mono wrap-any label">{{ item.code }}</span>
-              </span>
-            </span>
-            <span class="badge chat-outline chat-mini">{{ group.tag }}</span>
-          </span>
-          <span v-if="item.items" class="small"
-            >{{ t.grants.items }}
-            <code
-              v-for="value in item.items"
-              :key="value"
-              class="chat-code fg"
-              >{{ value }}</code
-            ></span
+    </ChatSection>
+    <ChatSection section="room" :title="t.room.title">
+      <dl class="chat-sd">
+        <dt>{{ t.room.platform }}</dt>
+        <dd>{{ platformName(chat.platform) }}</dd>
+        <dt>{{ t.room.id }}</dt>
+        <dd class="row nowrap-row">
+          <span class="mono chat-ellipsis" :title="chat.chatId">{{
+            chat.chatId
+          }}</span>
+          <button
+            type="button"
+            class="chat-icon"
+            :aria-label="t.room.copyId"
+            :title="t.room.copyId"
+            @click="copyId"
           >
-          <span v-if="item.extra" class="small">{{ item.extra }}</span>
-          <span class="small muted">{{ t.grants.by(item.by) }}</span>
-          <ChatWriteError
-            v-if="item.grant && failures[grantKey(item.grant)]"
-            :failure="failures[grantKey(item.grant)]!.failure"
-            :title="failures[grantKey(item.grant)]!.title"
+            <Copy :size="13" aria-hidden="true" />
+          </button>
+        </dd>
+        <dt>{{ t.room.topic }}</dt>
+        <dd>{{ chat.threadId ?? '—' }}</dd>
+        <dt>{{ t.room.allowlist }}</dt>
+        <dd class="row chat-top nowrap-row">
+          <span class="grow">{{
+            details.allowlisted ? w.allowlist.on : w.allowlist.off
+          }}</span>
+          <button
+            v-if="owner"
+            type="button"
+            class="chat-switch"
+            role="switch"
+            :aria-checked="details.allowlisted"
+            :aria-label="w.allowlist.label"
+            :disabled="busy.allowlist"
+            @click="toggleAllowlist"
+          >
+            <span />
+          </button>
+        </dd>
+        <dt>{{ t.room.messages }}</dt>
+        <dd>{{ chat.messageCount }}</dd>
+      </dl>
+      <div v-if="failures.allowlist" class="chat-room-err">
+        <ChatWriteError
+          :failure="failures.allowlist.failure"
+          :title="w.allowlist.failed"
+        />
+      </div>
+      <div class="chat-xp-wrap">
+        <button
+          type="button"
+          class="chat-xp"
+          :aria-expanded="logOpen"
+          @click="logOpen = !logOpen"
+        >
+          <span>{{ w.allowlist.log }}</span>
+          <span class="muted">{{ details.allowlistLog.length }}</span>
+          <span class="grow" />
+          <ChevronDown
+            :size="12"
+            aria-hidden="true"
+            :class="{ 'chat-rot': logOpen }"
           />
-          <div v-if="owner && item.grant" class="chat-actions">
-            <button
-              type="button"
-              class="chat-btn bad"
-              :disabled="busy[grantKey(item.grant)]"
-              @click="revoke(item.grant)"
-            >
-              {{ w.grants.revoke }}
-            </button>
+        </button>
+        <div v-if="logOpen" class="chat-xp-body">
+          <div
+            v-for="(entry, index) in details.allowlistLog"
+            :key="index"
+            class="chat-log"
+          >
+            <span class="muted">{{ at(entry.at) }}</span>
+            <span>
+              <span
+                ><b>{{ entry.added ? w.allowlist.add : w.allowlist.remove }}</b>
+                · {{ w.allowlist.by(who(entry.by), entry.source) }}</span
+              >
+              <span class="muted">{{
+                w.allowlist.cancelled(entry.cancelledApprovals)
+              }}</span>
+            </span>
           </div>
-          <span v-if="owner && item.scheduleId" class="small muted row">
-            {{ w.grants.toSchedule }}
-            <a :href="'#sched-' + item.scheduleId">{{ w.grants.pause }}</a>
-            <a :href="'#sched-' + item.scheduleId">{{ w.grants.cancel }}</a>
-          </span>
+          <span v-if="!details.allowlistLog.length" class="small muted">{{
+            w.allowlist.none
+          }}</span>
         </div>
-        <span v-if="!group.items.length" class="small muted">{{
-          group.none
-        }}</span>
       </div>
-    </section>
-
-    <section class="card" aria-labelledby="ch-mem">
-      <div class="card-head">
-        <h2 id="ch-mem">{{ t.memorySection.title }}</h2>
-        <span class="aside">{{ t.details.readOnly }}</span>
-      </div>
+    </ChatSection>
+    <ChatSection section="agent" :title="t.agent.title">
+      <dl class="chat-sd">
+        <dt>{{ t.agent.agent }}</dt>
+        <dd>
+          <b>{{ route.agentId ?? '—' }}</b>
+          <span v-if="route.isDefault" class="muted">
+            · {{ t.agent.default }}</span
+          >
+        </dd>
+        <dt>{{ t.agent.model }}</dt>
+        <dd class="mono">{{ route.model ?? '—' }}</dd>
+        <dt>{{ t.agent.thinking }}</dt>
+        <dd>
+          {{
+            route.thinking
+              ? (t.agent.levels[route.thinking] ?? route.thinking)
+              : '—'
+          }}
+        </dd>
+        <dt>{{ t.agent.fast }}</dt>
+        <dd>{{ fast }}</dd>
+        <dt>{{ t.agent.trigger }}</dt>
+        <dd>{{ trigger }}</dd>
+      </dl>
+    </ChatSection>
+    <ChatSection section="recent" :title="t.recent.title">
+      <template #badge
+        ><span class="muted">{{ recent.length }}</span></template
+      >
+      <template #aside
+        ><NuxtLink :to="chatTasksHref(chat)" class="aside">{{
+          t.recent.all
+        }}</NuxtLink></template
+      >
+      <NuxtLink
+        v-for="item in recent"
+        :key="item.task.id"
+        :to="taskHref(item.task.id)"
+        class="chat-recent"
+      >
+        <StatusBadge
+          :text="m.chat.taskStatus[item.state] ?? item.task.status"
+          :tone="taskTone(item.state)"
+        />
+        <span class="chat-room-preview grow">{{ item.text }}</span>
+        <span class="small muted nowrap">{{ at(item.task.createdAt) }}</span>
+      </NuxtLink>
+      <p v-if="!recent.length" class="chat-side-empty">{{ t.recent.none }}</p>
+    </ChatSection>
+    <ChatSection section="mem" :title="t.memorySection.title">
+      <template #badge
+        ><span class="muted">{{
+          m.chat.memory.count(memoryCount)
+        }}</span></template
+      >
+      <template #aside
+        ><span class="aside">{{ t.details.readOnly }}</span></template
+      >
       <div class="chat-mem">
         <span class="row chat-base">
           <b class="small">{{ t.memorySection.global }}</b>
@@ -944,149 +1017,78 @@ const unreadable = computed(() =>
         }}</span>
       </div>
       <p class="chat-side-note">{{ t.memorySection.note }}</p>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>{{ t.agent.title }}</h2>
-      </div>
-      <dl class="chat-sd">
-        <dt>{{ t.agent.agent }}</dt>
-        <dd>
-          <b>{{ route.agentId ?? '—' }}</b>
-          <span v-if="route.isDefault" class="muted">
-            · {{ t.agent.default }}</span
-          >
-        </dd>
-        <dt>{{ t.agent.model }}</dt>
-        <dd class="mono">{{ route.model ?? '—' }}</dd>
-        <dt>{{ t.agent.thinking }}</dt>
-        <dd>
-          {{
-            route.thinking
-              ? (t.agent.levels[route.thinking] ?? route.thinking)
-              : '—'
-          }}
-        </dd>
-        <dt>{{ t.agent.fast }}</dt>
-        <dd>{{ fast }}</dd>
-        <dt>{{ t.agent.trigger }}</dt>
-        <dd>{{ trigger }}</dd>
-      </dl>
-    </section>
-
-    <section id="ch-room" class="card">
-      <div class="card-head">
-        <h2>{{ t.room.title }}</h2>
-      </div>
-      <dl class="chat-sd">
-        <dt>{{ t.room.platform }}</dt>
-        <dd>{{ platformName(chat.platform) }}</dd>
-        <dt>{{ t.room.id }}</dt>
-        <dd class="row nowrap-row">
-          <span class="mono chat-ellipsis" :title="chat.chatId">{{
-            chat.chatId
-          }}</span>
-          <button
-            type="button"
-            class="chat-icon"
-            :aria-label="t.room.copyId"
-            :title="t.room.copyId"
-            @click="copyId"
-          >
-            <Copy :size="13" aria-hidden="true" />
-          </button>
-        </dd>
-        <dt>{{ t.room.topic }}</dt>
-        <dd>{{ chat.threadId ?? '—' }}</dd>
-        <dt>{{ t.room.allowlist }}</dt>
-        <dd class="row chat-top nowrap-row">
-          <span class="grow">{{
-            details.allowlisted ? w.allowlist.on : w.allowlist.off
-          }}</span>
-          <button
-            v-if="owner"
-            type="button"
-            class="chat-switch"
-            role="switch"
-            :aria-checked="details.allowlisted"
-            :aria-label="w.allowlist.label"
-            :disabled="busy.allowlist"
-            @click="toggleAllowlist"
-          >
-            <span />
-          </button>
-        </dd>
-        <dt>{{ t.room.messages }}</dt>
-        <dd>{{ chat.messageCount }}</dd>
-      </dl>
-      <div v-if="failures.allowlist" class="chat-room-err">
-        <ChatWriteError
-          :failure="failures.allowlist.failure"
-          :title="w.allowlist.failed"
-        />
-      </div>
-      <div class="chat-xp-wrap">
-        <button
-          type="button"
-          class="chat-xp"
-          :aria-expanded="logOpen"
-          @click="logOpen = !logOpen"
-        >
-          <span>{{ w.allowlist.log }}</span>
-          <span class="muted">{{ details.allowlistLog.length }}</span>
-          <span class="grow" />
-          <ChevronDown
-            :size="12"
-            aria-hidden="true"
-            :class="{ 'chat-rot': logOpen }"
-          />
-        </button>
-        <div v-if="logOpen" class="chat-xp-body">
-          <div
-            v-for="(entry, index) in details.allowlistLog"
-            :key="index"
-            class="chat-log"
-          >
-            <span class="muted">{{ at(entry.at) }}</span>
-            <span>
-              <span
-                ><b>{{ entry.added ? w.allowlist.add : w.allowlist.remove }}</b>
-                · {{ w.allowlist.by(who(entry.by), entry.source) }}</span
-              >
-              <span class="muted">{{
-                w.allowlist.cancelled(entry.cancelledApprovals)
-              }}</span>
-            </span>
-          </div>
-          <span v-if="!details.allowlistLog.length" class="small muted">{{
-            w.allowlist.none
-          }}</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>{{ t.recent.title }}</h2>
-        <NuxtLink :to="chatTasksHref(chat)" class="aside">{{
-          t.recent.all
-        }}</NuxtLink>
-      </div>
-      <NuxtLink
-        v-for="item in recent"
-        :key="item.task.id"
-        :to="taskHref(item.task.id)"
-        class="chat-recent"
+    </ChatSection>
+    <ChatSection section="grant" :title="t.grants.title">
+      <template #badge
+        ><span class="muted">{{ grantCount }}</span></template
       >
-        <StatusBadge
-          :text="m.chat.taskStatus[item.state] ?? item.task.status"
-          :tone="taskTone(item.state)"
-        />
-        <span class="chat-room-preview grow">{{ item.text }}</span>
-        <span class="small muted nowrap">{{ at(item.task.createdAt) }}</span>
-      </NuxtLink>
-      <p v-if="!recent.length" class="chat-side-empty">{{ t.recent.none }}</p>
-    </section>
+      <template #aside
+        ><span v-if="!owner" class="aside">{{
+          w.grants.viewerHint
+        }}</span></template
+      >
+      <div v-for="group in groups" :key="group.scope" class="chat-grant-group">
+        <span class="row chat-base">
+          <b class="small">{{ group.title }}</b>
+          <span class="small muted">{{ group.items.length }}</span>
+          <span class="grow" />
+          <span class="tiny muted">{{ group.note }}</span>
+        </span>
+        <div v-for="item in group.items" :key="item.key" class="chat-grant">
+          <span class="row chat-top">
+            <span class="grow chat-grant-name">
+              <span class="tiny muted">{{ item.kind }}</span>
+              <span class="row">
+                <span v-if="item.who" class="label">{{ item.who }}</span>
+                <span class="mono wrap-any label">{{ item.code }}</span>
+              </span>
+            </span>
+            <span class="badge chat-outline chat-mini">{{ group.tag }}</span>
+          </span>
+          <span v-if="item.items" class="small"
+            >{{ t.grants.items }}
+            <code
+              v-for="value in item.items"
+              :key="value"
+              class="chat-code fg"
+              >{{ value }}</code
+            ></span
+          >
+          <span v-if="item.extra" class="small">{{ item.extra }}</span>
+          <span class="small muted">{{ t.grants.by(item.by) }}</span>
+          <ChatWriteError
+            v-if="item.grant && failures[grantKey(item.grant)]"
+            :failure="failures[grantKey(item.grant)]!.failure"
+            :title="failures[grantKey(item.grant)]!.title"
+          />
+          <div v-if="owner && item.grant" class="chat-actions">
+            <button
+              type="button"
+              class="chat-btn bad"
+              :disabled="busy[grantKey(item.grant)]"
+              @click="revoke(item.grant)"
+            >
+              {{ w.grants.revoke }}
+            </button>
+          </div>
+          <span v-if="owner && item.scheduleId" class="small muted row">
+            {{ w.grants.toSchedule }}
+            <a
+              :href="'#sched-' + item.scheduleId"
+              @click="sections.set('sched', true)"
+              >{{ w.grants.pause }}</a
+            >
+            <a
+              :href="'#sched-' + item.scheduleId"
+              @click="sections.set('sched', true)"
+              >{{ w.grants.cancel }}</a
+            >
+          </span>
+        </div>
+        <span v-if="!group.items.length" class="small muted">{{
+          group.none
+        }}</span>
+      </div>
+    </ChatSection>
   </div>
 </template>
