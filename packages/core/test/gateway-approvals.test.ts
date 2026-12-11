@@ -667,6 +667,11 @@ test(
     const f = await sandboxFixture(t);
     const cards = () => f.platform.sent.filter(({ approval }) => approval);
     const once = await f.openSequence('once', ['a.example', 'b.example']);
+    // The console summarizes a sandbox request by the reason the agent gave.
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, once.messageId)?.summary,
+      'Download the requested file',
+    );
     assert.deepEqual(
       once.buttons?.map(({ label }) => label),
       [

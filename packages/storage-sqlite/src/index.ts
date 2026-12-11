@@ -6093,22 +6093,20 @@ export class SqliteStore implements Store {
         .run();
       if (!sessionId || mode === 'ephemeral') return;
       // A resumed or forked session continues the turns of the session it
-      // came from; without a recorded earlier turn the number is unknown.
+      // came from. Without a recorded earlier turn, such as for a session
+      // older than turn numbers, the chat's earlier task records of those
+      // sessions are counted once; later turns follow the recorded number.
+      const sessions = [sessionId, previousSessionId].filter(
+        (id): id is string => id !== undefined,
+      );
       const previous =
         mode === 'new'
           ? 0
-          : tx
+          : (tx
               .select({ turn: max(taskTurns.turn) })
               .from(taskTurns)
-              .where(
-                inArray(
-                  taskTurns.sessionId,
-                  [sessionId, previousSessionId].filter(
-                    (id): id is string => id !== undefined,
-                  ),
-                ),
-              )
-              .get()?.turn;
+              .where(inArray(taskTurns.sessionId, sessions))
+              .get()?.turn ?? this.#sessionTaskCount(tx, task, sessions));
       if (previous == null) return;
       tx.insert(taskTurns)
         .values({ taskId, sessionId, turn: previous + 1 })
@@ -6116,6 +6114,39 @@ export class SqliteStore implements Store {
         .run();
     });
     this.#publishTask(task);
+  }
+
+  /**
+   * How many earlier tasks of the task's chat ran in one of the sessions, by
+   * their stored records; undefined when none did, so the number is unknown.
+   */
+  #sessionTaskCount(
+    tx: Transaction,
+    task: TaskRecord,
+    sessions: readonly string[],
+  ) {
+    let count = 0;
+    for (const { refs } of tx
+      .select({ refs: taskRecords.refs })
+      .from(taskRecords)
+      .innerJoin(tasks, eq(tasks.id, taskRecords.taskId))
+      .where(
+        and(
+          chatScope(tasks, task),
+          lt(tasks.createdAt, task.createdAt),
+          ne(tasks.id, task.id),
+        ),
+      )
+      .all()) {
+      const { session } = decodeRecord<TaskExecution['refs']>(refs);
+      if (
+        session.mode !== 'ephemeral' &&
+        session.sessionId !== undefined &&
+        sessions.includes(session.sessionId)
+      )
+        count += 1;
+    }
+    return count || undefined;
   }
 
   taskTurn(taskId: string) {

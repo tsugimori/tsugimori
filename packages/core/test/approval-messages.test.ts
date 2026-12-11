@@ -193,3 +193,30 @@ test('an approval summary is its description on one line, or a schedule’s time
   assert.match(scheduled('en', true), / in Another chat: /);
   assert.doesNotMatch(scheduled('en', true), /Family/);
 });
+
+test('a request without a description is summarized by the reason its arguments give', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const summary = (description: string | undefined, reason: unknown) =>
+    approvalSummary({
+      chat,
+      locale: 'zh-TW',
+      reason,
+      request: {
+        action: 'exec.request',
+        resource: { type: 'global' },
+        ...(description && { description }),
+      },
+      store,
+      workspace: '/workspace',
+    });
+  assert.equal(
+    summary(undefined, '測試\n  連到 example.com'),
+    '測試 連到 example.com',
+  );
+  // A description wins, and a missing or empty reason keeps no summary.
+  assert.equal(summary('apt install podman', 'why'), 'apt install podman');
+  assert.equal(summary(undefined, undefined), undefined);
+  assert.equal(summary(undefined, '  '), undefined);
+  assert.equal(summary(undefined, 42), undefined);
+});
