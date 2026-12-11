@@ -348,26 +348,6 @@
   .chats-error {
     padding: 16px 14px 8px;
   }
-  .chats-error .notice {
-    flex-wrap: wrap;
-  }
-  .notice.bad.chats-error-box {
-    gap: 8px 12px;
-    align-items: flex-start;
-    color: var(--fg);
-  }
-  .chats-error-box > svg {
-    flex: none;
-    margin-top: 1px;
-    color: var(--bad);
-  }
-  .chats-error-text {
-    display: flex;
-    flex: 1 1 300px;
-    min-width: 0;
-    flex-direction: column;
-    gap: 4px;
-  }
 
   /* The design's loading skeleton of one chat. */
   .chats-sk-head,

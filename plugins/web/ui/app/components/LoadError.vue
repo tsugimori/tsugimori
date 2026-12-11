@@ -6,9 +6,15 @@ import type { ApiError } from '../lib/api.ts';
 import { stamp } from '../lib/format.ts';
 import { zoneName } from '../lib/time.ts';
 
-/** A failed load on the #103 pages: what failed, its details, retry and copy. */
+/**
+ * A failed load, the one error box of the console outside /develop (the #103
+ * Overview error state): title, message, collapsible technical details open by
+ * default, retry and copy.
+ */
 const props = defineProps<{
   error: ApiError;
+  /** Replaces the generic title, such as naming the chat that failed. */
+  title?: string;
   /** Replaces the message for the error key, such as an explained bad filter. */
   message?: string;
 }>();
@@ -40,7 +46,7 @@ async function copy() {
   <div class="alert" role="alert">
     <CircleAlert :size="18" aria-hidden="true" />
     <div class="body">
-      <div class="title">{{ m.error.title }}</div>
+      <div class="title">{{ title ?? m.error.title }}</div>
       <div>{{ text }}</div>
       <div>
         <button

@@ -68,7 +68,7 @@ function took(row: AdminTaskSummary) {
       <span class="grow" />
       <NuxtLink :to="chatTasksHref(chat)">{{ m.chat.tasks.filter }}</NuxtLink>
     </div>
-    <ErrorPanel
+    <LoadError
       v-if="page.error.value && !page.data.value"
       :error="page.error.value"
       @retry="page.refresh()"
