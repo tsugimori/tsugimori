@@ -698,6 +698,17 @@ function saveUser(
   }
 }
 
+type TaskTraceStats = {
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
+  contextTokens: number | null;
+  error: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  silent: number | null;
+  toolSpans: number;
+};
+
 export class SqliteStore implements Store {
   readonly #db;
   readonly #sqlite;
@@ -2396,16 +2407,6 @@ export class SqliteStore implements Store {
           : sql`${creationKey} < (${cursor.createdAt}, ${cursor.id})`
       : undefined;
     const order = sort === 'oldest' ? asc : desc;
-    const traceTask = sql`json_extract(${traceSpans.attrs}, '$.taskId') = ${tasks.id}`;
-    const usageSpans = sql`${traceTask} and ${traceSpans.name} = 'agent.usage'
-      and json_extract(${traceSpans.attrs}, '$.purpose') is null`;
-    const numericUsage = (path: string) =>
-      sql`json_type(${traceSpans.attrs}, ${path}) in ('integer', 'real')`;
-    const usage = (path: string) =>
-      sql<number | null>`(
-        select sum(json_extract(${traceSpans.attrs}, ${path}))
-        from ${traceSpans} where ${usageSpans} and ${numericUsage(path)}
-      )`.mapWith(Number);
     const rows = this.#db
       .select({
         id: tasks.id,
@@ -2430,38 +2431,9 @@ export class SqliteStore implements Store {
               and ${triggerDecisions.reason} <> 'duplicate'
             order by ${triggerDecisions.id} desc limit 1)
         )`,
-        toolCount: sql<number>`(
+        toolCalls: sql<number>`(
           select count(*) from ${toolCalls} where ${toolCalls.taskId} = ${tasks.id}
-        ) + (
-          select count(*) from ${traceSpans} where ${traceTask}
-            and ${traceSpans.name} in ('agent.tool', 'tool.run')
-            and json_type(${traceSpans.attrs}, '$.name') = 'text'
-            and not exists (
-              select 1 from ${toolCalls} where ${toolCalls.taskId} = ${tasks.id}
-                and ${toolCalls.seq} = json_extract(${traceSpans.attrs}, '$.toolCallSeq')
-            )
         )`.mapWith(Number),
-        inputTokens: usage('$.inputTokens'),
-        outputTokens: usage('$.outputTokens'),
-        cachedInputTokens: usage('$.cachedInputTokens'),
-        cacheWriteTokens: usage('$.cacheWriteTokens'),
-        contextTokens: sql<number | null>`(
-          select json_extract(${traceSpans.attrs}, '$.contextTokens')
-          from ${traceSpans} where ${usageSpans} and ${numericUsage('$.contextTokens')}
-          order by ${traceSpans.startedAt} desc, ${traceSpans.id} desc limit 1
-        )`.mapWith(Number),
-        error: sql<string | null>`(
-          select substr(json_extract(${traceSpans.attrs}, '$.error'), 1, 241)
-          from ${traceSpans} where ${traceTask} and ${traceSpans.name} = 'task.failed'
-          and json_type(${traceSpans.attrs}, '$.error') = 'text'
-          order by ${traceSpans.startedAt} desc, ${traceSpans.id} desc limit 1
-        )`,
-        silent: sql<number>`${tasks.status} = 'completed' and exists (
-          select 1 from ${traceSpans} where ${traceTask}
-            and ${traceSpans.name} = 'outbound.silent'
-            and json_extract(${traceSpans.attrs}, '$.reply') = 'silent'
-            and not coalesce(json_extract(${traceSpans.attrs}, '$.fallback'), 0)
-        )`,
       })
       .from(tasks)
       .leftJoin(
@@ -2512,15 +2484,88 @@ export class SqliteStore implements Store {
         ? [...flat].slice(0, 240).join('').trimEnd() + '…'
         : flat;
     }
-    return rows.map((row) => ({
-      ...row,
-      chatKey: JSON.stringify([row.adapterId, row.chatId]),
-      chatTitle: row.chatTitle || row.chatId,
-      platform: platforms.get(row.adapterId) ?? row.adapterId,
-      error: excerpt(row.error),
-      triggerText: excerpt(row.triggerText),
-      silent: Boolean(row.silent),
-    }));
+    const stats = this.#taskTraceStats(rows.map(({ id }) => id));
+    return rows.map(({ toolCalls, ...row }) => {
+      const trace = stats.get(row.id);
+      return {
+        ...row,
+        chatTitle: row.chatTitle || row.chatId,
+        triggerText: excerpt(row.triggerText),
+        toolCount: toolCalls + (trace?.toolSpans ?? 0),
+        inputTokens: trace?.inputTokens ?? null,
+        outputTokens: trace?.outputTokens ?? null,
+        cachedInputTokens: trace?.cachedInputTokens ?? null,
+        cacheWriteTokens: trace?.cacheWriteTokens ?? null,
+        contextTokens: trace?.contextTokens ?? null,
+        error: excerpt(trace?.error ?? null),
+        silent: row.status === 'completed' && Boolean(trace?.silent),
+        chatKey: JSON.stringify([row.adapterId, row.chatId]),
+        platform: platforms.get(row.adapterId) ?? row.adapterId,
+      };
+    });
+  }
+
+  /**
+   * Trace statistics for one page of tasks, in one query.
+   *
+   * The task ids are bound values, so `json_extract(attrs, '$.taskId') in (...)`
+   * uses `trace_spans_task_started`. A correlated `= tasks.id` does not: the
+   * TEXT affinity of `tasks.id` applies to the comparison, which the
+   * expression index cannot serve, so every task scanned all of trace_spans.
+   */
+  #taskTraceStats(ids: readonly string[]) {
+    const stats = new Map<string, TaskTraceStats>();
+    if (ids.length === 0) return stats;
+    const { attrs, id, name, startedAt } = traceSpans;
+    const usage = sql`${name} = 'agent.usage' and json_extract(${attrs}, '$.purpose') is null`;
+    const numeric = (path: string) =>
+      sql`json_type(${attrs}, ${path}) in ('integer', 'real')`;
+    const context = sql`${usage} and ${numeric('$.contextTokens')}`;
+    const failure = sql`${name} = 'task.failed' and json_type(${attrs}, '$.error') = 'text'`;
+    const latest = sql`order by ${startedAt} desc, ${id} desc`;
+    const total = (path: string) =>
+      sql`sum(json_extract(attrs, ${path})) filter (where is_usage and json_type(attrs, ${path}) in ('integer', 'real'))`;
+    // A page holds at most 101 ids, far below SQLite's limit on bound parameters.
+    const rows = this.#db.all(sql`
+        select span_task as taskId,
+          count(*) filter (where name in ('agent.tool', 'tool.run')
+            and json_type(attrs, '$.name') = 'text'
+            and not exists (
+              select 1 from ${toolCalls} where ${toolCalls.taskId} = span_task
+                and ${toolCalls.seq} = json_extract(attrs, '$.toolCallSeq')
+            )) as toolSpans,
+          ${total('$.inputTokens')} as inputTokens,
+          ${total('$.outputTokens')} as outputTokens,
+          ${total('$.cachedInputTokens')} as cachedInputTokens,
+          ${total('$.cacheWriteTokens')} as cacheWriteTokens,
+          max(json_extract(attrs, '$.contextTokens'))
+            filter (where is_context and context_rank = 1) as contextTokens,
+          max(substr(json_extract(attrs, '$.error'), 1, 241))
+            filter (where is_failure and failure_rank = 1) as error,
+          max(name = 'outbound.silent'
+            and json_extract(attrs, '$.reply') = 'silent'
+            and not coalesce(json_extract(attrs, '$.fallback'), 0)) as silent
+        from (
+          select json_extract(${attrs}, '$.taskId') as span_task,
+            ${name} as name, ${attrs} as attrs,
+            ${usage} as is_usage,
+            ${context} as is_context,
+            ${failure} as is_failure,
+            row_number() over (
+              partition by json_extract(${attrs}, '$.taskId'), ${context} ${latest}
+            ) as context_rank,
+            row_number() over (
+              partition by json_extract(${attrs}, '$.taskId'), ${failure} ${latest}
+            ) as failure_rank
+          from ${traceSpans}
+          where json_extract(${attrs}, '$.taskId') in ${ids}
+            and ${name} in ('agent.usage', 'agent.tool', 'tool.run', 'task.failed', 'outbound.silent')
+        )
+        group by span_task
+      `);
+    for (const row of rows as ({ taskId: string } & TaskTraceStats)[])
+      stats.set(row.taskId, row);
+    return stats;
   }
 
   adminChatTasks(
