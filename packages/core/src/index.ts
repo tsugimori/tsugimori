@@ -119,6 +119,7 @@ import {
   approvalButtons,
   approvalDecisionText,
   approvalMessages,
+  decidedConsoleCard,
   sandboxApprovalOptions,
 } from './approval-messages.ts';
 import { BackgroundMemory } from './background-memory.ts';
@@ -4510,8 +4511,7 @@ export class Gateway {
     if (!result || !('record' in result)) return state();
     const { promptMessageId, promptFormat } = result.record;
     const address = store.deliveryAddress(result.record);
-    // A card only the console shows has no platform message to edit.
-    if (address && promptMessageId && !isConsoleMessage(promptMessageId))
+    if (address && promptMessageId)
       await this.#approvalFeedback(
         adapter,
         result.record,
@@ -6275,6 +6275,38 @@ export class Gateway {
     }
   }
 
+  /**
+   * Marks a decided card that only the console shows as decided in its stored
+   * text, keeping the pending text as an edit.
+   */
+  #consoleCardFeedback(
+    chat: ChatRef,
+    messageId: string,
+    decision: ApprovalFeedback['decision'],
+  ) {
+    const { store } = this.#deps;
+    const { locale, timezone } = this.#runtime.config;
+    const card = decision && store.getMessage(chat, messageId, '', false);
+    if (!card) return;
+    const record = store.findApprovalByPrompt(chat, messageId);
+    const userId = decision === 'expired' ? undefined : record?.decidedBy;
+    const by =
+      userId &&
+      (store.getUserDisplay({ adapterId: chat.adapterId, userId }) ?? userId);
+    const { format } = new Intl.DateTimeFormat('sv-SE', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZone: timezone,
+    });
+    store.reviseMessageText(
+      card.seq,
+      decidedConsoleCard(locale, card.text, decision, {
+        at: format(record?.decidedAt ?? this.#now()),
+        ...(by && { by }),
+      }),
+    );
+  }
+
   async #approvalFeedback(
     adapter: PlatformAdapter,
     chat: ChatRef,
@@ -6298,6 +6330,11 @@ export class Gateway {
     } = {},
   ) {
     const { locale } = this.#runtime.config;
+    // A card only the console shows has no platform message to edit.
+    if (isConsoleMessage(feedback.messageId)) {
+      this.#consoleCardFeedback(chat, feedback.messageId, feedback.decision);
+      return;
+    }
     const m = systemMessages(locale).sandbox;
     const decisionText =
       sandboxGrant === 'failed'

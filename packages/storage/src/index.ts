@@ -1576,6 +1576,11 @@ export interface Store {
   reportedTickets(ref: ChatRef, userId: string, limit: number): TicketRecord[];
   resolveChat(ref: ChatRef): ChatRef;
   /**
+   * Replaces a stored message's text, keeping the previous text as an edit;
+   * false when there is no such message or the text is unchanged.
+   */
+  reviseMessageText(seq: number, text: string): boolean;
+  /**
    * Older messages entered a conversation: drop its stored session and the
    * summary that covers `seq`, so the next turn loads them from history.
    */

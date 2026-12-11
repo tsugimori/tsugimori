@@ -6,6 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
+import { approvalMessages } from '../src/approval-messages.ts';
 import {
   adapterId,
   chat,
@@ -476,4 +477,59 @@ test('send.message in an ordinary turn still replies to the message', async (t) 
   const first = f.platform.sent.find(({ text }) => text === 'One moment.');
   assert.equal(first?.replyTo, 'ask');
   assert.ok(f.platform.sent.some(({ text }) => text === 'Done.'));
+});
+
+test('deciding the card of a console member command marks the console card decided; platform cards are edited as before', async (t) => {
+  const f = await fixture(t, scheduling);
+  await f.platform.emit(inbound('allow', '/allowlist add', group));
+  await f.platform.emit(inbound('hello', 'hi all', member));
+  await f.gateway.idle();
+  const cards = () =>
+    f.gateway.admin
+      .chat(chat)!
+      .messages.filter(
+        ({ direction, messageId }) =>
+          direction === 'outbound' &&
+          Boolean(messageId?.startsWith('console-')),
+      );
+  for (const [decision, status] of [
+    ['approve', 'approved'],
+    ['deny', 'denied'],
+  ] as const) {
+    const before = cards().length;
+    await f.gateway.chatWrites.commandAs({
+      ...chat,
+      userId: 'creator',
+      text: 'new schedule',
+    });
+    await until(t, () => f.store.listPendingApprovals(chat).length === 1);
+    const [approval] = f.store.listPendingApprovals(chat);
+    assert.match(approval!.promptMessageId ?? '', /^console-/);
+    const card = f.store.getMessage(chat, approval!.promptMessageId!)!;
+    const pending = card.text;
+    assert.ok(pending.includes(approvalMessages('en').reply));
+    assert.deepEqual(
+      await f.gateway.chatWrites.decideApproval({ id: approval!.id, decision }),
+      { ok: true },
+    );
+    await f.gateway.idle();
+    assert.equal(f.store.getApproval(approval!.id)?.status, status);
+    const decided = f.store.messageBySeq(card.seq)!;
+    assert.ok(!decided.text.includes(approvalMessages('en').reply));
+    assert.match(
+      decided.text,
+      new RegExp(
+        `\\n\\n${approvalMessages('en').decisions[decision]} · owner · \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$`,
+      ),
+    );
+    assert.equal(decided.revision, (card.revision ?? 0) + 1);
+    // Nothing tries to edit a platform message for a console-only card.
+    assert.equal(
+      f.platform.feedback.some(
+        ({ messageId }) => messageId === approval!.promptMessageId,
+      ),
+      false,
+    );
+    assert.ok(cards().length > before);
+  }
 });

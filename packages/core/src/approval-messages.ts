@@ -401,6 +401,40 @@ export function approvalDecisionText(
   };
 }
 
+/**
+ * A decided card that only the admin console shows, as the console keeps it:
+ * the card without the reply instruction meant for a platform without
+ * buttons, then the result, who decided it (absent for an expiry) and when.
+ */
+export function decidedConsoleCard(
+  locale: Config['locale'],
+  prompt: string,
+  decision: NonNullable<ApprovalFeedback['decision']>,
+  decided: { at: string; by?: string },
+) {
+  const hints = new Set(
+    (['en', 'zh-TW'] as const).flatMap((each) => {
+      const { sandbox } = systemMessages(each);
+      return [
+        approvalMessages(each).reply,
+        sandbox.reply,
+        sandbox.packages.reply,
+      ];
+    }),
+  );
+  const card = prompt
+    .split('\n')
+    .filter((line) => !hints.has(line))
+    .join('\n')
+    .trimEnd();
+  const line = [
+    approvalMessages(locale).decisions[decision],
+    ...(decided.by ? [decided.by] : []),
+    decided.at,
+  ].join(' · ');
+  return card ? `${card}\n\n${line}` : line;
+}
+
 export function sandboxApprovalOptions(
   review: NonNullable<ReturnType<typeof sandboxReview>>,
   owner = true,

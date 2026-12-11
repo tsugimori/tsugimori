@@ -476,3 +476,22 @@ test('a ticket work chat links to its ticket, a platform chat to its chat page',
     '/chats/telegram/-100%2F1',
   );
 });
+
+test('removing a chat from the allowlist always states the cancelled approvals', () => {
+  assert.equal(
+    catalogs['zh-TW'].chat.write.allowlist.removed(0),
+    '已移出白名單，取消了 0 筆待核准',
+  );
+  assert.equal(
+    catalogs['zh-TW'].chat.write.allowlist.removed(2),
+    '已移出白名單，取消了 2 筆待核准',
+  );
+  assert.equal(
+    catalogs.en.chat.write.allowlist.removed(0),
+    'Removed from the allowlist; 0 pending approvals cancelled',
+  );
+  assert.equal(
+    catalogs.en.chat.write.allowlist.removed(1),
+    'Removed from the allowlist; 1 pending approval cancelled',
+  );
+});
