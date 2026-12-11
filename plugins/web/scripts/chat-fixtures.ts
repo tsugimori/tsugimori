@@ -954,6 +954,7 @@ export function chatFixtures(now: number) {
       chat: room,
       messages: room === office ? officeMessages : [],
       tasks: [],
+      taskCount: 0,
       approvals: [],
       schedules: [],
     };

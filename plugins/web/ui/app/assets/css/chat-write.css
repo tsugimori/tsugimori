@@ -377,4 +377,8 @@
     line-height: 18px;
     font-weight: 500;
   }
+  .chat-pend-summary {
+    font-size: 13px;
+    line-height: 20px;
+  }
 }

@@ -606,3 +606,22 @@ test('a console command follows its task to the reply', () => {
     'replied',
   );
 });
+
+test('the reject confirm states the stored request summary, else ends the sentence', () => {
+  const p = catalogs['zh-TW'].chat.write.pending;
+  assert.equal(
+    p.confirmBody(
+      '爸爸',
+      'schedule.create',
+      '排程提醒',
+      '家庭群組',
+      '今晚 18:30 提醒大家出門',
+    ),
+    '爸爸在「家庭群組」申請 schedule.create（排程提醒）：今晚 18:30 提醒大家出門',
+  );
+  assert.equal(
+    p.confirmBody('爸爸', 'schedule.create', null, '家庭群組', null),
+    '爸爸在「家庭群組」申請 schedule.create。',
+  );
+  assert.equal(catalogs['zh-TW'].chat.tasks.more(49), '顯示更多（還有 49 個）');
+});

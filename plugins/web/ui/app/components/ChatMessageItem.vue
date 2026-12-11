@@ -134,6 +134,10 @@ const expanded = ref(false);
 const result = computed(() => resultLine(props.message));
 const memoryOpen = ref(false);
 const trigger = computed(() => props.message.trigger);
+/** Decisions before the current one, such as the skip a re-trigger answered. */
+const earlierTriggers = computed(() =>
+  (props.message.triggers ?? []).slice(0, -1),
+);
 const rawOpen = ref(false);
 const raw = shallowRef<{ error?: string; text?: string }>();
 
@@ -252,6 +256,22 @@ async function toggleRaw() {
         >
           {{ expanded ? m.chat.collapse : m.chat.expand(lines) }}
         </button>
+      </div>
+      <div
+        v-for="(earlier, index) in earlierTriggers"
+        :key="index"
+        class="chat-msg-tags"
+      >
+        <span
+          class="badge"
+          :class="earlier.triggered ? 'tone-primary' : 'tone-neutral'"
+        >
+          <Zap v-if="earlier.triggered" :size="12" aria-hidden="true" />
+          <Slash v-else :size="12" aria-hidden="true" />
+          {{ earlier.triggered ? m.chat.triggered : m.chat.skipped }} ·
+          {{ m.chat.reason[earlier.reason] ?? earlier.reason }}
+        </span>
+        <code class="chat-code">{{ earlier.reason }}</code>
       </div>
       <div class="chat-msg-tags">
         <template v-if="trigger">

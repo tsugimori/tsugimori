@@ -443,7 +443,10 @@ function openPending() {
               :aria-selected="tab === 'tasks'"
               @click="tab = 'tasks'"
             >
-              {{ t.tabs.tasks }}
+              {{ t.tabs.tasks
+              }}<span class="n">{{
+                error ? '—' : (data?.taskCount ?? '')
+              }}</span>
             </button>
           </div>
 
@@ -608,6 +611,7 @@ function openPending() {
           <ChatTasksTab
             v-else-if="tab === 'tasks' && selected"
             :chat="selected"
+            :total="data?.taskCount"
           />
         </template>
       </section>

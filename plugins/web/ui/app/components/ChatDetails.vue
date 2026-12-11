@@ -131,6 +131,7 @@ function reject(approval: Approval) {
           approval.action,
           approval.actionLabel,
           chat.value.title ?? chat.value.chatId,
+          approval.summary,
         ),
       },
       {
@@ -520,6 +521,9 @@ const unreadable = computed(() =>
             approval.actionLabel
           }}</span>
         </span>
+        <span v-if="approval.summary" class="chat-pend-summary">{{
+          approval.summary
+        }}</span>
         <span v-if="fromRetrigger(approval)" class="chat-note-box">{{
           w.pending.retrigger(requesterName(approval))
         }}</span>
