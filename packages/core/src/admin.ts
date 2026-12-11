@@ -758,7 +758,17 @@ export function adminReader({
     },
     chats: () => {
       const now = Date.now();
-      return store.listPlatformChats().map((chat) => chatDetails(chat, now));
+      // Sorted by the same `lastActivity` the list shows, newest first, across
+      // platforms; chats without activity go last.
+      return store
+        .listPlatformChats()
+        .map((chat) => chatDetails(chat, now))
+        .sort(
+          (a, b) =>
+            (b.lastActivity ?? 0) - (a.lastActivity ?? 0) ||
+            a.adapterId.localeCompare(b.adapterId) ||
+            a.chatId.localeCompare(b.chatId),
+        );
     },
     pendingApprovals: (now) => store.countPendingApprovals(now),
     overview: (now, agentId) => {

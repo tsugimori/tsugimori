@@ -836,6 +836,7 @@ export interface AdminReader {
   approvals(recentLimit?: number): AdminApprovals;
   chat(ref: ChatRef, before?: number): AdminConversation | undefined;
   chatDetails(ref: ChatRef): Promise<AdminChatDetails | undefined>;
+  /** Platform chats, newest `lastActivity` first across platforms. */
   chats(): readonly AdminChat[];
   globalMemory(): Promise<readonly string[]>;
   messageRaw(ref: ChatRef, seq: number): unknown;
