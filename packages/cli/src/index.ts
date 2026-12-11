@@ -73,7 +73,7 @@ import {
 import { formatSpeedReport } from './speed-report.ts';
 
 const usage =
-  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | speed-report [dir] [--days <n>] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes] | runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>]';
+  'Usage: tsugimori init [dir] | start [dir] | pair [dir] --adapter <id> | previews [dir] | doctor [dir] [--json] | prompt-report [dir] [--json] | speed-report [dir] [--days <n>] [--json] | setup [dir] [--yes] [--upgrade] [--guided] | update-runtimes [dir] | add <agent|platform> <kind> [--id <id>] [--dir <dir>] | add <plugin> [--dir <dir>] | setup <agent|platform> <kind> [--id <id>] [--dir <dir>] | setup login <id> [--dir <dir>] | remove <platform|agent> <id> [--dir <dir>] [--yes] | runner connect [<gateway URL> <code>] [--dir <dir>] [--local <workspace>]';
 
 class UsageError extends Error {}
 
@@ -127,6 +127,7 @@ export async function main(
     command !== 'prompt-report' &&
     command !== 'speed-report' &&
     command !== 'setup' &&
+    command !== 'update-runtimes' &&
     command !== 'add' &&
     command !== 'remove'
   ) {
@@ -276,6 +277,25 @@ export async function main(
           : doctorText(items, snapshot.config.locale),
       );
       return items.some(({ status }) => status === 'fail') ? 1 : 0;
+    }
+    case 'update-runtimes': {
+      // The launcher runs this after building a release so plugin runtimes,
+      // such as the browser builds of a new Playwright release, are ready
+      // before the switch. The gateway repeats it at startup.
+      const snapshot = await loadConfig(workspace, registry);
+      let failed = false;
+      await new EnvironmentChecks(deps, workspace).updateAtStartup(
+        snapshot,
+        registry,
+        AbortSignal.timeout(30 * 60_000),
+        (kind, error) => {
+          failed = true;
+          console.error(
+            `${kind}: ${JSON.stringify(describeError(error), null, 2)}`,
+          );
+        },
+      );
+      return failed ? 1 : 0;
     }
     case 'setup': {
       const guided = parsed.values.guided === true;

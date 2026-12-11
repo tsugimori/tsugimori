@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const workspace = process.argv[3];
@@ -11,6 +11,18 @@ const log = (event, fields = {}) => {
   );
 };
 const flag = (name) => existsSync(join(fixture, name));
+if (process.argv[2] === 'update-runtimes') {
+  log('update-runtimes', {
+    slot: basename(process.cwd()),
+    workspace,
+    nodeOptions: process.env.NODE_OPTIONS,
+  });
+  if (flag('runtimes-error')) {
+    console.error('browser-chromium: download failed');
+    process.exit(1);
+  }
+  process.exit(0);
+}
 const send = (message) => {
   if (process.connected) process.send(message, () => {});
 };

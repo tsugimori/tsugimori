@@ -23,31 +23,55 @@ export function browserCache(runtimeDir: string) {
   return join(runtimeDir, 'chromium');
 }
 
+/**
+ * The path of a browser build of the pinned Playwright release in the
+ * plugin's browser cache, `runtime/browser-chromium/chromium`, where setup,
+ * gateway startup, and self-update install it. Playwright's registry names
+ * the build's directory; without `runtimeDir` the registry's own location
+ * applies.
+ */
+export function browserExecutable(
+  name: 'chromium' | 'chromium-headless-shell',
+  runtimeDir?: string,
+) {
+  const { registry, registryDirectory } =
+    require('playwright-core/lib/coreBundle').registry as {
+      registry: {
+        findExecutable(
+          name: string,
+        ): { executablePath(): string | undefined } | undefined;
+      };
+      registryDirectory: string;
+    };
+  const executable = registry.findExecutable(name)?.executablePath();
+  if (!runtimeDir || !executable) return executable;
+  const path = relative(registryDirectory, executable);
+  if (isAbsolute(path) || path.startsWith('..'))
+    throw new Error('Unexpected browser cache path');
+  return join(browserCache(runtimeDir), path);
+}
+
+/** The full Chromium build that the headed, logged-in browser launches. */
+export function headedBrowserPath(runtimeDir: string) {
+  const path = browserExecutable('chromium', runtimeDir);
+  if (!path) throw new Error('Playwright has no Chromium build for this host');
+  return path;
+}
+
+export async function headedBrowserMissing(runtimeDir: string) {
+  return access(headedBrowserPath(runtimeDir), constants.X_OK).then(
+    () => false,
+    () => true,
+  );
+}
+
 async function loadBrowserRuntime(runtimeDir?: string) {
   let playwright: typeof import('playwright-core');
   let shellPath: string | undefined;
   try {
     playwright = await import('playwright-core');
     // The public chromium.executablePath() points to the headed browser.
-    // Use the pinned Playwright release's registry for the headless shell path.
-    const { registry, registryDirectory } =
-      require('playwright-core/lib/coreBundle').registry as {
-        registry: {
-          findExecutable(
-            name: string,
-          ): { executablePath(): string | undefined } | undefined;
-        };
-        registryDirectory: string;
-      };
-    shellPath = registry
-      .findExecutable('chromium-headless-shell')
-      ?.executablePath();
-    if (runtimeDir && shellPath) {
-      const path = relative(registryDirectory, shellPath);
-      if (isAbsolute(path) || path.startsWith('..'))
-        throw new Error('Unexpected browser cache path');
-      shellPath = join(browserCache(runtimeDir), path);
-    }
+    shellPath = browserExecutable('chromium-headless-shell', runtimeDir);
   } catch (error) {
     throw new ToolFailure(
       'playwright-core could not be loaded. Reinstall the gateway app dependencies to use web.browse.',

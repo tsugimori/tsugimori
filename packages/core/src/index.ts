@@ -1769,7 +1769,10 @@ export class Gateway {
       },
       () => cleanupWarning(),
     ).catch(cleanupWarning);
-    void new EnvironmentChecks(this.#deps.setup, workspace).updateAtStartup(
+    const startupUpdates = new EnvironmentChecks(
+      this.#deps.setup,
+      workspace,
+    ).updateAtStartup(
       snapshot,
       this.#registry,
       this.#startupUpdates.signal,
@@ -1807,6 +1810,9 @@ export class Gateway {
     });
     if (this.#isStopping()) return;
     this.#state = 'running';
+    void startupUpdates.then((updated) =>
+      this.#recheckAfterStartupUpdates(updated),
+    );
     // A chat that waits for the result of the update that may have restarted
     // the gateway gets its startup wake-up in the same turn as that result.
     const deployment =
@@ -2214,6 +2220,32 @@ export class Gateway {
       attached:
         platformId !== undefined && !!this.#runtime.getAdapter(platformId),
     };
+  }
+
+  /**
+   * A startup install can supply what a failed check missed, such as browser
+   * builds for a new Playwright release, so check again to restore the
+   * plugin's tools and status without waiting for /doctor.
+   */
+  async #recheckAfterStartupUpdates(updated: readonly string[]) {
+    const targets = new Set(updated.map((name) => `plugin/${name}`));
+    if (
+      this.#state !== 'running' ||
+      !this.#runtime.environmentReports.some(
+        ({ status, target }) => status === 'fail' && targets.has(target),
+      )
+    )
+      return;
+    try {
+      await this.doctor();
+    } catch (error) {
+      this.#deps.log({
+        level: 'warn',
+        event: 'plugin.startup_recheck_failed',
+        kind: updated.join(', '),
+        error: this.#describe(error),
+      });
+    }
   }
 
   doctor() {

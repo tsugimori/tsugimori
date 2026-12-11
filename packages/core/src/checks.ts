@@ -235,7 +235,9 @@ export class EnvironmentChecks {
     registry: PluginRegistry,
     signal: AbortSignal,
     warn: (kind: string, error: unknown) => void,
-  ) {
+  ): Promise<string[]> {
+    /** Plugins whose installer finished, so their checks may pass now. */
+    const updated: string[] = [];
     await Promise.all(
       registry.workspacePlugins.map(async (plugin) => {
         const options = snapshot.config.plugins?.[plugin.name];
@@ -251,11 +253,13 @@ export class EnvironmentChecks {
             this.context({ id: plugin.name, kind: plugin.name, options }),
             { upgrade: true, signal },
           );
+          updated.push(plugin.name);
         } catch (error) {
           if (!signal.aborted) warn(plugin.name, error);
         }
       }),
     );
+    return updated;
   }
 
   features(

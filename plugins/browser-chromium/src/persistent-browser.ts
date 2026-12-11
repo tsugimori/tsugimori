@@ -21,6 +21,7 @@ import {
   withBrowserRouteFailures,
 } from './browser-network.ts';
 import { BrowserPopups, mainPageId } from './browser-popups.ts';
+import { headedBrowserPath } from './browser-session.ts';
 import { defaultBrowserTiming } from './browser-timing.ts';
 
 export function isInternalBrowserUrl(url: string) {
@@ -93,6 +94,9 @@ async function launchHeadedBrowser(
         `--window-size=${browserDisplaySize.width},${browserDisplaySize.height}`,
       ],
       chromiumSandbox: true,
+      // The same browser cache as the anonymous browser, not Playwright's
+      // per-user default.
+      executablePath: headedBrowserPath(directory),
       env: {
         DISPLAY: display,
         HOME: process.env.HOME,

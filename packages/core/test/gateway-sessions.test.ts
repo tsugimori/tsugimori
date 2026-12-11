@@ -285,6 +285,114 @@ test('a tool plugin startup failure appears in status and rechecks restore all i
   assert.deepEqual(offered, [[], [], tools, [], tools]);
 });
 
+test('a startup install that repairs a failed startup check restores the plugin tools without /doctor', async (t) => {
+  let installed = false;
+  const install = Promise.withResolvers<void>();
+  const checked: boolean[] = [];
+  const offered: string[][] = [];
+  const { gateway, platform } = await fixture(
+    t,
+    async function* ({ tools }) {
+      offered.push(
+        tools
+          .map(({ name }) => name)
+          .filter((name) => name.startsWith('health.')),
+      );
+      yield { type: 'text.final', text: 'Checked tool health.' };
+    },
+    true,
+    {
+      locale: 'en',
+      pluginOptions: { health: {} },
+      plugins: [
+        {
+          name: 'health',
+          workspaceSetup: { label: 'Health' },
+          updateOnStartup: true,
+          async install(_ctx, { upgrade }) {
+            assert.equal(upgrade, true);
+            await install.promise;
+            installed = true;
+            return undefined;
+          },
+          checks({ startup }) {
+            checked.push(startup === true);
+            return [
+              {
+                id: 'binary',
+                title: 'Fixture binary',
+                detail: installed ? 'Installed' : 'Missing',
+                status: installed ? 'ok' : 'fail',
+                startup: true,
+              },
+            ];
+          },
+          createTaskTools: () => ({ tools: [sdkTool('health.task')] }),
+        },
+      ],
+    },
+  );
+  const message = async (id: string) => {
+    await platform.emit(inbound(id, 'Check the tools'));
+    await gateway.idle();
+  };
+  await message('before-install');
+  install.resolve();
+  await until(t, () => checked.length === 2);
+  await delay(50);
+  await message('after-install');
+  assert.deepEqual(checked, [true, false]);
+  assert.deepEqual(offered, [[], ['health.task']]);
+});
+
+test('a startup install leaves passing or still failing checks alone', async (t) => {
+  for (const outcome of ['healthy', 'install-failed'] as const) {
+    const done = Promise.withResolvers<void>();
+    const checked: boolean[] = [];
+    const { gateway, logs } = await fixture(t, async function* () {}, true, {
+      pluginOptions: { health: {} },
+      plugins: [
+        {
+          name: 'health',
+          workspaceSetup: { label: 'Health' },
+          updateOnStartup: true,
+          async install() {
+            try {
+              if (outcome === 'install-failed')
+                throw new Error('fixture download failed');
+              return undefined;
+            } finally {
+              done.resolve();
+            }
+          },
+          checks({ startup }) {
+            checked.push(startup === true);
+            return [
+              {
+                id: 'binary',
+                title: 'Fixture binary',
+                detail: 'Fixture binary',
+                status: outcome === 'healthy' ? 'ok' : 'fail',
+                startup: true,
+              },
+            ];
+          },
+          createTaskTools: () => ({ tools: [sdkTool('health.task')] }),
+        },
+      ],
+    });
+    await done.promise;
+    await delay(50);
+    await gateway.idle();
+    assert.deepEqual(checked, [true], outcome);
+    assert.equal(
+      logs.some(({ event }) => event === 'plugin.startup_update_failed'),
+      outcome === 'install-failed',
+    );
+    await gateway.stop();
+  }
+});
+
 test('an unusable sandbox backend logs its full check error and doctor keeps only the output lines', async (t) => {
   const secret = 'fixture-sandbox-credential';
   const stderr = [

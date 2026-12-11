@@ -99,7 +99,13 @@ test('the update source keeps the remote and branch but drops HTTPS credentials'
   const app = await mkdtemp(join(tmpdir(), 'tsugimori-releases-'));
   try {
     const source = (remote: string) =>
-      new Releases(app, remote, 'main', new AbortController().signal).source();
+      new Releases(
+        app,
+        join(app, 'ws'),
+        remote,
+        'main',
+        new AbortController().signal,
+      ).source();
     assert.deepEqual(
       await source(
         'https://x-access-token:secret@github.com/tsugimori/tsugimori.git',

@@ -89,12 +89,13 @@ export default function browserChromium({
       timing,
     );
     browser = current;
-    void current.start().catch(() => {
-      if (current === browser)
-        ctx.warn(
-          'web.headed_browser_unavailable',
-          'Headed Chromium could not start. Check the X display and install Chromium for the gateway service user.',
-        );
+    void current.start().catch((error: unknown) => {
+      if (current !== browser) return;
+      ctx.logError('web.headed_browser_failed', error);
+      ctx.warn(
+        'web.headed_browser_unavailable',
+        'Headed Chromium could not start. Check the X display and install Chromium for the gateway service user.',
+      );
     });
   };
 
@@ -380,6 +381,8 @@ export default function browserChromium({
       return startupCheck;
     },
     install: installBrowser,
+    // A Playwright upgrade needs new browser builds; install them at startup.
+    updateOnStartup: true,
     managedRuntimePaths: (workspace) => [
       resolve(workspace, '..', 'runtime', browserPluginName),
     ],

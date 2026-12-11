@@ -49,7 +49,9 @@ interface Event {
   };
   event: string;
   id?: string;
+  nodeOptions?: string;
   slot?: string;
+  workspace?: string;
 }
 
 /**
@@ -164,6 +166,7 @@ async function fixture(t: TestContext) {
     app,
     b,
     backup,
+    workspace,
     backups,
     current,
     events,
@@ -1022,6 +1025,7 @@ async function buildSteps(t: TestContext, flags: string[]) {
   for (const flag of flags) await f.flag(flag);
   const releases = new Releases(
     f.app,
+    f.workspace,
     'origin',
     'main',
     new AbortController().signal,
@@ -1030,7 +1034,9 @@ async function buildSteps(t: TestContext, flags: string[]) {
   const steps = (await f.events())
     .map(({ event }) => event)
     .filter((event) =>
-      ['build', 'check', 'fetch-notes', 'install'].includes(event),
+      ['build', 'check', 'fetch-notes', 'install', 'update-runtimes'].includes(
+        event,
+      ),
     );
   return { result, steps };
 }
@@ -1038,19 +1044,67 @@ async function buildSteps(t: TestContext, flags: string[]) {
 test('a build reuses a recorded full check of the tree: install and build only', async (t) => {
   const { result, steps } = await buildSteps(t, []);
   assert.deepEqual(result, { checkReused: true });
-  assert.deepEqual(steps, ['fetch-notes', 'install', 'build']);
+  assert.deepEqual(steps, [
+    'fetch-notes',
+    'install',
+    'build',
+    'update-runtimes',
+  ]);
 });
 
 test('a build without a recorded pass runs the full check', async (t) => {
   const { result, steps } = await buildSteps(t, ['unchecked']);
   assert.deepEqual(result, { checkReused: false });
   // The check ends with the build, so the build does not run twice.
-  assert.deepEqual(steps, ['fetch-notes', 'install', 'check']);
+  assert.deepEqual(steps, [
+    'fetch-notes',
+    'install',
+    'check',
+    'update-runtimes',
+  ]);
 });
 
 test('a build whose notes fetch fails runs the full check', async (t) => {
   const { result, steps } = await buildSteps(t, ['notes-fetch-error']);
   assert.equal(result.checkReused, false);
   assert.match(result.notesError ?? '', /couldn't find remote ref/);
-  assert.deepEqual(steps, ['fetch-notes', 'install', 'check']);
+  assert.deepEqual(steps, [
+    'fetch-notes',
+    'install',
+    'check',
+    'update-runtimes',
+  ]);
+});
+
+test('a build runs the release CLI to update plugin runtimes in its slot for the workspace', async (t) => {
+  const f = await fixture(t);
+  const releases = new Releases(
+    f.app,
+    f.workspace,
+    'origin',
+    'main',
+    new AbortController().signal,
+  );
+  await releases.build('b', to);
+  const run = (await f.events()).find(
+    ({ event }) => event === 'update-runtimes',
+  );
+  assert.equal(run?.slot, 'b');
+  assert.equal(run?.workspace, f.workspace);
+  assert.match(String(run?.nodeOptions), /--conditions=production/u);
+});
+
+test('a failed runtime update is reported but does not fail the build', async (t) => {
+  const { result, steps } = await buildSteps(t, ['runtimes-error']);
+  assert.equal(result.checkReused, true);
+  assert.match(
+    result.runtimesError ?? '',
+    /browser-chromium: download failed/u,
+  );
+  assert.deepEqual(steps, [
+    'fetch-notes',
+    'install',
+    'build',
+    'update-runtimes',
+  ]);
 });

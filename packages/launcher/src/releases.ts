@@ -85,12 +85,20 @@ export function command(
   program: string,
   args: string[],
   cwd?: string,
-  { capture = false, signal }: { capture?: boolean; signal?: AbortSignal } = {},
+  {
+    capture = false,
+    env,
+    signal,
+  }: {
+    capture?: boolean;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+  } = {},
 ) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn(program, args, {
       cwd,
-      env: { ...process.env, CI: '1' },
+      env: { ...process.env, CI: '1', ...env },
       signal,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -119,6 +127,7 @@ export function command(
 
 export class Releases {
   readonly #app: string;
+  readonly #workspace: string;
   readonly #repository: string;
   readonly #remote: string;
   readonly #branch: string;
@@ -126,11 +135,13 @@ export class Releases {
 
   constructor(
     app: string,
+    workspace: string,
     remote: string,
     branch: string,
     signal: AbortSignal,
   ) {
     this.#app = app;
+    this.#workspace = workspace;
     this.#repository = join(app, 'repo.git');
     this.#remote = remote;
     this.#branch = branch;
@@ -246,11 +257,19 @@ export class Releases {
    * (`checkReused`). A pass is a note on the tree in `refs/notes/checks`,
    * fetched with the branch; when that fetch fails (`notesError`, as before
    * any pass was pushed) or the tree has no note, the full check runs.
+   * Then the release's own CLI updates the plugins' managed runtimes, such as
+   * the browser builds of its Playwright release, so they are ready before
+   * the switch. A failure there (`runtimesError`) does not stop the update,
+   * because the gateway repeats it at startup and reports what is missing.
    */
   async build(
     slot: Slot,
     sha: string,
-  ): Promise<{ checkReused: boolean; notesError?: string }> {
+  ): Promise<{
+    checkReused: boolean;
+    notesError?: string;
+    runtimesError?: string;
+  }> {
     if (!isSha(sha)) throw new Error('Invalid release commit');
     const path = this.#slot(slot);
     let step: UpdateBuildStep = 'fetch';
@@ -307,7 +326,34 @@ export class Releases {
           ]),
         });
       }
-      return { checkReused, ...(notesError && { notesError }) };
+      const runtimesError = await command(
+        process.execPath,
+        [
+          join(path, 'packages/cli/dist/index.js'),
+          'update-runtimes',
+          this.#workspace,
+        ],
+        path,
+        {
+          env: {
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, '--conditions=production']
+              .filter(Boolean)
+              .join(' '),
+          },
+          signal: AbortSignal.any([
+            this.#signal,
+            AbortSignal.timeout(30 * 60_000),
+          ]),
+        },
+      ).then(
+        () => undefined,
+        (error: unknown) => errorMessage(error),
+      );
+      return {
+        checkReused,
+        ...(notesError && { notesError }),
+        ...(runtimesError && { runtimesError }),
+      };
     } catch (error) {
       throw new BuildFailure(step, error);
     }

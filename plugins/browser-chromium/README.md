@@ -8,7 +8,7 @@ The browser tools follow the workspace's [web policy](../../docs/web-tools.md#ch
 
 - Linux with unprivileged user namespaces for the Chromium sandbox.
 - The Chromium headless shell and its system libraries and fonts, including CJK fonts, installed by setup.
-- For logged-in browsing: a local X display (1920×1080) and the full Chromium build in the gateway service user's Playwright cache.
+- For logged-in browsing: a local X display (1920×1080) and the full Chromium build, installed by setup when `display` is set.
 
 ## Setup
 
@@ -28,7 +28,11 @@ Then run setup as the gateway service user.
 corepack pnpm exec tsugimori setup <workspace> --yes
 ```
 
-Setup installs the headless shell in `runtime/browser-chromium/chromium`. When it runs through the installer, it prompts before using sudo to install the Linux system libraries. At startup the gateway tries to launch the shell. If the launch fails, the gateway hides the browser tools and `/status` shows the fix command until a health check passes.
+Setup installs the headless shell in `runtime/browser-chromium/chromium` and, when `display` is set, the full Chromium build for logged-in browsing in the same directory. Both browsers launch the builds there, at the paths Playwright names for its pinned release. When setup runs through the installer, it prompts before using sudo to install the Linux system libraries.
+
+A new Playwright release needs new builds. The same install runs as the gateway service user when the [launcher](../../packages/launcher/README.md#building-the-new-revision) builds an update and again in the background at each gateway startup, and it downloads only builds that are missing. It keeps the builds of other Playwright releases, such as the one the previous release uses after a rollback.
+
+At startup the gateway tries to launch the shell. If the launch fails, the gateway hides the browser tools, logs the full launch error, and `/status` shows the fix command until a health check passes. A missing full build fails the **Chromium for logged-in browsing** check, which the owner sees with the startup report, while the anonymous tools stay available. When the startup install fixes a failed check, the gateway checks again without waiting for `/doctor`.
 
 Set `enabled: false` on the plugin entry to disable it. `web.fetch` and `web.download` remain available to agents allowed to fetch from the web, and `web.media` can use any other enabled extractor, such as [yt-dlp](../yt-dlp/README.md).
 
@@ -50,12 +54,6 @@ Set `display` to the gateway's local X display and add at least one site. The he
     }
   }
 }
-```
-
-Install the full Chromium build as the gateway service user from a standard deployment directory.
-
-```sh
-node app/current/plugins/browser-chromium/node_modules/playwright-core/cli.js install chromium --no-shell
 ```
 
 ## Configuration
@@ -269,10 +267,10 @@ The gateway keeps task tabs open while the owner has control and waits to take s
 
 ## Troubleshooting
 
-| Symptom                                              | Fix                                                                                                  |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Browser tools missing and `/status` shows a fix      | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.              |
-| "Chromium headless shell is missing or inaccessible" | Same as above.                                                                                       |
-| "Headed Chromium could not start"                    | Check the X display, `XAUTHORITY`, and install the full Chromium build for the gateway service user. |
-| `/display is required for logged-in browsing`        | Set `display` when `sites` is not empty.                                                             |
-| "Browser is in use by the owner"                     | Wait for the owner to disconnect from the control stream, then call again.                           |
+| Symptom                                              | Fix                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Browser tools missing and `/status` shows a fix      | Run `corepack pnpm exec tsugimori setup <workspace> --yes` as the gateway service user.    |
+| "Chromium headless shell is missing or inaccessible" | Same as above.                                                                             |
+| "Headed Chromium could not start"                    | Check the X display and `XAUTHORITY`, then run setup as above. The log has the full error. |
+| `/display is required for logged-in browsing`        | Set `display` when `sites` is not empty.                                                   |
+| "Browser is in use by the owner"                     | Wait for the owner to disconnect from the control stream, then call again.                 |

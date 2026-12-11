@@ -92,6 +92,7 @@ export class Launcher {
     this.#timing = timing;
     this.#releases = new Releases(
       options.app,
+      options.workspace,
       options.remote,
       options.branch,
       options.signal,
@@ -593,13 +594,20 @@ export class Launcher {
     )
       return;
     this.#built = undefined;
-    const { checkReused, notesError } = await this.#releases.build(slot, sha);
+    const { checkReused, notesError, runtimesError } =
+      await this.#releases.build(slot, sha);
     this.#log('update.built', {
       slot,
       sha,
       check: checkReused ? 'reused' : 'ran',
       ...(notesError && { notesError }),
     });
+    if (runtimesError)
+      this.#log('update.runtimes_failed', {
+        slot,
+        sha,
+        logTail: runtimesError,
+      });
     this.#built = { slot, sha };
   }
 
