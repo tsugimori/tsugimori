@@ -166,7 +166,7 @@ const en = {
     tools: 'Tools',
     card: (duration: string, tools: number) =>
       `Duration ${duration} · tools ${tools}`,
-    more: 'Show more',
+    more: (n: number) => `Show more (${n} left)`,
     none: 'No tasks yet',
   },
   composerViewer:
@@ -223,8 +223,9 @@ const en = {
         action: string,
         label: string | null | undefined,
         place: string,
+        summary?: string | null,
       ) =>
-        `${who} asked for ${action}${label ? ` (${label})` : ''} in “${place}”.`,
+        `${who} asked for ${action}${label ? ` (${label})` : ''} in “${place}”${summary ? `: ${summary}` : '.'}`,
       confirmNote:
         'The bot will not do it, and the requester sees the card change to ❌ Denied. This cannot be undone; it needs a new request.',
       confirmNoteRetrigger:
@@ -672,7 +673,7 @@ const zh: ChatMessages = {
     duration: '耗時',
     tools: '工具數',
     card: (duration, tools) => `耗時 ${duration} · 工具 ${tools}`,
-    more: '顯示更多',
+    more: (n) => `顯示更多（還有 ${n} 個）`,
     none: '還沒有任務',
   },
   composerViewer: '只有 owner 能從後台傳指令給機器人',
@@ -721,8 +722,8 @@ const zh: ChatMessages = {
       approveFailed: (reason) => `沒有同意：${reason}`,
       rejectFailed: (reason) => `沒有拒絕：${reason}`,
       confirmTitle: '拒絕這個請求？',
-      confirmBody: (who, action, label, place) =>
-        `${who}在「${place}」申請 ${action}${label ? `（${label}）` : ''}。`,
+      confirmBody: (who, action, label, place, summary) =>
+        `${who}在「${place}」申請 ${action}${label ? `（${label}）` : ''}${summary ? `：${summary}` : '。'}`,
       confirmNote:
         '拒絕後機器人不會執行，申請人會看到卡片變成 ❌ 已拒絕；不能改回，要做得重新申請。',
       confirmNoteRetrigger:

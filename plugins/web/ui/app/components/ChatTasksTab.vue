@@ -16,7 +16,11 @@ import {
 } from '../lib/chat.ts';
 import { dateTime } from '../lib/time.ts';
 
-const props = defineProps<{ chat: ChatRef }>();
+const props = defineProps<{
+  chat: ChatRef;
+  /** Every task of the chat, for how many are left to load. */
+  total?: number;
+}>();
 const { locale, m, now, zone } = useConsole();
 const path = (cursor?: string) =>
   '/api/tasks?' +
@@ -154,7 +158,11 @@ function took(row: AdminTaskSummary) {
           :disabled="loadingMore"
           @click="more"
         >
-          {{ loadingMore ? m.loading : m.chat.tasks.more }}
+          {{
+            loadingMore
+              ? m.loading
+              : m.chat.tasks.more(Math.max(0, (total ?? 0) - rows.length))
+          }}
         </button>
       </div>
     </template>
