@@ -12,8 +12,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  SearchX,
   TriangleAlert,
+  ZoomOut,
 } from '@lucide/vue';
 
 import { ApiError, getJson } from '../../lib/api.ts';
@@ -178,7 +178,7 @@ const jumps = computed(() =>
   [
     { label: t.value.sections.timing, href: '#t-timing' },
     { label: t.value.sections.context, href: '#t-ctx' },
-    data.value?.cliAdditions
+    data.value?.cliAdditions || pruned.value
       ? { label: t.value.sections.cliShort, href: '#t-cli' }
       : undefined,
     { label: t.value.sections.log, href: '#t-log' },
@@ -407,7 +407,10 @@ const finalText = computed(() => {
     ? last.seq
     : undefined;
 });
-const detailOpen = ref(new Set<string>());
+// The not-found details start open, like every load error's details.
+// Skeleton bar widths, so the loading rows do not line up.
+const skWidths = ['62%', '48%', '71%', '55%', '40%', '66%'];
+const detailOpen = ref(new Set<string>(['missing']));
 
 // Output
 const raw = ref(false);
@@ -537,7 +540,7 @@ const tasksInChat = computed(() =>
   </nav>
 
   <section v-if="notFound" class="pn td-missing" role="alert">
-    <SearchX :size="40" :stroke-width="1.5" aria-hidden="true" />
+    <ZoomOut :size="40" :stroke-width="1.5" aria-hidden="true" />
     <h1>{{ m.td.notFound }}</h1>
     <div class="muted td-missing-text">{{ m.td.notFoundBody }}</div>
     <div class="line td-gap2 td-id-line">
@@ -595,26 +598,47 @@ const tasksInChat = computed(() =>
       </div>
       <span class="sk td-s240" />
       <div class="td-metrics">
-        <div v-for="n in 6" :key="n" class="td-skel-metric">
-          <span class="sk td-p50" /><span class="sk td-p70 td-h18" />
+        <div v-for="w in skWidths" :key="w" class="td-skel-metric">
+          <span class="sk td-p50" /><span
+            class="sk td-h18"
+            :style="{ width: w }"
+          />
         </div>
+      </div>
+      <div class="line td-gap8">
+        <span v-for="w in skWidths" :key="w" class="sk td-skel-jump" />
       </div>
     </div>
     <div class="td-split">
       <div class="td-main">
-        <div v-for="n in 3" :key="n" class="pn">
+        <div class="pn">
+          <div class="ph"><span class="sk td-s48" /></div>
+          <div class="td-skel-bars">
+            <span class="sk tag" /><span class="sk td-h28" />
+          </div>
+        </div>
+        <div class="pn">
           <div class="ph"><span class="sk td-s64" /></div>
-          <div v-for="k in 4" :key="k" class="td-skel-row">
-            <span class="sk td-p40" /><span class="grow" /><span
-              class="sk td-s64"
+          <div v-for="w in skWidths.slice(0, 5)" :key="w" class="td-skel-row">
+            <span class="sk td-sw" :style="{ width: w }" /><span
+              class="grow"
+            /><span class="sk td-s64" />
+          </div>
+        </div>
+        <div class="pn">
+          <div class="ph"><span class="sk td-s72" /></div>
+          <div v-for="w in skWidths.slice(0, 5)" :key="w" class="td-skel-row">
+            <span class="sk td-s40" /><span class="sk td-s56 tag" /><span
+              class="sk td-sw"
+              :style="{ width: w }"
             />
           </div>
         </div>
       </div>
-      <div class="pn td-side">
+      <div class="pn td-side td-skel-aside">
         <div class="ph"><span class="sk td-s40" /></div>
-        <div v-for="n in 6" :key="n" class="td-skel-side">
-          <span class="sk td-p30" /><span class="sk td-p60" />
+        <div v-for="w in skWidths" :key="w" class="td-skel-side">
+          <span class="sk td-p30" /><span class="sk" :style="{ width: w }" />
         </div>
       </div>
     </div>
@@ -908,7 +932,7 @@ const tasksInChat = computed(() =>
         </section>
 
         <section
-          v-if="data.cliAdditions"
+          v-if="data.cliAdditions || pruned"
           id="t-cli"
           class="pn"
           aria-labelledby="h-cli"
@@ -916,21 +940,21 @@ const tasksInChat = computed(() =>
           <div class="ph">
             <h2 id="h-cli">{{ m.td.sections.cli }}</h2>
             <span class="muted">{{
-              pruned ? m.td.pruned : data.cliAdditions.segments.length
+              pruned ? m.td.pruned : data.cliAdditions?.segments.length
             }}</span>
             <span class="grow" />
             <span class="meta">{{
               m.td.cli.note(data.agent?.kind ?? task.agentId ?? '—')
             }}</span>
           </div>
-          <div v-if="data.cliAdditions.error" class="td-pad">
+          <div v-if="data.cliAdditions?.error" class="td-pad">
             <div class="text-bad">
               {{ m.td.cli.error }} · {{ firstLine(data.cliAdditions.error) }}
             </div>
             <pre class="pre wrap">{{ data.cliAdditions.error }}</pre>
           </div>
           <div
-            v-for="segment in data.cliAdditions.segments"
+            v-for="segment in data.cliAdditions?.segments"
             :key="segment.sha256"
             class="rw"
           >
@@ -973,6 +997,9 @@ const tasksInChat = computed(() =>
               <div v-else class="prn">{{ m.td.noText }}</div>
             </div>
           </div>
+          <div v-if="pruned" class="td-pad">
+            <div class="prn">{{ m.td.prunedShort }}</div>
+          </div>
         </section>
 
         <section id="t-log" class="pn" aria-labelledby="h-log">
@@ -1011,20 +1038,45 @@ const tasksInChat = computed(() =>
                 <span class="mono muted td-at">{{
                   offset(tool.startedAt - start)
                 }}</span>
-                <div class="line wrap td-gap8">
-                  <span class="tg tone-run">{{
-                    m.td.toolN(toolNumbers.get(tool.seq) ?? 0)
-                  }}</span>
-                  <span class="mono label td-tool-name">{{ tool.name }}</span>
-                  <span class="grow" />
-                  <span class="tg" :class="'tone-' + toolTone(tool)">{{
-                    m.td.toolStatus(tool.status, tool.endedAt)
-                  }}</span>
-                  <span class="sub num">{{
-                    tool.endedAt === null
-                      ? '…'
-                      : seconds(tool.endedAt - tool.startedAt, locale)
-                  }}</span>
+                <div class="cell-col td-gap6">
+                  <div class="line wrap td-gap8">
+                    <span class="tg tone-run">{{
+                      m.td.toolN(toolNumbers.get(tool.seq) ?? 0)
+                    }}</span>
+                    <span class="mono label td-tool-name">{{ tool.name }}</span>
+                    <span class="grow" />
+                    <span class="tg" :class="'tone-' + toolTone(tool)">{{
+                      m.td.toolStatus(tool.status, tool.endedAt)
+                    }}</span>
+                    <span class="sub num">{{
+                      tool.endedAt === null
+                        ? '…'
+                        : seconds(tool.endedAt - tool.startedAt, locale)
+                    }}</span>
+                    <button
+                      type="button"
+                      class="lk small"
+                      :aria-expanded="toolOpen.has(tool.seq)"
+                      @click="toggleTool(tool)"
+                    >
+                      {{ toolOpen.has(tool.seq) ? m.ops.collapse : m.ops.expand
+                      }}<ChevronDown
+                        :size="12"
+                        aria-hidden="true"
+                        :class="{ rot180: toolOpen.has(tool.seq) }"
+                      />
+                    </button>
+                  </div>
+                  <div v-if="toolOpen.has(tool.seq)" class="cell-col td-gap8">
+                    <div class="cell-col td-gap4">
+                      <span class="hd">{{ m.td.args }}</span>
+                      <div class="prn">{{ m.td.prunedShort }}</div>
+                    </div>
+                    <div class="cell-col td-gap4">
+                      <span class="hd">{{ m.td.result }}</span>
+                      <div class="prn">{{ m.td.prunedShort }}</div>
+                    </div>
+                  </div>
                 </div>
               </li>
             </template>
@@ -2601,6 +2653,32 @@ const tasksInChat = computed(() =>
   padding: 12px 14px;
   border-top: 1px solid var(--line);
 }
+.td-skel-aside {
+  display: block;
+}
+.td-skel-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+.td-skel-jump {
+  width: 72px;
+  height: 24px;
+  border-radius: 12px;
+}
+.td-sw {
+  flex: 0 1 auto;
+}
+.td-s48 {
+  width: 48px;
+}
+.td-s72 {
+  width: 72px;
+}
+.td-h28 {
+  height: 28px;
+}
 .td-skel-row {
   display: flex;
   align-items: center;
@@ -2633,17 +2711,8 @@ const tasksInChat = computed(() =>
 .td-p30 {
   width: 30%;
 }
-.td-p40 {
-  width: 40%;
-}
 .td-p50 {
   width: 50%;
-}
-.td-p60 {
-  width: 60%;
-}
-.td-p70 {
-  width: 70%;
 }
 .grow {
   flex: 1;
