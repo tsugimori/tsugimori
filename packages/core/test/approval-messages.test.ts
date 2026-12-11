@@ -184,12 +184,12 @@ test('an approval summary is its description on one line, or a schedule’s time
     })!;
   assert.equal(
     scheduled('en'),
-    'Schedule a reminder in Family, Dec 10, 2026 10:30: “Leave for dinner at 18:30”',
+    'Dec 10, 2026 10:30 in Family: “Leave for dinner at 18:30”',
   );
   assert.equal(
     scheduled('zh-TW'),
-    '排程提醒：2026年12月10日 10:30在「Family」，內容「Leave for dinner at 18:30」',
+    '2026年12月10日 10:30在「Family」：「Leave for dinner at 18:30」',
   );
-  assert.match(scheduled('en', true), / in Another chat, /);
+  assert.match(scheduled('en', true), / in Another chat: /);
   assert.doesNotMatch(scheduled('en', true), /Family/);
 });
