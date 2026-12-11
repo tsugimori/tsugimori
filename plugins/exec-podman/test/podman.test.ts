@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -263,7 +263,8 @@ test('Podman builds isolated image layers, reuses manifest tags, and prunes unus
   );
 });
 
-test('Podman startup reports the failing prerequisite', async () => {
+test('Podman startup reports the failing prerequisite', async (t) => {
+  await runtimeDirectory(t, true);
   const seen: string[][] = [];
   const available = async (args: readonly [string, ...string[]]) => {
     seen.push([...args]);
@@ -289,10 +290,14 @@ test('Podman startup reports the failing prerequisite', async () => {
       ['podman', 'ok'],
       ['podman-rootless', 'ok'],
       ['podman-base-image', 'fail'],
+      ['uidmap', 'ok'],
+      ['passt', 'ok'],
+      ['subids', 'ok'],
+      ['user-bus', 'ok'],
     ],
   );
   assert.deepEqual(result[2]?.capabilities, ['exec']);
-  assert.ok(seen[1]?.includes('info'));
+  assert.ok(seen.some((args) => args.includes('info')));
 });
 
 test('a failed image build keeps all of what Podman printed', async (t) => {
@@ -482,3 +487,53 @@ test(
     assert.equal(egress.stdout, 'from proxy');
   },
 );
+
+test('Podman checks report each missing install step with its fix', async (t) => {
+  await runtimeDirectory(t, false);
+  const { uid, username } = userInfo();
+  const result = await plugin.checks!({
+    ...checkContext(async () => {}),
+    // Podman itself works; the other install steps left nothing behind.
+    runCommand: async ([bin, ...args]) => ({
+      exitCode:
+        bin === 'podman' || (bin === 'systemctl' && args.includes('cat'))
+          ? 0
+          : 1,
+      stdout: 'true\n',
+      stderr: '',
+    }),
+  });
+  const items = new Map(result.map((item) => [item.id, item]));
+  assert.deepEqual(
+    ['uidmap', 'passt', 'subids', 'user-bus'].map((id) => [
+      id,
+      items.get(id)?.status,
+      items.get(id)?.capabilities,
+    ]),
+    [
+      ['uidmap', 'fail', ['exec']],
+      ['passt', 'fail', ['exec']],
+      ['subids', 'fail', ['exec']],
+      ['user-bus', 'fail', ['exec']],
+    ],
+  );
+  assert.match(items.get('uidmap')!.fix!.hint!, /uidmap/u);
+  assert.deepEqual(items.get('subids')!.fix!.command, [
+    ...(uid === 0 ? [] : ['sudo']),
+    'usermod',
+    '--add-subuids',
+    '100000-165535',
+    '--add-subgids',
+    '100000-165535',
+    '--',
+    username,
+  ]);
+  assert.deepEqual(items.get('user-bus')!.fix!.command, [
+    'systemctl',
+    '--user',
+    'start',
+    'dbus.socket',
+  ]);
+  for (const item of result)
+    assert.ok(item.localized?.['zh-TW']?.title, item.id);
+});

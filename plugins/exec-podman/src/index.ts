@@ -21,7 +21,6 @@ import {
   workerFile,
 } from '@tsugimori/plugin-sdk/sandbox-local';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -37,6 +36,11 @@ import {
   socketPath,
   workerPath,
 } from './images.ts';
+import {
+  installChecks,
+  userBusHint,
+  userBusMissing,
+} from './install-checks.ts';
 
 const sandboxRoot = '/workspace';
 const previews = '/run/tsugimori-previews';
@@ -657,21 +661,6 @@ class Environment implements SandboxEnvironment {
 
 const backend = new PodmanSandbox();
 
-const userBusHint = {
-  en: 'The user D-Bus socket is missing, so Podman cannot reach systemd. Run `systemctl --user start dbus.socket`, then check again.',
-  'zh-TW':
-    '使用者 D-Bus socket 不存在，Podman 無法連上 systemd。請執行 `systemctl --user start dbus.socket` 後再檢查一次。',
-};
-
-/**
- * Installing Podman can bring in the user D-Bus socket after the user's
- * systemd manager started, and crun then fails with an authentication error.
- */
-function userBusMissing() {
-  const runtime = process.env.XDG_RUNTIME_DIR;
-  return Boolean(runtime) && !existsSync(join(runtime!, 'bus'));
-}
-
 /** The end of a command's output for doctor; logs keep all of it. */
 function lastLines(text: string, count = 10) {
   return text.trimEnd().split('\n').slice(-count).join('\n');
@@ -745,6 +734,7 @@ export default definePlugin({
         (await runCommand(['podman', '--version'])).exitCode === 0,
     );
     if (version.status === 'fail') return [version];
+    const setup = installChecks(runCommand);
     const rootless = await check(
       'podman-rootless',
       'Rootless Podman',
@@ -760,7 +750,8 @@ export default definePlugin({
         return result.exitCode === 0 && result.stdout.trim() === 'true';
       },
     );
-    if (rootless.status === 'fail') return [version, rootless];
+    if (rootless.status === 'fail')
+      return [version, rootless, ...(await setup)];
     const image = await check(
       'podman-base-image',
       'Podman base image',
@@ -778,6 +769,6 @@ export default definePlugin({
         'zh-TW': '請檢查基礎套件清單、鏡像站連線及 Podman 儲存空間。',
       },
     );
-    return [version, rootless, image];
+    return [version, rootless, image, ...(await setup)];
   },
 });

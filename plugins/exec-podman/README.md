@@ -92,12 +92,16 @@ Each changed manifest takes effect after a successful rebuild. See the [command 
 
 ## Troubleshooting
 
-At startup the gateway checks the Podman binary, rootless operation, and the Debian base build. A failed check disables the sandbox tools until it passes. `corepack pnpm exec tsugimori doctor` and the **System** section of `/status` report the result.
+At startup the gateway checks the Podman binary, rootless operation, the Debian base build, and what the installer set up for rootless Podman. A failed check disables the sandbox tools until it passes; with the default `exec.kind`, the gateway uses bubblewrap instead. `corepack pnpm exec tsugimori doctor` and the **System** section of `/status` report the result.
 
 | Check             | Fix                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------- |
 | Podman            | Install Podman on Linux.                                                            |
 | Rootless Podman   | Check the service user, its subordinate ID mappings, and the Podman setup.          |
 | Podman base image | Check the base manifest, access to the Debian and PyPI mirrors, and Podman storage. |
+| newuidmap         | Install `uidmap` (`shadow-utils` on dnf).                                           |
+| passt             | Install `passt`.                                                                    |
+| Subordinate IDs   | Run the `usermod --add-subuids … --add-subgids …` command that `doctor` prints.     |
+| User D-Bus socket | Run `systemctl --user start dbus.socket`.                                           |
 
 When the base image build fails, `doctor` prints the failure, then the hint, then the last 10 lines that Podman printed. The `exec.backend_unavailable` log event records the whole error with Podman's full standard error and its cause chain, with secrets removed. When the user D-Bus socket is missing, the hint is to run `systemctl --user start dbus.socket`; without it crun fails with `sd-bus call: Interactive authentication required`.
