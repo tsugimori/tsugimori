@@ -4274,3 +4274,44 @@ test('an older runner gets no gh token and no gh login', async (t) => {
   assert.equal(await f.gh().login('box', 'command'), 'needs_update');
   assert.equal(f.count(runner, 'login.start'), 0);
 });
+
+test('after pairing, a runner with gh not logged in gets the login question with log in and skip buttons', async (t) => {
+  const f = await ghFixture(t);
+  await f.online([]);
+  assert.equal(await f.gh().offerLogin('box'), true);
+  assert.deepEqual(f.dms, [
+    {
+      text: 'Runner box has gh but is not logged in to it. Log in now? Delivery pr needs it to open pull requests.',
+      buttons: [
+        { label: 'Log in', args: 'login box gh' },
+        { label: 'Skip', args: 'login box gh skip' },
+      ],
+    },
+  ]);
+});
+
+test('no login question for a runner whose gh is already logged in, such as by GH_TOKEN in runner.env', async (t) => {
+  const f = await ghFixture(t);
+  // `gh auth status` runs with the jobs' environment, so GH_TOKEN counts.
+  await f.online(['gh']);
+  assert.equal(await f.gh().offerLogin('box'), false);
+  assert.deepEqual(f.dms, []);
+});
+
+test('no login question for a runner without gh, an older runner or one offline', async (t) => {
+  const f = await ghFixture(t);
+  assert.equal(await f.gh().offerLogin('box'), false);
+  const token = await f.register();
+  const runner = await f.connect(token, {
+    capabilities: { ...capabilities, tools: [], loggedInTools: [] },
+  });
+  assert.equal(await f.gh().offerLogin('box'), false);
+  runner.socket.close();
+  await f.until(() => f.hub.protocol('box') === undefined);
+  await f.connect(token, {
+    protocol: runnerGhProtocol - 1,
+    capabilities: { ...capabilities, loggedInTools: [] },
+  });
+  assert.equal(await f.gh().offerLogin('box'), false);
+  assert.deepEqual(f.dms, []);
+});

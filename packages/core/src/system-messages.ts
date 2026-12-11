@@ -434,7 +434,7 @@ const messages = {
         `The reply could not be delivered to the job: ${detail}`,
     },
     runners: {
-      plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. git identity for its commits 5. pairing code to your DM 6. run the command on the machine',
+      plan: 'Steps: 1. name 2. where it runs 3. gh and glab in its image 4. git identity for its commits 5. pairing code to your DM 6. run the command on the machine 7. (if gh is chosen) once paired, log gh in or skip',
       name: (suggested: string) =>
         `Runner ID: ${c(suggested)}. For another ID, use ${c('/setup add runner --id <id>')}.`,
       replacesStuck: (id: string) =>
@@ -472,7 +472,7 @@ const messages = {
       where: `Where will this runner run? This host (${c('here')}) or another machine (${c('remote')}).`,
       thisHost: 'this host',
       anotherMachine: 'another machine',
-      tools: `Install the GitHub CLI (${c('gh')}) and GitLab CLI (${c('glab')}) in the runner's image? Leads use them to open pull or merge requests; their logins go in ${c('runner.share')} or ${c('runner.env')}.`,
+      tools: `Install the GitHub CLI (${c('gh')}) and GitLab CLI (${c('glab')}) in the runner's image? Leads use them to open pull or merge requests. Once the runner is paired, I ask in your DM whether to log ${c('gh')} in now; later it is ${c('/setup login <runner> gh')}. A ${c('glab')} login goes in ${c('runner.share')} or ${c('runner.env')}.`,
       noTools: 'none',
       bothTools: 'gh + glab',
       code: (url: string, code: string, tools: string, git?: GitIdentity) =>
@@ -490,7 +490,7 @@ const messages = {
         max: number,
         key: string,
       ) =>
-        `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}\nLeads push with this key. Delivery ${c('pr')} also needs ${c('gh')}, ${c('glab')} or a token on the runner to open the pull or merge request; ${c('direct')} needs the base branch to accept this key's pushes.`,
+        `Runner ${c(id)} connected: ${backend}, ${agents}, up to ${max} jobs. SSH key to add as a deploy key with write access:\n${c(key)}\nLeads push with this key. Delivery ${c('pr')} also needs ${c('gh')} logged in on the runner (${c(`/setup login ${id} gh`)}), or ${c('glab')} or a token, to open the pull or merge request; ${c('direct')} needs the base branch to accept this key's pushes.`,
       needsIngress: `A remote runner needs the public webhook endpoint. Set up ingress with ${c('/setup add ingress')} first.`,
       loginPrompt: (id: string, url: string, code: string) =>
         `Runner ${c(id)} needs a Claude login. Open ${linkPart(url)}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
@@ -510,11 +510,17 @@ const messages = {
           `Runner ${c(id)} needs a GitHub CLI (${c('gh')}) login.\n1. Open ${url}\n2. Enter the code ${c(code)}\n3. Press Authorize\nThe code is valid for ${minutes} minutes. Jobs that stopped after pushing their branch because of this login continue to open their pull requests once it succeeds.`,
         cancelButton: 'Cancel',
         regenerateButton: 'New code',
+        offer: (id: string) =>
+          `Runner ${c(id)} has ${c('gh')} but is not logged in to it. Log in now? Delivery ${c('pr')} needs it to open pull requests.`,
+        loginButton: 'Log in',
+        skipButton: 'Skip',
+        offerSkipped: (id: string) =>
+          `Skipped. Log runner ${c(id)} in to ${c('gh')} later with ${c(`/setup login ${id} gh`)}.`,
         done: (id: string) => `Runner ${c(id)} is logged in to ${c('gh')}.`,
         failed: (id: string, detail: string) =>
           `Runner ${c(id)} could not log in to ${c('gh')}: ${detail}`,
         cancelled: (id: string) =>
-          `The ${c('gh')} login of runner ${c(id)} was cancelled.`,
+          `The ${c('gh')} login of runner ${c(id)} was cancelled, as you asked with ${c(`/setup login ${id} gh cancel`)}. To log in later: ${c(`/setup login ${id} gh`)}`,
         expired: (id: string) =>
           `The ${c('gh')} login code of runner ${c(id)} expired before it was authorized. Press the button for a new code.`,
         running: (id: string) =>
@@ -1289,7 +1295,7 @@ const messages = {
       replyFailed: (detail: string) => `回覆無法送達工作：${detail}`,
     },
     runners: {
-      plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 提交用的 git 身分 5. 配對碼私訊給你 6. 在該機器執行指令',
+      plan: '步驟：1. 命名 2. 執行位置 3. 映像中的 gh 與 glab 4. 提交用的 git 身分 5. 配對碼私訊給你 6. 在該機器執行指令 7.（若選 gh）配對完成後可選擇登入 gh，可跳過',
       name: (suggested: string) =>
         `執行器 ID：${c(suggested)}。若要其他 ID，請用 ${c('/setup add runner --id <id>')}。`,
       replacesStuck: (id: string) =>
@@ -1324,7 +1330,7 @@ const messages = {
       where: `執行器要在哪裡執行？本機（${c('here')}）或其他機器（${c('remote')}）。`,
       thisHost: '本機',
       anotherMachine: '其他機器',
-      tools: `要在執行器映像安裝 GitHub CLI（${c('gh')}）與 GitLab CLI（${c('glab')}）嗎？主導代理用它們開 pull request 或 merge request；登入資訊放在 ${c('runner.share')} 或 ${c('runner.env')}。`,
+      tools: `要在執行器映像安裝 GitHub CLI（${c('gh')}）與 GitLab CLI（${c('glab')}）嗎？主導代理用它們開 pull request 或 merge request。配對完成後我會私訊問你要不要現在登入 ${c('gh')}，之後也可用 ${c('/setup login <runner> gh')} 登入；${c('glab')} 的登入資訊放在 ${c('runner.share')} 或 ${c('runner.env')}。`,
       noTools: '都不裝',
       bothTools: 'gh + glab',
       code: (url: string, code: string, tools: string, git?: GitIdentity) =>
@@ -1341,7 +1347,7 @@ const messages = {
         max: number,
         key: string,
       ) =>
-        `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}\n主導代理用這把金鑰推送。交付模式 ${c('pr')} 還需要執行器上有 ${c('gh')}、${c('glab')} 或 token 才能開 pull request 或 merge request；${c('direct')} 需要基底分支接受這把金鑰的推送。`,
+        `執行器 ${c(id)} 已連線：${backend}、${agents}、最多 ${max} 個工作。請把這把 SSH 金鑰加為有寫入權限的 deploy key：\n${c(key)}\n主導代理用這把金鑰推送。交付模式 ${c('pr')} 還需要執行器上登入 ${c('gh')}（${c(`/setup login ${id} gh`)}），或有 ${c('glab')} 或 token，才能開 pull request 或 merge request；${c('direct')} 需要基底分支接受這把金鑰的推送。`,
       needsIngress: `遠端執行器需要公開的 webhook 端點，請先用 ${c('/setup add ingress')} 設定 ingress。`,
       loginPrompt: (id: string, url: string, code: string) =>
         `執行器 ${c(id)} 需要登入 Claude。請開啟 ${linkPart(url)}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,
@@ -1361,10 +1367,17 @@ const messages = {
           `執行器 ${c(id)} 需要登入 GitHub CLI（${c('gh')}）。\n1. 開啟 ${url}\n2. 輸入代碼 ${c(code)}\n3. 按 Authorize\n代碼 ${minutes} 分鐘內有效。因為這次登入而停在推送分支的工作，登入成功後會接著開 pull request。`,
         cancelButton: '取消',
         regenerateButton: '重新產生代碼',
+        offer: (id: string) =>
+          `執行器 ${c(id)} 有 ${c('gh')} 但尚未登入，要現在登入嗎？交付模式 ${c('pr')} 需要它才能開 pull request。`,
+        loginButton: '登入',
+        skipButton: '跳過',
+        offerSkipped: (id: string) =>
+          `已跳過。之後可用 ${c(`/setup login ${id} gh`)} 讓執行器 ${c(id)} 登入 ${c('gh')}。`,
         done: (id: string) => `執行器 ${c(id)} 已登入 ${c('gh')}。`,
         failed: (id: string, detail: string) =>
           `執行器 ${c(id)} 無法登入 ${c('gh')}：${detail}`,
-        cancelled: (id: string) => `已取消執行器 ${c(id)} 的 ${c('gh')} 登入。`,
+        cancelled: (id: string) =>
+          `已依你的 ${c(`/setup login ${id} gh cancel`)} 取消執行器 ${c(id)} 的 ${c('gh')} 登入。之後要登入：${c(`/setup login ${id} gh`)}`,
         expired: (id: string) =>
           `執行器 ${c(id)} 的 ${c('gh')} 登入代碼在授權前已失效。按下按鈕可重新產生代碼。`,
         running: (id: string) =>

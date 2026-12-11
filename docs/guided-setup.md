@@ -116,7 +116,9 @@ See the [ingress README](../packages/ingress/README.md) and the [Cloudflare Tunn
 
 A runner works on requirements that the agent hands to it, on this host or another machine. `/setup add runner`
 (owner only) states the steps, offers both places and asks which of `gh` and `glab` to install in the runner's image;
-another machine needs ingress first. `/setup login <runner>`
+another machine needs ingress first. When the new runner connects with `gh` that is not logged in, the owner's DM asks
+whether to log it in now, with **Log in** (the `/setup login <runner> gh` device flow) and **Skip** buttons; skipping
+completes pairing, and `/setup login <runner> gh` logs it in later. `/setup login <runner>`
 signs a runner in to Claude through the owner's DM, `/setup login <runner> gh` signs its `gh` in with a device flow,
 `/setup runner <runner> host-gh on|off` shares the gateway host's `gh` with its `pr` jobs, and
 `/setup remove runner <id>` removes one. See

@@ -242,6 +242,34 @@ export class RunnerGh {
     return 'started';
   }
 
+  /**
+   * After a runner's first connection, asks the owner in the DM whether to
+   * log its `gh` in now, with buttons for `/setup login <runner> gh` and for
+   * skipping. Only when the runner has `gh` where jobs run (for a container
+   * backend the one chosen at setup, for `host` the one on the PATH), `gh`
+   * is not logged in with the jobs' environment, such as by `GH_TOKEN` in
+   * `runner.env`, and the runner can run the device flow.
+   */
+  async offerLogin(runnerId: string) {
+    const { hub } = this.#deps;
+    const protocol = hub.protocol(runnerId);
+    const capabilities = hub.capabilities(runnerId);
+    if (
+      protocol === undefined ||
+      protocol < runnerGhProtocol ||
+      !capabilities?.tools.includes('gh') ||
+      capabilities.loggedInTools.includes('gh')
+    )
+      return false;
+    const m = this.#m().runners.gh;
+    this.#deps.trace.record('runner.gh_login_offer', { runnerId });
+    await this.#deps.notify(m.offer(runnerId), `runner/${runnerId}`, [
+      { label: m.loginButton, args: `login ${runnerId} gh` },
+      { label: m.skipButton, args: `login ${runnerId} gh skip` },
+    ]);
+    return true;
+  }
+
   /** Ends the runner's running `gh` login; false when none runs. */
   async cancel(runnerId: string) {
     try {

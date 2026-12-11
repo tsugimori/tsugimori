@@ -139,6 +139,11 @@ test('/setup add runner states the steps and offers both places', async (t) => {
   await f.setup.add('', f.context);
   const [first] = f.replies;
   assert.match(first!.text, /^Steps: 1\. name 2\. where it runs/u);
+  // The gh login after pairing is stated before the tools are chosen.
+  assert.match(
+    first!.text,
+    /7\. \(if gh is chosen\) once paired, log gh in or skip/u,
+  );
   assert.match(first!.text, /Runner ID: runner-2/u);
   assert.deepEqual(
     first!.choices?.map(({ value }) => value),
@@ -259,6 +264,33 @@ test('the suggested ID skips connected, pending, local and other-place records',
   assert.doesNotMatch(f.replies.at(-1)!.text, /did not finish pairing/u);
 });
 
+test('the gh login step, question and skip answer exist in both locales', () => {
+  const zh = systemMessages('zh-TW').runners;
+  assert.match(zh.plan, /7\.（若選 gh）配對完成後可選擇登入 gh，可跳過/u);
+  assert.match(plainSetupText(zh.tools), /\/setup login <runner> gh/u);
+  assert.match(
+    plainSetupText(zh.tools),
+    /；glab 的登入資訊放在 runner\.share 或 runner\.env。$/u,
+  );
+  assert.match(
+    plainSetupText(zh.connected('box', 'podman', 'claude ok', 2, 'key')),
+    /執行器上登入 gh（\/setup login box gh）/u,
+  );
+  assert.equal(
+    plainSetupText(zh.gh.offer('box')),
+    '執行器 box 有 gh 但尚未登入，要現在登入嗎？交付模式 pr 需要它才能開 pull request。',
+  );
+  assert.deepEqual([zh.gh.loginButton, zh.gh.skipButton], ['登入', '跳過']);
+  assert.equal(
+    plainSetupText(zh.gh.offerSkipped('box')),
+    '已跳過。之後可用 /setup login box gh 讓執行器 box 登入 gh。',
+  );
+  assert.match(
+    plainSetupText(zh.gh.cancelled('box')),
+    /^已依你的 \/setup login box gh cancel 取消執行器 box 的 gh 登入。/u,
+  );
+});
+
 test('the takeover notices exist in both locales', () => {
   const en = systemMessages('en').runners;
   const zh = systemMessages('zh-TW').runners;
@@ -344,6 +376,11 @@ test('/setup add runner asks which of gh and glab the image gets', async (t) => 
   await f.setup.add('here --id box', f.context);
   const [asked] = f.replies;
   assert.match(asked!.text, /GitHub CLI \(gh\) and GitLab CLI \(glab\)/u);
+  // The gh login is the DM question after pairing, not runner.share.
+  assert.match(
+    plainSetupText(asked!.text),
+    /whether to log gh in now; later it is \/setup login <runner> gh\. A glab login goes in runner\.share or runner\.env\./u,
+  );
   assert.deepEqual(
     asked!.choices?.map(({ value }) => value),
     [

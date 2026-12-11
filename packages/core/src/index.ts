@@ -842,18 +842,24 @@ export class Gateway {
       log,
       notices: {
         connected: (runner, capabilities) =>
-          void this.#postRunnerNotice(
-            runner.setupChat,
-            systemMessages(this.#runtime.config.locale).runners.connected(
-              runner.id,
-              capabilities.backend,
-              capabilities.agents
-                .map(({ kind, login }) => `${kind} ${login}`)
-                .join(', ') || '—',
-              capabilities.maxJobs,
-              capabilities.sshPublicKey,
-            ),
-          ),
+          void (async () => {
+            await this.#postRunnerNotice(
+              runner.setupChat,
+              systemMessages(this.#runtime.config.locale).runners.connected(
+                runner.id,
+                capabilities.backend,
+                capabilities.agents
+                  .map(({ kind, login }) => `${kind} ${login}`)
+                  .join(', ') || '—',
+                capabilities.maxJobs,
+                capabilities.sshPublicKey,
+              ),
+            );
+            // Then the question whether to log `gh` in now, in the DM.
+            await this.#runnerGhStep('offer', runner.id, async () => {
+              await this.#runnerGh.offerLogin(runner.id);
+            });
+          })(),
         offline: (runnerId, jobs) => {
           const m = systemMessages(this.#runtime.config.locale).runners;
           const chats = new Map<string, JobRecord[]>();
@@ -7657,7 +7663,13 @@ export class Gateway {
           if (!owner) await send(m.setup.ownerStep);
           else if (loginMethod === 'gh' && extra.join(' ') === 'cancel')
             await this.#runnerGhLogin(loginId, true, send);
-          else if (loginMethod === 'gh' && !extra.length)
+          else if (loginMethod === 'gh' && extra.join(' ') === 'skip') {
+            // The skip button under the question after pairing.
+            this.#trace.record('runner.gh_login_skipped', {
+              runnerId: loginId,
+            });
+            await send(systemMessages(locale).runners.gh.offerSkipped(loginId));
+          } else if (loginMethod === 'gh' && !extra.length)
             await this.#runnerGhLogin(loginId, false, send);
           else if (extra.length)
             await send(systemMessages(locale).runners.loginUsage);
