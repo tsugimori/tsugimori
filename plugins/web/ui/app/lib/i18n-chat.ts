@@ -274,9 +274,7 @@ const en = {
       added: 'Added to the allowlist',
       addedSub: 'Members trigger the bot by mentioning or replying to it',
       removed: (n: number) =>
-        n
-          ? `Removed from the allowlist; ${n} pending approvals cancelled`
-          : 'Removed from the allowlist',
+        `Removed from the allowlist; ${n} pending ${n === 1 ? 'approval' : 'approvals'} cancelled`,
       failed: 'The allowlist did not change',
       log: 'Allowlist log',
       none: 'Never changed',
@@ -751,8 +749,7 @@ const zh: ChatMessages = {
       label: '白名單',
       added: '已加入白名單',
       addedSub: '成員提及或回覆機器人時會觸發',
-      removed: (n) =>
-        n ? `已移出白名單，取消了 ${n} 筆待核准` : '已移出白名單',
+      removed: (n) => `已移出白名單，取消了 ${n} 筆待核准`,
       failed: '白名單沒有變更',
       log: '白名單紀錄',
       none: '還沒有切換過',

@@ -3833,6 +3833,41 @@ export class SqliteStore implements Store {
       .run();
   }
 
+  reviseMessageText(seq: number, text: string) {
+    const revised = this.#db.transaction((tx) => {
+      const previous = tx
+        .select({
+          adapterId: messages.adapterId,
+          chatId: messages.chatId,
+          direction: messages.direction,
+          metadata: messages.metadata,
+          revision: messages.revision,
+          text: messages.text,
+        })
+        .from(messages)
+        .where(eq(messages.seq, seq))
+        .get();
+      if (!previous || previous.text === text) return;
+      tx.insert(messageEdits)
+        .values({
+          seq,
+          revision: previous.revision,
+          metadata: previous.metadata,
+          text: previous.text,
+        })
+        .run();
+      tx.update(messages)
+        .set({ text, revision: sql`${messages.revision} + 1` })
+        .where(eq(messages.seq, seq))
+        .run();
+      return previous;
+    });
+    if (!revised) return false;
+    const { adapterId, chatId, direction } = revised;
+    this.#publish({ kind: 'message', adapterId, chatId, seq, direction });
+    return true;
+  }
+
   setMessageTicket(seq: number, ticketId: number | null) {
     this.#db
       .update(messages)

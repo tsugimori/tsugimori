@@ -7,7 +7,9 @@ import {
   approvalContentLimit,
   approvalMessages,
   approvalPrompt,
+  decidedConsoleCard,
 } from '../src/approval-messages.ts';
+import { systemMessages } from '../src/system-messages.ts';
 
 const chat = { adapterId: 'test', chatId: 'chat' };
 
@@ -87,4 +89,35 @@ test('the pending reply is short and promises nothing', () => {
     approvalMessages('zh-TW').pendingReply,
     '這個要先確認，確認後就會生效。',
   );
+});
+
+test('a decided console card drops the reply instruction and states the result, who and when', () => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const m = approvalMessages(locale);
+    const sandbox = systemMessages(locale).sandbox;
+    const card = ['Title', m.reply, 'Content'].join('\n');
+    assert.equal(
+      decidedConsoleCard(locale, card, 'approve', {
+        at: '2026-12-11 09:54',
+        by: 'Ann',
+      }),
+      `Title\nContent\n\n${m.decisions.approve} · Ann · 2026-12-11 09:54`,
+    );
+    assert.equal(
+      decidedConsoleCard(
+        locale,
+        ['Run?', sandbox.reply, 'argv:', '["curl"]'].join('\n'),
+        'deny',
+        { at: '2026-12-11 09:55', by: 'Ann' },
+      ),
+      `Run?\nargv:\n["curl"]\n\n${m.decisions.deny} · Ann · 2026-12-11 09:55`,
+    );
+    // An expiry has no one who decided it.
+    assert.equal(
+      decidedConsoleCard(locale, `Title\n\n${m.reply}`, 'expired', {
+        at: '2026-12-11 10:00',
+      }),
+      `Title\n\n${m.decisions.expired} · 2026-12-11 10:00`,
+    );
+  }
 });
