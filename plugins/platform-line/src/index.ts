@@ -183,7 +183,6 @@ export class LineAdapter implements PlatformAdapter {
   readonly #seen = new Lru<true>(4096);
   /** Messages still waiting for their sender profile before they are emitted. */
   readonly #emitting = new Map<string, Promise<void>>();
-  readonly #sent = new Lru<true>(4096);
   readonly #quotes = new Lru<string>(4096);
   readonly #replies = new Lru<ReplyToken>(4096);
   readonly #postbackReplies = new Lru<ReplyToken & { chatId: string }>(4096);
@@ -405,7 +404,6 @@ export class LineAdapter implements PlatformAdapter {
       this.#ownEndpoints.clear();
       this.#replacedEndpoint = undefined;
       this.#seen.clear();
-      this.#sent.clear();
       this.#quotes.clear();
       this.#replies.clear();
       this.#postbackReplies.clear();
@@ -454,7 +452,6 @@ export class LineAdapter implements PlatformAdapter {
       const { inbound, profilePath, quoteToken, replyToken } = mapped;
       const { chatId, messageId } = inbound;
       if (inbound.userId === this.#botIdentity?.id) inbound.botMessage = true;
-      const replyTo = inbound.replyTo?.id;
       if (replyToken)
         this.#replies.set(messageKey(chatId, messageId), {
           messageId,
@@ -463,9 +460,6 @@ export class LineAdapter implements PlatformAdapter {
         });
       if (quoteToken)
         this.#quotes.set(messageKey(chatId, messageId), quoteToken);
-      inbound.repliesToBot =
-        replyTo !== undefined &&
-        this.#sent.get(messageKey(chatId, replyTo)) === true;
       const key = messageKey(chatId, messageId);
       const emitting = this.#emit(ctx, inbound, profilePath, signal)
         .catch((error: unknown) => {
@@ -917,8 +911,6 @@ export class LineAdapter implements PlatformAdapter {
             parts.length ? (deadline ?? performance.now() + 8_000) : undefined,
           );
           for (const [index, messageId] of ids.entries()) {
-            if (!signal.aborted)
-              this.#sent.set(messageKey(chatId, messageId), true);
             const item = batch[index]!;
             const { text } = item;
             const mediaId = item.handle?.id;

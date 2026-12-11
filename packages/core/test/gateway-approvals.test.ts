@@ -2052,6 +2052,12 @@ test(
   async (t) => {
     let runCount = 0;
     const f = await fixture(t, async function* (request) {
+      // A member's text reply to the card is a reply to the bot, not a decision.
+      const current = request.context.findLast(({ message }) => message);
+      if (current?.message?.id === 'forged') {
+        yield { type: 'text.final', text: 'NO_REPLY: not a decision' };
+        return;
+      }
       runCount++;
       const tool = request.tools[0];
       assert.ok(tool);

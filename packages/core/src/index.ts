@@ -3529,6 +3529,7 @@ export class Gateway {
     const replyId = event.replyTo?.id;
     const {
       incognitoThreadId: replyThread,
+      repliesToBot: quotesBot,
       replyTo: resolvedReply,
       sensitiveReply,
     } = resolveReplyTarget(
@@ -3540,6 +3541,10 @@ export class Gateway {
     );
     const replyTo =
       event.replyTo || replyThread !== undefined ? resolvedReply : undefined;
+    // A stored bot message in this chat outlasts the platform's own record of it.
+    const repliesToBot =
+      event.repliesToBot === true ||
+      (replyTo !== undefined && quotesBot === true);
     // Raw platform data repeats the quote, so a sensitive one drops it too.
     const sensitiveRaw =
       sensitiveReply === true && (replyTo !== undefined || !!event.replyTo);
@@ -3576,7 +3581,7 @@ export class Gateway {
             userDisplay: event.userDisplay,
             userUsername: event.userUsername,
             ...(event.mentionsBot === true && { mentionsBot: true }),
-            ...(event.repliesToBot === true && { repliesToBot: true }),
+            ...(repliesToBot && { repliesToBot: true }),
             ...(privateReply && { privateReply }),
             ...(incognitoPrompt && { incognitoPrompt }),
             ...(incognitoThread && { incognitoThread }),
@@ -3618,6 +3623,7 @@ export class Gateway {
     const message = {
       ...event,
       replyTo,
+      ...(repliesToBot && { repliesToBot }),
       raw: privateRaw || sensitiveRaw ? undefined : event.raw,
       text: stored.text,
     };
@@ -3831,7 +3837,7 @@ export class Gateway {
       isPriorAlbumItem()
         ? { triggered: false, reason: 'not-addressed' as const }
         : decideTrigger(
-            event,
+            message,
             owner,
             allowlisted,
             adapter.capabilities.ownerReplyTriggers,
@@ -3847,7 +3853,7 @@ export class Gateway {
       !this.#removingPlatform(adapter.id) &&
       !this.#removingAgentRoute(chat) &&
       shouldTrigger(
-        { ...event, mentionsBot: true },
+        { ...message, mentionsBot: true },
         owner,
         allowlisted,
         adapter.capabilities.ownerReplyTriggers,
