@@ -339,6 +339,8 @@ export function chatFixtures(now: number) {
     p?: AdminPerson;
     reason?: TriggerReason;
     replyTo?: number;
+    /** When the owner re-triggered the message from the console. */
+    retriggeredAt?: number;
     seq: number;
     taskId?: string;
     text: string;
@@ -359,6 +361,7 @@ export function chatFixtures(now: number) {
       p: people.sis,
       text: '好啊 我週六下午才有空，早上要練琴',
       reason: 'not-addressed',
+      retriggeredAt: day(1, 21, 40),
     },
     {
       seq: 327,
@@ -502,17 +505,30 @@ export function chatFixtures(now: number) {
         userId: row.p?.userId ?? null,
         displayName: row.p?.display ?? null,
         deleted: Boolean(row.deleted),
-        ...(row.reason && {
-          trigger: {
-            adapterId: chat.adapterId,
-            chatId: chat.chatId,
-            at: row.at,
-            messageId: String(9480 + row.seq),
-            reason: row.reason,
-            triggered: Boolean(row.taskId),
-            taskId: row.taskId ?? null,
-          },
-        }),
+        ...(row.reason &&
+          (() => {
+            const decision = {
+              adapterId: chat.adapterId,
+              chatId: chat.chatId,
+              at: row.at,
+              messageId: String(9480 + row.seq),
+              reason: row.reason,
+              triggered: Boolean(row.taskId),
+              taskId: row.taskId ?? null,
+            };
+            const triggers = row.retriggeredAt
+              ? [
+                  decision,
+                  {
+                    ...decision,
+                    at: row.retriggeredAt,
+                    reason: 'manual' as const,
+                    triggered: true,
+                  },
+                ]
+              : [decision];
+            return { trigger: triggers.at(-1), triggers };
+          })()),
       }))
       .sort((a, b) => b.seq - a.seq);
 
@@ -636,6 +652,7 @@ export function chatFixtures(now: number) {
     chat: family,
     messages: messages(family, raw),
     older: 325,
+    taskCount: tasks.length + 6,
     tasks,
     approvals: [
       {
@@ -652,6 +669,8 @@ export function chatFixtures(now: number) {
         decidedAt: null,
         decidedBy: null,
         taskId: 't_5c1e7a3f',
+        summary:
+          '排程提醒：2026年12月10日 18:30在「家庭群組」，內容「六點半了，準備出門去鼎泰豐信義店（19:30，4 位）」',
         resource: { type: 'schedule', id: 'dinner', deliveryKey: 'k' },
         args: JSON.stringify(
           {
@@ -857,6 +876,7 @@ export function chatFixtures(now: number) {
     [newcomers.chatId]: {
       chat: newcomers,
       messages: messages(newcomers, lineRows),
+      taskCount: 0,
       tasks: [],
       approvals: [],
       schedules: [],
@@ -874,6 +894,7 @@ export function chatFixtures(now: number) {
           },
         ),
         decided(newcomers, 'exec.request', '沙箱執行指令', kob, {
+          summary: 'pnpm install && pnpm test',
           status: 'expired',
           decidedAt: now - 2 * 86_400_000,
         }),
@@ -882,6 +903,7 @@ export function chatFixtures(now: number) {
     [quiet.chatId]: {
       chat: quiet,
       messages: [],
+      taskCount: 0,
       tasks: [],
       approvals: [],
       schedules: [],

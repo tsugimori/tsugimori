@@ -338,6 +338,22 @@ function taskTickets(
     });
 }
 
+/** The display name of the person who sent the task's triggering message. */
+function taskSender(store: Store, task: TaskRecord) {
+  const source = store.getMessage(
+    task,
+    task.sourceMessageId,
+    task.sourceChatId ?? '',
+    false,
+  );
+  return source?.direction === 'inbound' && source.userId
+    ? (store.getUserDisplay({
+        adapterId: task.adapterId,
+        userId: source.userId,
+      }) ?? null)
+    : null;
+}
+
 export function adminReader({
   agentInfo,
   config,
@@ -637,6 +653,7 @@ export function adminReader({
         expiresAt: approval.expiresAt,
         failureReason: approval.failureReason ?? null,
         imagePath: approval.imagePath ?? null,
+        summary: approval.summary ?? null,
         taskId: approval.taskId,
         args: call ? showTool(call).args : null,
       };
@@ -719,6 +736,8 @@ export function adminReader({
                 threadId: chat?.threadId ?? null,
                 status: task.status,
                 id: task.id,
+                createdAt: task.createdAt,
+                startedAt: task.startedAt,
                 durationMs:
                   task.startedAt !== null && task.finishedAt !== null
                     ? task.finishedAt - task.startedAt
@@ -757,7 +776,7 @@ export function adminReader({
           ),
         platforms: platforms(),
         ingress: ingress(),
-        jobs: store.jobStatusCounts(),
+        tasks: store.adminTaskStates(),
         records: {
           ...store.recordUsage(),
           maxBytes: config().records?.maxBytes ?? defaultRecordsMaxBytes,
@@ -774,7 +793,7 @@ export function adminReader({
       const chat = getChat(ref, now);
       if (!chat) return;
       const window = store.listChatMessages(ref, before);
-      const decisions = store.triggersForMessages(window.map(({ seq }) => seq));
+      const decisions = store.triggerHistory(window.map(({ seq }) => seq));
       const oldest = window.length === 100 ? window.at(-1) : undefined;
       const page = store.adminChatTasks(ref, {
         before,
@@ -793,15 +812,20 @@ export function adminReader({
       );
       return {
         chat,
-        messages: window.map((message) => ({
-          ...message,
-          ...(isConsoleMessage(message.messageId) && { console: true }),
-          trigger: decisions.get(message.seq),
-        })),
+        messages: window.map((message) => {
+          const triggers = decisions.get(message.seq);
+          return {
+            ...message,
+            ...(isConsoleMessage(message.messageId) && { console: true }),
+            trigger: triggers?.at(-1),
+            ...(triggers && { triggers }),
+          };
+        }),
         older: oldest?.seq,
         approvals: approvals.filter(({ status }) => status === 'pending'),
         recentApprovals: approvals.filter(({ status }) => status !== 'pending'),
         schedules: schedulesDetails(store.adminChatSchedules(ref, 20)),
+        taskCount: store.adminChatTaskCount(ref),
         tasks: page.map((task) => ({
           ...taskDetails(
             store,
@@ -839,6 +863,7 @@ export function adminReader({
           requestedAt: approval.requestedAt,
           requester: approval.requester,
           resource: approval.resource,
+          summary: approval.summary ?? null,
           taskId: approval.taskId,
           status:
             approval.status === 'pending' &&
@@ -894,7 +919,11 @@ export function adminReader({
       if (!task) return;
       const execution = store.getTaskExecution(taskId);
       const calls = store.taskToolCalls([taskId]);
-      const detailedTask = taskDetails(store, task, calls.map(showTool), true);
+      const turn = store.taskTurn(taskId);
+      const detailedTask = {
+        ...taskDetails(store, task, calls.map(showTool), true),
+        ...(turn !== undefined && { turn }),
+      };
       const bySeq = new Map(detailedTask.tools.map((call) => [call.seq, call]));
       const events: TaskEvent[] = [];
       const stored = store.getTaskEvents(taskId);
@@ -925,6 +954,7 @@ export function adminReader({
         task: detailedTask,
         pruned: execution?.pruned ?? false,
         tickets: taskTickets(store, task, calls),
+        sender: taskSender(store, task),
         events,
         trigger:
           task.purpose === 'memory' ? undefined : store.triggerForTask(task),

@@ -183,17 +183,29 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
     agents: () => [],
     workspace: () => ({ locale: 'zh-TW', timezone: 'Asia/Taipei' }),
     overview: () => ({
-      ingress: { publications: [], probe: { state: 'unconfigured' } },
+      ingress: {
+        publications: [],
+        probe: { state: 'unconfigured' },
+        checks: [],
+        checksAt: '2026-12-10T07:00:00.000Z',
+      },
       records: { bytes: 0, maxBytes: 2147483648 },
       chats: [chat],
-      totals: { chats: 1, tasksToday: 4, failedToday: 2, pendingApprovals: 0 },
-      jobs: { running: 2, queued: 1 },
+      totals: {
+        chats: 1,
+        tasksToday: 4,
+        failedToday: 2,
+        pendingApprovals: 0,
+        silentToday: 1,
+      },
+      tasks: { running: 2, queued: 1 },
     }),
     task: async (id) =>
       id === 'task'
         ? {
             tickets: [{ id: 60, title: payload }],
             pruned: false,
+            sender: payload,
             task: {
               ...ref,
               id,
@@ -204,6 +216,7 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
               finishedAt: 3,
               status: 'sent',
               tools: [],
+              turn: 5,
             },
             events: [
               { kind: 'text', at: 2, seq: 1, data: { text: 'Agent reply' } },
@@ -254,7 +267,23 @@ async function fixture(overrides: Partial<AdminReader> = {}) {
         ? {
             chat,
             older: before === undefined ? 2 : undefined,
+            taskCount: 7,
             tasks: [],
+            approvals: [
+              {
+                ...ref,
+                id: 'approval',
+                action: 'exec.run',
+                resource: { type: 'chat', ...ref },
+                requester: 'u',
+                status: 'pending',
+                decidedAt: null,
+                decidedBy: null,
+                expiresAt: null,
+                taskId: 'task',
+                summary: 'Run the nightly backup',
+              },
+            ],
             messages: [
               {
                 deleted: false,
@@ -922,23 +951,37 @@ test('owners and viewers read the development APIs and the requester role', asyn
   assert.equal((await fetch(f.url + '/api/develop')).status, 403);
 });
 
-test('viewers read the overview, task list and task detail with their new fields', async (t) => {
+test('viewers read the overview, task list, task detail and chat page with their new fields', async (t) => {
   const f = await fixture();
   t.after(f.stop);
   for (const who of [headers, viewerHeaders]) {
     const overview = await (
       await fetch(f.url + '/api/overview', { headers: who })
     ).json();
-    assert.deepEqual(overview.jobs, { running: 2, queued: 1 });
+    assert.deepEqual(overview.tasks, { running: 2, queued: 1 });
+    assert.equal(overview.totals.silentToday, 1);
+    assert.equal(overview.ingress.checksAt, '2026-12-10T07:00:00.000Z');
     const detail = await (
       await fetch(f.url + '/api/task?id=task', { headers: who })
     ).json();
     assert.deepEqual(detail.tickets, [{ id: 60, title: payload }]);
     assert.equal(detail.pruned, false);
-    assert.equal(
-      (await fetch(f.url + '/api/tasks?limit=25', { headers: who })).status,
-      200,
-    );
+    assert.equal(detail.sender, payload);
+    assert.equal(detail.task.turn, 5);
+    const list = await fetch(f.url + '/api/tasks?limit=25', { headers: who });
+    assert.equal(list.status, 200);
+    const { tasks } = (await list.json()) as {
+      tasks: { errorCode: string | null; sender: string | null }[];
+    };
+    assert.ok(tasks.some(({ errorCode }) => errorCode));
+    assert.ok(tasks.some(({ sender }) => sender));
+    const conversation = await (
+      await fetch(f.url + '/api/chat?adapter=telegram-main&id=room', {
+        headers: who,
+      })
+    ).json();
+    assert.equal(conversation.taskCount, 7);
+    assert.equal(conversation.approvals[0].summary, 'Run the nightly backup');
   }
 });
 

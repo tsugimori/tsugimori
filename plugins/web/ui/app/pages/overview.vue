@@ -59,7 +59,7 @@ const stats = computed(() => {
     ({ lastActivity }) =>
       lastActivity !== null && dayKey(lastActivity, zone.value) === today.value,
   ).length;
-  const { tasksToday, failedToday, pendingApprovals } = d.totals;
+  const { tasksToday, failedToday, pendingApprovals, silentToday } = d.totals;
   return [
     {
       label: o.stats.chats,
@@ -71,16 +71,16 @@ const stats = computed(() => {
     },
     {
       label: o.stats.running,
-      value: d.jobs.running,
-      sub: d.jobs.queued ? o.stats.queued(d.jobs.queued) : o.stats.noQueue,
+      value: d.tasks.running,
+      sub: d.tasks.queued ? o.stats.queued(d.tasks.queued) : o.stats.noQueue,
       dot: 'run',
       tone: undefined,
-      to: '/jobs',
+      to: '/tasks?status=running',
     },
     {
       label: o.stats.tasksToday,
       value: tasksToday,
-      sub: tasksToday ? o.stats.allTasks : '—',
+      sub: tasksToday ? o.stats.silent(silentToday) : '—',
       dot: 'neutral',
       tone: undefined,
       to: '/tasks',
@@ -628,9 +628,13 @@ function summaryText(chat: AdminChat) {
                   : m.ov.health.checksOk
             }}</span
           >
-          <span class="sub">{{
-            m.ov.health.checkCount(data.ingress.checks.length)
-          }}</span>
+          <span class="sub"
+            >{{ m.ov.health.checkCount(data.ingress.checks.length)
+            }}<template v-if="data.ingress.checksAt">
+              ·
+              {{ clock(Date.parse(data.ingress.checksAt), zone) }}</template
+            ></span
+          >
         </div>
         <div
           v-for="check in data.ingress.checks.filter(
@@ -816,10 +820,8 @@ function summaryText(chat: AdminChat) {
                     <span class="tg" :class="'tone-' + taskTone(task.status)">{{
                       m.ops.status[task.status] ?? task.status
                     }}</span>
-                    <span class="sub">{{
-                      task.durationMs === null
-                        ? '—'
-                        : seconds(task.durationMs, locale)
+                    <span class="sub num">{{
+                      clock(task.startedAt ?? task.createdAt, zone)
                     }}</span>
                   </NuxtLink>
                 </div>

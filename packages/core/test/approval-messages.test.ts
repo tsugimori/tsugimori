@@ -7,6 +7,7 @@ import {
   approvalContentLimit,
   approvalMessages,
   approvalPrompt,
+  approvalSummary,
   decidedConsoleCard,
 } from '../src/approval-messages.ts';
 import { systemMessages } from '../src/system-messages.ts';
@@ -120,4 +121,75 @@ test('a decided console card drops the reply instruction and states the result, 
       `Title\n\n${m.decisions.expired} · 2026-12-11 10:00`,
     );
   }
+});
+
+test('an approval summary is its description on one line, or a schedule’s time, destination and content', (t) => {
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  store.ensureChat({ ...chat, kind: 'group', title: 'Family' }, true);
+  const request = {
+    action: 'exec.run',
+    resource: { type: 'global' as const },
+  };
+  const summary = (
+    description?: Parameters<
+      typeof approvalSummary
+    >[0]['request']['description'],
+  ) =>
+    approvalSummary({
+      chat,
+      locale: 'en',
+      request: { ...request, description },
+      store,
+      workspace: '/workspace',
+    });
+  assert.equal(summary(), undefined);
+  assert.equal(summary('  '), undefined);
+  assert.equal(summary('apt install\n  podman'), 'apt install podman');
+  assert.equal(
+    summary({ text: 'Edit rules.md', code: [{ offset: 5, length: 8 }] }),
+    'Edit rules.md',
+  );
+  assert.equal(
+    summary((path) => `Target: ${path('/workspace/AGENTS.md')}`),
+    'Target: AGENTS.md',
+  );
+  const long = summary('x'.repeat(300))!;
+  assert.equal([...long].length, 200);
+  assert.ok(long.endsWith('…'));
+
+  const schedule = {
+    address: chat,
+    content: 'Leave for dinner\nat 18:30',
+    deliveryKey: 'delivery',
+    dueAt: Date.UTC(2026, 11, 10, 10, 30),
+    id: 'schedule',
+    kind: 'message' as const,
+    operation: 'create' as const,
+    reasons: ['delivery' as const],
+    recipients: [],
+    reuseGrant: false,
+    target: chat,
+    timezone: 'UTC',
+  };
+  const scheduled = (locale: 'en' | 'zh-TW', hideScheduleDestination = false) =>
+    approvalSummary({
+      chat,
+      hideScheduleDestination,
+      locale,
+      request: { action: 'schedule.create', resource: { type: 'global' } },
+      schedule,
+      store,
+      workspace: '/workspace',
+    })!;
+  assert.equal(
+    scheduled('en'),
+    'Schedule a reminder in Family, Dec 10, 2026 10:30: “Leave for dinner at 18:30”',
+  );
+  assert.equal(
+    scheduled('zh-TW'),
+    '排程提醒：2026年12月10日 10:30在「Family」，內容「Leave for dinner at 18:30」',
+  );
+  assert.match(scheduled('en', true), / in Another chat, /);
+  assert.doesNotMatch(scheduled('en', true), /Family/);
 });

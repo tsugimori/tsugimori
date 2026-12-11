@@ -47,6 +47,30 @@ export function filterCount(filters: TaskFilters) {
   );
 }
 
+/**
+ * A typed day, such as `2026/12/10`, `2026-12-1` or `2026年12月10日`, as the
+ * URL's `2026-12-10`: empty for empty text, undefined for text that is no day.
+ */
+export function parseDay(text: string) {
+  const value = text.trim();
+  if (!value) return '';
+  const [, year, month, day] =
+    /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/.exec(value) ??
+    [];
+  if (!year || !month || !day) return;
+  const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  const time = Date.parse(iso + 'T00:00:00Z');
+  return Number.isFinite(time) &&
+    new Date(time).toISOString().slice(0, 10) === iso
+    ? iso
+    : undefined;
+}
+
+/** A URL day such as `2026-12-10` as the filter shows it, `2026/12/10`. */
+export function dayText(day: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.replaceAll('-', '/') : day;
+}
+
 /** The UTC offset of a time zone on a day, such as `+08:00`. */
 export function zoneOffset(day: string, timeZone: string) {
   const name = new Intl.DateTimeFormat('en-US', {

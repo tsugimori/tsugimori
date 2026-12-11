@@ -362,7 +362,7 @@ Some agent actions need a person's approval: schedule deliveries, chat rule and 
 
 The designated approver or the platform owner presses **Approve** or **Deny** where buttons are supported, or replies directly to the card with a decision word. Replies and buttons from bots count the same as from people.
 
-The owner can also approve once or deny a pending approval from the chat page of the [admin console](../plugins/web/README.md#chat-writes). It is the same decision as pressing the card's button: the card is edited, the owner is recorded as the decider, and the request continues or ends the same way. Standing choices, such as **This chat** on a sandbox card, stay on the card.
+The owner can also approve once or deny a pending approval from the chat page of the [admin console](../plugins/web/README.md#chat-writes). It is the same decision as pressing the card's button: the card is edited, the owner is recorded as the decider, and the request continues or ends the same way. Standing choices, such as **This chat** on a sandbox card, stay on the card. When an approval is requested the gateway also keeps one sentence of what it asks for, which the console lists with it: the request's description, or for a schedule its time, destination and content. The card itself is unchanged.
 
 | Decision           | English replies                                                 | Traditional Chinese replies                  |
 | ------------------ | --------------------------------------------------------------- | -------------------------------------------- |

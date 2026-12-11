@@ -269,6 +269,20 @@ export const tasks = sqliteTable(
   ],
 );
 
+/** Each task's turn within the agent session it ran in. */
+export const taskTurns = sqliteTable(
+  'task_turns',
+  {
+    taskId: text('task_id')
+      .primaryKey()
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    sessionId: text('session_id').notNull(),
+    turn: integer('turn').notNull(),
+  },
+  (table) => [index('task_turns_session').on(table.sessionId, table.turn)],
+);
+
 export const toolCalls = sqliteTable(
   'tool_calls',
   {
@@ -313,6 +327,7 @@ export const approvals = sqliteTable(
       NonNullable<ApprovalRecord['promptFormat']>
     >(),
     status: text('status').$type<ApprovalRecord['status']>().notNull(),
+    summary: text('summary'),
     decidedBy: text('decided_by'),
     decidedVia: text('decided_via').$type<ApprovalDecidedVia>(),
     decidedAt: integer('decided_at'),

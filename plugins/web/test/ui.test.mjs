@@ -30,7 +30,12 @@ import {
   staleMinutes,
   ticketTone,
 } from '../ui/app/lib/status.ts';
-import { blankFilters, taskQuery } from '../ui/app/lib/tasks.ts';
+import {
+  blankFilters,
+  dayText,
+  parseDay,
+  taskQuery,
+} from '../ui/app/lib/tasks.ts';
 import {
   ago,
   clock,
@@ -66,6 +71,32 @@ test('task filters become API dates in the workspace time zone, end day included
   assert.equal(query.get('sort'), 'oldest');
   assert.equal(query.get('cursor'), 'next');
   assert.equal(query.get('limit'), '25');
+});
+
+test('typed filter dates become URL days, and URL days show as typed dates', () => {
+  for (const text of [
+    '2026/12/10',
+    '2026-12-10',
+    ' 2026/12/10 ',
+    '2026.12.10',
+    '2026年12月10日',
+  ])
+    assert.equal(parseDay(text), '2026-12-10', text);
+  assert.equal(parseDay('2026/1/5'), '2026-01-05');
+  assert.equal(parseDay(''), '');
+  assert.equal(parseDay('  '), '');
+  for (const text of [
+    '2026/02/30',
+    '2026/13/01',
+    '12/10',
+    'yesterday',
+    '2026/12',
+  ])
+    assert.equal(parseDay(text), undefined, text);
+  assert.equal(dayText('2026-12-10'), '2026/12/10');
+  assert.equal(dayText(''), '');
+  // A value that is no day stays as written, so the URL's error shows it.
+  assert.equal(dayText('soon'), 'soon');
 });
 
 test('markdown renders formatting and escapes stored HTML and unsafe URLs', () => {

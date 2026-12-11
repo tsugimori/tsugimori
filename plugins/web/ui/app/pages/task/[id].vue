@@ -68,6 +68,18 @@ const place_ = computed(() => zoneName(zone.value, locale.value));
 const chatTitle = computed(
   () => tracing.data.value?.chat.title ?? task.value?.chatId ?? '',
 );
+/** The header's chat, sender and session turn, each only when known. */
+const headerContext = computed(() =>
+  [
+    chatTitle.value,
+    data.value?.sender,
+    task.value?.turn === undefined
+      ? undefined
+      : m.value.td.turn(task.value.turn),
+  ]
+    .filter(Boolean)
+    .join(' · '),
+);
 const platform = computed(() =>
   tracing.data.value ? platformName(tracing.data.value.chat.platform) : '',
 );
@@ -691,12 +703,7 @@ const tasksInChat = computed(() =>
           </span>
           <span v-else class="muted">{{ m.td.noTicket }}</span>
           <span class="td-divider" aria-hidden="true" />
-          <span class="muted"
-            >{{ chatTitle
-            }}<template v-if="data.cliAdditions">
-              · {{ m.td.turn(data.cliAdditions.turn) }}</template
-            ></span
-          >
+          <span class="muted">{{ headerContext }}</span>
         </div>
         <dl class="td-metrics">
           <div v-for="metric in metrics" :key="metric.label" class="cell-col">
@@ -1923,31 +1930,6 @@ const tasksInChat = computed(() =>
                 <span v-if="!outcome?.fileOverlaps?.length" class="muted">{{
                   m.td.noParallel
                 }}</span>
-              </div>
-            </div>
-            <div v-if="data.refs" class="okv td-side-kv">
-              <span class="hd">{{ m.td.versions }}</span>
-              <div class="cell-col td-gap2">
-                <span class="line wrap"
-                  ><span class="sub">tsugimori</span
-                  ><code class="mono">{{
-                    data.refs.tsugimori.commit.slice(0, 12)
-                  }}</code
-                  ><span
-                    v-if="data.refs.tsugimori.dirty"
-                    class="tg tone-warn"
-                    >{{ m.td.dirty }}</span
-                  ></span
-                >
-                <span class="line wrap"
-                  ><span class="sub">workspace</span
-                  ><code class="mono">{{
-                    data.refs.workspace?.commit?.slice(0, 12) ?? '—'
-                  }}</code
-                  ><span class="sub">{{
-                    m.td.fileCount(data.refs.workspace?.files.length ?? 0)
-                  }}</span></span
-                >
               </div>
             </div>
           </template>

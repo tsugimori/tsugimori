@@ -33,9 +33,11 @@ import {
 import {
   blankFilters,
   cacheHit,
+  dayText,
   filterCount,
   filterKeys,
   fullTokens,
+  parseDay,
   taskQuery,
   tokenPair,
 } from '../lib/tasks.ts';
@@ -64,7 +66,22 @@ const sort = computed<AdminTaskSort>(() => {
     : 'newest';
 });
 const draft = ref(fromQuery());
-watch(applied, (value) => (draft.value = { ...value }));
+// The date fields take typed days such as 2026/12/10; the URL keeps 2026-12-10.
+const days = (filters: TaskFilters) => ({
+  from: dayText(filters.from),
+  to: dayText(filters.to),
+});
+const dateText = ref(days(draft.value));
+const dateChecked = ref(false);
+const badDates = computed(() => ({
+  from: dateChecked.value && parseDay(dateText.value.from) === undefined,
+  to: dateChecked.value && parseDay(dateText.value.to) === undefined,
+}));
+watch(applied, (value) => {
+  draft.value = { ...value };
+  dateText.value = days(value);
+  dateChecked.value = false;
+});
 
 // Pages follow the API cursor; going back reuses the earlier cursors.
 const cursors = ref<(string | null)[]>([null]);
@@ -91,9 +108,18 @@ function navigate(filters: TaskFilters, nextSort = sort.value) {
   if (nextSort !== 'newest') query.sort = nextSort;
   return navigateTo({ path: '/tasks', query });
 }
-const apply = () => navigate(draft.value);
+function apply() {
+  const from = parseDay(dateText.value.from);
+  const to = parseDay(dateText.value.to);
+  dateChecked.value = true;
+  if (from === undefined || to === undefined) return;
+  dateChecked.value = false;
+  return navigate({ ...draft.value, from, to });
+}
 function clear() {
   draft.value = blankFilters();
+  dateText.value = days(draft.value);
+  dateChecked.value = false;
   return navigate(blankFilters());
 }
 function next() {
@@ -161,11 +187,7 @@ const chips = computed(() => {
     f.agent && t.agent(f.agent),
     f.platform && t.platform(platformName(f.platform)),
     f.chat && t.chat(chat?.label ?? f.chat),
-    (f.from || f.to) &&
-      t.dates(
-        f.from.slice(5).replace('-', '/') || '…',
-        f.to.slice(5).replace('-', '/') || '…',
-      ),
+    (f.from || f.to) && t.dates(dayText(f.from) || '…', dayText(f.to) || '…'),
   ].filter(Boolean) as string[];
 });
 
@@ -213,6 +235,14 @@ function row(task: AdminTaskSummary) {
     reason: task.triggerReason
       ? (m.value.ops.trigger[task.triggerReason] ?? task.triggerReason)
       : undefined,
+    // Who sent the trigger, and why it triggered.
+    source: [
+      task.sender,
+      task.triggerReason &&
+        (m.value.ops.trigger[task.triggerReason] ?? task.triggerReason),
+    ]
+      .filter(Boolean)
+      .join(' · '),
     tokens: pair ?? '—',
     hit: hit === undefined ? '' : t.cacheHit(hit),
     tokenLine: pair
@@ -234,8 +264,8 @@ const countText = computed(() =>
 const invalidMessage = computed(() =>
   list.error.value?.key === 'invalidTaskFilter' && invalidDates.value
     ? m.value.tasks.invalidDates(
-        applied.value.to.replaceAll('-', '/'),
-        applied.value.from.replaceAll('-', '/'),
+        dayText(applied.value.to),
+        dayText(applied.value.from),
       )
     : list.error.value?.key === 'invalidTaskFilter'
       ? m.value.tasks.invalidFilter
@@ -316,20 +346,28 @@ const invalidMessage = computed(() =>
     <div class="fl">
       <span class="hd">{{ m.tasks.dates(place) }}</span>
       <span class="line tk-gap4">
-        <span class="in tk-date" :class="{ invalid: invalidDates }"
+        <span
+          class="in tk-date"
+          :class="{ invalid: invalidDates || badDates.from }"
           ><Calendar :size="13" aria-hidden="true" /><input
-            v-model="draft.from"
-            type="date"
+            v-model="dateText.from"
+            inputmode="numeric"
+            autocomplete="off"
             :aria-label="m.tasks.from"
-            :aria-invalid="invalidDates"
+            :aria-invalid="invalidDates || badDates.from"
+            :placeholder="m.tasks.fromPlaceholder"
         /></span>
         <span class="muted">–</span>
-        <span class="in tk-date" :class="{ invalid: invalidDates }"
+        <span
+          class="in tk-date"
+          :class="{ invalid: invalidDates || badDates.to }"
           ><Calendar :size="13" aria-hidden="true" /><input
-            v-model="draft.to"
-            type="date"
+            v-model="dateText.to"
+            inputmode="numeric"
+            autocomplete="off"
             :aria-label="m.tasks.to"
-            :aria-invalid="invalidDates"
+            :aria-invalid="invalidDates || badDates.to"
+            :placeholder="m.tasks.toPlaceholder"
         /></span>
       </span>
     </div>
@@ -342,8 +380,14 @@ const invalidMessage = computed(() =>
     <span class="meta tk-active">{{
       activeCount ? m.tasks.active(activeCount) : m.tasks.noFilters
     }}</span>
-    <div v-if="invalidDates" role="alert" class="tk-date-error">
-      <CircleAlert :size="13" aria-hidden="true" />{{ m.tasks.endBeforeStart }}
+    <div
+      v-if="badDates.from || badDates.to || invalidDates"
+      role="alert"
+      class="tk-date-error"
+    >
+      <CircleAlert :size="13" aria-hidden="true" />{{
+        badDates.from || badDates.to ? m.tasks.badDate : m.tasks.endBeforeStart
+      }}
     </div>
   </form>
 
@@ -505,16 +549,24 @@ const invalidMessage = computed(() =>
                 >
                 <span class="tr1" :title="r.text">{{ r.text }}</span>
               </span>
-              <span v-if="r.reason" class="line sub tk-base">
-                <span class="tr1">{{ r.reason }}</span>
-                <code class="cd">{{ r.task.triggerReason }}</code>
+              <span v-if="r.reason || r.task.sender" class="line sub tk-base">
+                <span class="tr1">{{ r.source }}</span>
+                <code v-if="r.reason" class="cd">{{
+                  r.task.triggerReason
+                }}</code>
               </span>
               <span
                 v-if="r.task.error"
-                class="sub tr1 tk-note"
+                class="sub line tk-base tk-note"
                 :class="r.noteTone"
                 :title="r.task.error"
-                >{{ r.task.error }}</span
+                ><span class="tr1">{{ r.task.error }}</span
+                ><template v-if="r.task.errorCode"
+                  ><code class="cd">{{ r.task.errorCode }}</code
+                  ><span class="tk-more">{{
+                    m.tasks.detailOnly
+                  }}</span></template
+                ></span
               >
             </span>
             <span role="cell" class="cell-col">
@@ -569,15 +621,21 @@ const invalidMessage = computed(() =>
             >
             <span class="tr1">{{ r.text }}</span>
           </span>
-          <span v-if="r.reason" class="line sub tk-base">
-            <span class="tr1">{{ r.reason }}</span>
-            <code class="cd">{{ r.task.triggerReason }}</code>
+          <span v-if="r.reason || r.task.sender" class="line sub tk-base">
+            <span class="tr1">{{ r.source }}</span>
+            <code v-if="r.reason" class="cd">{{ r.task.triggerReason }}</code>
           </span>
           <span
             v-if="r.task.silent || r.task.error"
-            class="sub tr1 tk-note tk-card-note"
+            class="sub line tk-base tk-note tk-card-note"
             :class="r.task.silent ? 'wait' : r.noteTone"
-            >{{ r.task.silent ? m.ops.silentReason : r.task.error }}</span
+            ><span class="tr1">{{
+              r.task.silent ? m.ops.silentReason : r.task.error
+            }}</span
+            ><template v-if="!r.task.silent && r.task.errorCode"
+              ><code class="cd">{{ r.task.errorCode }}</code
+              ><span class="tk-more">{{ m.tasks.detailOnly }}</span></template
+            ></span
           >
           <span class="tr1 sub"
             >{{ r.task.agentId ?? '—' }} ·
@@ -746,15 +804,39 @@ const invalidMessage = computed(() =>
         <div class="fl">
           <span class="tk-field">{{ m.tasks.dates(place) }}</span>
           <div class="tk-grid2">
-            <span class="in tall"
-              ><input
-                v-model="draft.from"
-                type="date"
+            <span
+              class="in tall"
+              :class="{ invalid: invalidDates || badDates.from }"
+              ><Calendar :size="15" aria-hidden="true" /><input
+                v-model="dateText.from"
+                inputmode="numeric"
+                autocomplete="off"
                 :aria-label="m.tasks.from"
+                :aria-invalid="invalidDates || badDates.from"
+                :placeholder="m.tasks.fromPlaceholder"
             /></span>
-            <span class="in tall"
-              ><input v-model="draft.to" type="date" :aria-label="m.tasks.to"
+            <span
+              class="in tall"
+              :class="{ invalid: invalidDates || badDates.to }"
+              ><Calendar :size="15" aria-hidden="true" /><input
+                v-model="dateText.to"
+                inputmode="numeric"
+                autocomplete="off"
+                :aria-label="m.tasks.to"
+                :aria-invalid="invalidDates || badDates.to"
+                :placeholder="m.tasks.toPlaceholder"
             /></span>
+          </div>
+          <div
+            v-if="badDates.from || badDates.to || invalidDates"
+            role="alert"
+            class="tk-date-error"
+          >
+            <CircleAlert :size="13" aria-hidden="true" />{{
+              badDates.from || badDates.to
+                ? m.tasks.badDate
+                : m.tasks.endBeforeStart
+            }}
           </div>
         </div>
       </div>
@@ -795,7 +877,7 @@ const invalidMessage = computed(() =>
   width: 172px;
 }
 .tk-date {
-  width: 140px;
+  width: 122px;
 }
 .tk-gap2 {
   gap: 2px;
@@ -951,6 +1033,12 @@ const invalidMessage = computed(() =>
 }
 .tk-note.wait {
   color: var(--wait);
+}
+.tk-more {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
 }
 .tk-card-note {
   line-height: 18px;

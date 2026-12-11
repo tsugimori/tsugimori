@@ -2515,7 +2515,7 @@ test(
 );
 
 test(
-  'approval cards show paths relative to the chat, workspace or basename',
+  'approval cards and their stored summaries show paths relative to the chat, workspace or basename',
   { timeout: 5_000 },
   async (t) => {
     const f = await fixture(t, async function* (request, io) {
@@ -2561,6 +2561,11 @@ test(
           type: 'path',
           path,
         },
+      );
+      // The console's one-sentence summary is the description as the card shows it.
+      assert.equal(
+        f.store.findApprovalByPrompt(chat, card.messageId)?.summary,
+        `Target: ${displayed}`,
       );
       await f.platform.emit({
         type: 'callback',
