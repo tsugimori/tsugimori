@@ -432,8 +432,10 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
       '_nuxt/abcABC12.js',
       '_nuxt/ui.abcABC12.woff2',
       '_nuxt/builds/latest.json',
+      'theme.js',
     ]),
   );
+  await writeFile(join(f.directory, 'theme.js'), 'theme()');
   await mkdir(join(f.directory, '_nuxt', 'builds'));
   await writeFile(join(f.directory, '_nuxt', 'abcABC12.js'), 'app()');
   await writeFile(join(f.directory, '_nuxt', 'private.js'), 'not in manifest');
@@ -474,7 +476,16 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
       'Agent birthday is January 22 (2026-12-02, msg 1, chat fake-main/room)',
     ],
   });
-  for (const route of ['/', '/chat/telegram-main/room/66', '/unknown']) {
+  for (const route of [
+    '/',
+    '/chat/telegram-main/room/66',
+    '/unknown',
+    // Chat IDs are percent-encoded and may end in what looks like an
+    // extension; a reload must still reach the page, not a missing file.
+    '/chats/teams-personal-069193/19%3Aa925e2553a3f4452867af3183994cbff%40thread.v2',
+    '/chats/line-main/Cabc.def',
+    '/chats/telegram-main/-100123_45',
+  ]) {
     const response = await fetch(f.url + route, { headers });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Admin SPA/);
@@ -494,6 +505,9 @@ test('gates HTML, assets, API and SSE and serves only manifest assets', async (t
   });
   assert.match(metadata.headers.get('content-type') ?? '', /application\/json/);
   assert.equal(metadata.headers.get('cache-control'), 'no-store');
+  const theme = await fetch(f.url + '/theme.js', { headers });
+  assert.equal(await theme.text(), 'theme()');
+  assert.match(theme.headers.get('content-type') ?? '', /text\/javascript/);
   const asset = await fetch(f.url + '/_nuxt/abcABC12.js', { headers });
   assert.equal(await asset.text(), 'app()');
   assert.equal(
@@ -1312,6 +1326,35 @@ test('the plain chat history is server-rendered, escaped and paged', async (t) =
     assert.equal(response.status, status, path);
     await response.text();
   }
+});
+
+test('the plain chat history decodes chat IDs that look like file names', async (t) => {
+  const requested: unknown[] = [];
+  const f = await fixture({
+    chat: (ref) => {
+      requested.push(ref);
+      return undefined;
+    },
+  });
+  t.after(f.stop);
+  await writeFile(join(f.directory, 'index.html'), '<html></html>');
+  await writeFile(
+    join(f.directory, 'files.json'),
+    JSON.stringify(['index.html']),
+  );
+  const response = await fetch(
+    f.url +
+      '/chats/teams-personal-069193/19%3Aa925e2553a3f4452867af3183994cbff%40thread.v2?view=history',
+    { headers },
+  );
+  assert.equal(response.status, 404);
+  assert.match(await response.text(), /找不到聊天室/);
+  assert.deepEqual(requested, [
+    {
+      adapterId: 'teams-personal-069193',
+      chatId: '19:a925e2553a3f4452867af3183994cbff@thread.v2',
+    },
+  ]);
 });
 
 const chatBody = { adapter: 'telegram-main', chat: 'room' };

@@ -380,11 +380,14 @@ export class AdminServer {
     }
     const url = new URL(raw, 'http://127.0.0.1');
     if (api) return await this.#api(url, role, request, response);
-    if (/^\/(?:_nuxt|assets)(?:\/|$)|\.[a-z0-9]+$/i.test(path)) {
-      const asset = await this.#assets.get(path.slice(1));
-      if (!asset) return respond(response, 404, m.notFound);
+    // Only the build manifest decides what is a file: a page path may end in
+    // something that looks like an extension, such as a Teams chat ID
+    // `19:…@thread.v2`, and must still reach the page.
+    const asset = await this.#assets.get(path.slice(1));
+    if (asset)
       return respond(response, 200, asset.body, asset.type, asset.cache);
-    }
+    if (/^\/(?:_nuxt|assets)(?:\/|$)/.test(path))
+      return respond(response, 404, m.notFound);
     if (path === '/') {
       response.setHeader('Location', '/overview');
       return respond(response, 302, '');
