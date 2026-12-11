@@ -1055,6 +1055,7 @@ export class LineAdapter implements PlatformAdapter {
 
     const text = decisionText || notice;
     if (!text?.trim()) return;
+    const sent: { messageId: string }[] = [];
     const listener = this.#listener;
     if (!listener || !this.#botIdentity)
       throw new Error('LINE adapter is detached');
@@ -1081,8 +1082,8 @@ export class LineAdapter implements PlatformAdapter {
         .slice(i, i + messagesPerRequest)
         .map((text): LineMessage => ({ type: 'text', text }));
       const batchToken = i === 0 ? token : undefined;
-      if (!push && !batchToken)
-        return withheld(
+      if (!push && !batchToken) {
+        withheld(
           i,
           i > 0
             ? 'reply-limit'
@@ -1090,14 +1091,25 @@ export class LineAdapter implements PlatformAdapter {
               ? 'reply-token-expired'
               : 'no-reply-token',
         );
+        break;
+      }
       try {
-        await this.#sendBatch(batch, chatId, batchToken, push, signal);
+        const { ids } = await this.#sendBatch(
+          batch,
+          chatId,
+          batchToken,
+          push,
+          signal,
+        );
+        sent.push(...ids.map((messageId) => ({ messageId })));
       } catch (error) {
         if (!(error instanceof ReplyRejected)) throw error;
         listener.logError?.('line.reply_failed', error.cause);
-        return withheld(i, 'reply-failed');
+        withheld(i, 'reply-failed');
+        break;
       }
     }
+    return { sent };
   }
 
   async #sendBatch(

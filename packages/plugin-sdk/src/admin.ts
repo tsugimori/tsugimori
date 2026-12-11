@@ -7,7 +7,7 @@ import type {
   ResourceRef,
 } from './index.ts';
 import type { PublicationStatus } from './ingress.ts';
-import type { RenderedContextMessage } from './media.ts';
+import type { RenderedContextMessage, ReplySystemMessage } from './media.ts';
 import type { CheckItem } from './setup.ts';
 import type { WebhookStatus } from './webhooks.ts';
 
@@ -467,6 +467,12 @@ export interface AdminConversation {
     /** The platform message ID, which `replyTo` of another message names. */
     messageId?: string;
     recordedAt: number | null;
+    /**
+     * The bot system message `replyTo` names, such as a progress message or
+     * a menu, which the message list does not hold: its kind, description,
+     * and its kept text or why the text was not kept.
+     */
+    replySystemMessage?: ReplySystemMessage & { text?: string };
     /** The platform message ID this message replies to. */
     replyTo?: string | null;
     seq: number;

@@ -24,6 +24,10 @@ Opening the store applies every pending migration from `packages/storage-sqlite/
 
 `deploymentSchemaMatches()` compares the applied migrations with the migration files of the running revision. The launcher's post-update health check requires a match. An update proposal reports "Includes database migrations" when the new revision changes files under `drizzle/`; the launcher backs up the database before every switch and restores the backup on rollback.
 
+## Bot notices
+
+`bot_notices` records the bot messages that stay out of the chat history: progress messages, menus, setup prompts and replies, and the results a platform sends as new messages after a choice or approval. Each row holds the platform message ID, a kind code and, only for the kinds whose text is fixed wording without user content (`progress-status`, `setup-notice`), that text. `getReplyTarget` reads a stored message or, failing that, a notice in the same query, so a reply to a notice counts as a reply to the bot after any number of restarts. History, context, search and the console's message list never read this table.
+
 ## Record retention
 
 Execution records grow with every task. The store counts their size as the sum of:
@@ -31,6 +35,7 @@ Execution records grow with every task. The store counts their size as the sum o
 - Task input and output in `task_records`, and transcript events in `task_events`.
 - Guideline and platform guidance content, and segments the agent CLI added to a turn, that task records reference, in `context_blobs`.
 - Raw platform payloads of messages.
+- The kept text of bot notices in `bot_notices`.
 - Rolling summary versions in `chat_summary_versions`.
 
 Large records are stored compressed with zstd, and the stored size counts.
@@ -38,8 +43,9 @@ Large records are stored compressed with zstd, and the stored size counts.
 `records.maxBytes` in `tsugimori.json` caps this total. It defaults to 2 GiB (2,147,483,648 bytes). The gateway checks usage one minute after startup and hourly thereafter. When usage exceeds the cap, pruning removes data in this order until usage reaches 90% of the cap:
 
 1. Transcripts and task input/output of the oldest finished tasks. Tool-call arguments and results of those tasks are cleared as well.
-2. Raw message payloads, oldest first.
-3. Guideline and platform guidance blobs, and summary versions, that no task record, running task, or current summary still references.
+2. The kept text of bot notices, oldest first. Each notice keeps its message ID and kind, so a reply to it still counts as a reply to the bot.
+3. Raw message payloads, oldest first.
+4. Guideline and platform guidance blobs, and summary versions, that no task record, running task, or current summary still references.
 
 Pruning keeps task outcomes, message text, and tool-call metadata, and it never touches queued or running tasks. Records have no age limit. The gateway logs `records.pruned` with the bytes and task count removed. The admin overview shows current usage, the cap, and the oldest task that still has its full record. See [Memory and context](../../docs/memory-and-context.md) for what execution records contain.
 

@@ -17,6 +17,7 @@ export function recordUsage(db: NodeSQLiteDatabase) {
       + coalesce((SELECT sum(length(cast(data AS blob))) FROM task_events), 0)
       + coalesce((SELECT sum(length(cast(content AS blob))) FROM context_blobs), 0)
       + coalesce((SELECT sum(coalesce(length(raw_z), length(cast(raw AS blob)))) FROM messages), 0)
+      + coalesce((SELECT sum(length(cast(text AS blob))) FROM bot_notices), 0)
       + coalesce((SELECT sum(length(cast(text AS blob))) FROM chat_summary_versions), 0)
       + coalesce((SELECT sum(length(cast(text AS blob)) + coalesce(length(cast(data AS blob)), 0)) FROM job_events), 0) AS bytes,
       (SELECT min(created_at) FROM task_records WHERE pruned = 0) AS oldestFullTaskAt
@@ -81,6 +82,23 @@ export function pruneRecords(
           );
           bytes -= row.bytes;
           tasks++;
+          if (bytes <= target) break;
+        }
+      }
+      // A bot notice keeps its ID and kind, so a reply to it still counts.
+      while (bytes > target) {
+        const batch = tx.all<
+          ChatRef & { bytes: number; messageId: string }
+        >(sql`
+        SELECT adapter_id AS adapterId, chat_id AS chatId, message_id AS messageId,
+          length(cast(text AS blob)) AS bytes FROM bot_notices
+        WHERE text IS NOT NULL ORDER BY updated_at LIMIT 100
+      `);
+        if (!batch.length) break;
+        for (const row of batch) {
+          tx.run(sql`UPDATE bot_notices SET text = NULL WHERE adapter_id = ${row.adapterId}
+            AND chat_id = ${row.chatId} AND message_id = ${row.messageId}`);
+          bytes -= row.bytes;
           if (bytes <= target) break;
         }
       }

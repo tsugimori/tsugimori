@@ -159,6 +159,7 @@ export type {
   QueuedMedia,
   RenderedContextMessage,
   ReplyChainPart,
+  ReplySystemMessage,
   ReplyTarget,
   StickerChoice,
 } from './media.ts';
@@ -531,6 +532,18 @@ export class PlatformStartError extends Error {
   }
 }
 
+/** What `respondToApproval` showed in the chat. */
+export interface ApprovalResponse {
+  /**
+   * New messages the adapter sent to show the feedback, such as LINE's reply
+   * with the decision. The gateway records them as bot messages, so a reply
+   * to one still reaches the bot.
+   */
+  sent?: readonly Pick<SendPart, 'chatId' | 'messageId'>[];
+  /** The text and formatting of the edited message, when the feedback edited it and the adapter reports it. */
+  shown?: SentText;
+}
+
 export interface ApprovalFeedback {
   chatId: string;
   decision?: ApprovalDecision | 'expired' | 'cancelled';
@@ -624,8 +637,9 @@ export interface PlatformAdapter {
   publicStickerId?(
     attachment: Pick<InboundAttachment, 'kind' | 'set' | 'stickerId'>,
   ): string | undefined;
-  /** Resolves to the text and formatting of the edited message when the feedback edited it and the adapter reports it. */
-  respondToApproval?(feedback: ApprovalFeedback): Promise<SentText | void>;
+  respondToApproval?(
+    feedback: ApprovalFeedback,
+  ): Promise<ApprovalResponse | void>;
   searchStickers?(query: string, limit: number): readonly StickerChoice[];
   send(
     message: OutboundMessage,

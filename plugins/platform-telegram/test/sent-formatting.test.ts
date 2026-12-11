@@ -158,8 +158,7 @@ test('edits resolve to the text and entities Telegram received', async (t) => {
   });
   assert.equal(calls.at(-1)?.method, 'editMessageText');
   assert.deepEqual(decision, {
-    text: 'Pick a model\n\nModel set to model-2.',
-    entities: [],
+    shown: { text: 'Pick a model\n\nModel set to model-2.', entities: [] },
   });
   // Feedback that only answers the tap edits nothing.
   assert.equal(

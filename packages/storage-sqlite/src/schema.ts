@@ -12,6 +12,7 @@ import type {
 import type {
   ApprovalDecidedVia,
   ApprovalRecord,
+  BotNoticeKind,
   ChatRecord,
   IndexedSticker,
   MessageRecord,
@@ -571,6 +572,21 @@ export const setupSecrets = sqliteTable(
   {
     ...chatScope(),
     messageId: text('message_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.adapterId, table.chatId, table.messageId] }),
+  ],
+);
+
+/** Bot messages kept out of the chat history; see `BotNotice`. */
+export const botNotices = sqliteTable(
+  'bot_notices',
+  {
+    ...chatScope(),
+    messageId: text('message_id').notNull(),
+    kind: text('kind').$type<BotNoticeKind>().notNull(),
+    text: text('text'),
+    updatedAt: integer('updated_at').notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.adapterId, table.chatId, table.messageId] }),

@@ -1,14 +1,17 @@
+import type { Config } from '@tsugimori/config';
 import type {
   ChatRef,
   PlatformAdapter,
   ReplyChainPart,
+  ReplySystemMessage,
   ReplyTarget,
 } from '@tsugimori/plugin-sdk';
-import type { MessageRecord, Store } from '@tsugimori/storage';
+import type { BotNoticeKind, MessageRecord, Store } from '@tsugimori/storage';
 
 import type { Command } from './chat-commands.ts';
 
 import { parseCommand } from './chat-commands.ts';
+import { systemMessages } from './system-messages.ts';
 
 const replyMessageLimit = 20;
 const replyCharacterLimit = 12_000;
@@ -46,8 +49,30 @@ export function messageIncognitoThreadId(message: MessageRecord | undefined) {
 
 type ThreadMessage = ReplyChainPart;
 
+/** The framework's description of a bot notice, in the workspace locale. */
+export function describeBotNotice(
+  locale: Config['locale'],
+  kind: BotNoticeKind,
+  saved: boolean,
+): ReplySystemMessage {
+  const m = systemMessages(locale).botNotices;
+  return {
+    kind,
+    description: m.kinds[kind],
+    ...(!saved && { notSaved: m.notSaved }),
+  };
+}
+
 export function resolveReplyTarget(
-  { store, bot }: { bot: PlatformAdapter['botIdentity']; store: Store },
+  {
+    store,
+    bot,
+    locale,
+  }: {
+    bot: PlatformAdapter['botIdentity'];
+    locale: Config['locale'];
+    store: Store;
+  },
   chat: ChatRef,
   reply: ReplyTarget | undefined,
   migratedFromChatId = '',
@@ -74,7 +99,7 @@ export function resolveReplyTarget(
     );
   };
   const load = (id: string, sourceChatId = migratedFromChatId) => {
-    const row = store.getMessage(chat, id, sourceChatId || undefined, false);
+    const row = store.getReplyTarget(chat, id, sourceChatId || undefined);
     if (
       row?.migratedFromChatId === sourceChatId ||
       row?.metadata?.incognitoThread
@@ -96,6 +121,29 @@ export function resolveReplyTarget(
     return { replyTo: { quote: clip(reply.quote, replyCharacterLimit) } };
   }
   let target = load(replyId);
+  const notice = target?.metadata?.botNotice;
+  // A bot message kept out of the history, such as a progress message or a
+  // menu: only its kept text counts, never the platform's own copy, because
+  // a kind without kept text may hold user input or secrets.
+  if (notice) {
+    const text = notice.saved ? clip(target!.text, replyCharacterLimit) : '';
+    return {
+      repliesToBot: true,
+      replyTo: {
+        id: replyId,
+        ...(bot?.id
+          ? { sender: { id: bot.id, name: bot.username ?? bot.displayName } }
+          : reply.sender && { sender: reply.sender }),
+        ...(text && { text }),
+        ...(notice.saved &&
+          reply.quote !== undefined && {
+            quote: clip(reply.quote, replyCharacterLimit),
+          }),
+        systemMessage: describeBotNotice(locale, notice.kind, notice.saved),
+      },
+      ...(!notice.saved && { sensitiveReply: true }),
+    };
+  }
   const incognitoThreadId = messageIncognitoThreadId(target);
   // Platforms such as LINE do not say who sent a quoted message.
   const repliesToBot = target?.direction === 'outbound' || undefined;

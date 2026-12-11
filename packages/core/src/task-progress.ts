@@ -243,6 +243,7 @@ export class TaskProgress {
     try {
       slot.targets = await slot.sent;
       slot.platformText = text;
+      this.#recordNotice(slot, text);
     } catch (error) {
       slot.failed = true;
       if (!signal.aborted) this.#warn('outbound.progress_send_failed', error);
@@ -271,6 +272,7 @@ export class TaskProgress {
             }),
           );
           slot.platformText = text;
+          this.#recordNotice(slot, text);
           active.throwIfAborted();
           this.#shown(slot, text, lines);
         },
@@ -323,17 +325,35 @@ export class TaskProgress {
   }
 
   /**
+   * Records the message as a bot notice. Only the framework's own status,
+   * such as "Thinking…" or the queue position, keeps its text; once the
+   * agent's lines or a job's label show, the notice keeps only its kind.
+   */
+  #recordNotice(slot: Slot, text: string) {
+    const status = this.#progressKind(slot) === 'status';
+    this.#deps.outbound.recordNotice(
+      this.#adapter.id,
+      slot.targets,
+      status ? 'progress-status' : 'progress',
+      status ? text : null,
+    );
+  }
+
+  #progressKind(slot: Slot): ProgressKind {
+    return this.#spans.kind !== 'task'
+      ? this.#spans.kind
+      : slot.lines.length
+        ? 'progress'
+        : 'status';
+  }
+
+  /**
    * The span attributes of a slot's message: its kind and the redacted text
    * it shows or was asked to show, before platform formatting. A text that
    * cannot be redacted is left out, and the message is still sent.
    */
   #spanAttrs(slot: Slot, text: string | undefined): TraceSpan['attrs'] {
-    const kind: ProgressKind =
-      this.#spans.kind !== 'task'
-        ? this.#spans.kind
-        : slot.lines.length
-          ? 'progress'
-          : 'status';
+    const kind = this.#progressKind(slot);
     const attrs: TraceSpan['attrs'] = {
       kind,
       ...(this.#spans.kind === 'job' && { jobId: this.#spans.jobId }),

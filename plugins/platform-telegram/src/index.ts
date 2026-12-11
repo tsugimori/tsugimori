@@ -1103,7 +1103,7 @@ export class TelegramAdapter implements PlatformAdapter {
         }
       }
     }
-    return sent;
+    return sent && { shown: sent };
   }
 
   async setStatusReaction(

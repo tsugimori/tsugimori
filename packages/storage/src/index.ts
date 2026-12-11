@@ -20,6 +20,7 @@ import type {
   PreviewCloseReason,
   PrincipalRef,
   PushWithheldReason,
+  ReplySystemMessage,
   ReplyTarget,
   ResourceRef,
   SandboxCapabilities,
@@ -84,6 +85,11 @@ export type MessageMetadata = Pick<
 > & {
   agentReply?: boolean;
   askReply?: boolean;
+  /**
+   * Set on a bot system message read from `bot_notices` as a reply target;
+   * `saved` is false when only its kind was kept.
+   */
+  botNotice?: { kind: BotNoticeKind; saved: boolean };
   /** A private command the owner sent from the admin console as this member. */
   consoleCommand?: boolean;
   /** Files of an outbound message on the gateway media host; see `SendPart.hostedMedia`. */
@@ -94,6 +100,35 @@ export type MessageMetadata = Pick<
   sessionBoundary?: boolean;
   sideQuestion?: boolean;
 };
+
+/**
+ * A bot message that stays out of the chat history, such as a progress
+ * message or a menu. Only the kinds in {@link botNoticeTextKinds} keep their
+ * text; the others keep only the kind, because their text can carry user
+ * input, secrets, login links or tool output.
+ */
+export type BotNoticeKind =
+  | 'choice-feedback'
+  | 'menu'
+  | 'progress'
+  | 'progress-status'
+  | 'setup-notice'
+  | 'setup-result'
+  | 'setup-secret';
+
+/** Kinds whose text is fixed catalog wording without user content. */
+export const botNoticeTextKinds: ReadonlySet<BotNoticeKind> = new Set([
+  'progress-status',
+  'setup-notice',
+]);
+
+export interface BotNotice extends ChatRef {
+  kind: BotNoticeKind;
+  messageId: string;
+  /** Stored only for {@link botNoticeTextKinds}. */
+  text: string | null;
+  updatedAt: number;
+}
 
 export interface MessageRecord extends ChatRef {
   albumId?: string | null;
@@ -1255,6 +1290,16 @@ export interface Store {
   ): MessageRecord | undefined;
   getOwner(adapterId: string): string | undefined;
   getProject(name: string): ProjectRecord | undefined;
+  /**
+   * The message a reply names, without its raw data: a stored message, or
+   * else a bot notice as an outbound message whose metadata has `botNotice`.
+   * One query reads both.
+   */
+  getReplyTarget(
+    ref: ChatRef,
+    messageId: string,
+    migratedFromChatId?: string,
+  ): MessageRecord | undefined;
   getRunner(id: string): RunnerRecord | undefined;
   getSchedule(id: string): ScheduleRecord | undefined;
   /** Look up the active session, optionally restricted to its original model. */
@@ -1336,7 +1381,11 @@ export interface Store {
   listChatMessages(
     ref: ChatRef,
     before?: number,
-  ): (Omit<MessageRecord, 'raw'> & { displayName: string | null })[];
+  ): (Omit<MessageRecord, 'raw'> & {
+    displayName: string | null;
+    /** The bot system message this message replies to, which the history does not hold. */
+    replySystemMessage?: ReplySystemMessage & { text?: string };
+  })[];
   /** Every chat, including ticket work chats. */
   listChats(): ChatRecord[];
   listChatTasks(ref: ChatRef): TaskRecord[];
@@ -1468,6 +1517,8 @@ export interface Store {
     },
   ): MessageRecord[];
   recordAllowlistChange(change: AllowlistChange): void;
+  /** Records or updates a bot notice; a kind without kept text stores none. */
+  recordBotNotice(notice: BotNotice): void;
   /** Record that a one-time data conversion outside the database finished. */
   recordDataMigration(name: string, at: number): void;
   recordInbound(
