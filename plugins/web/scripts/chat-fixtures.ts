@@ -10,7 +10,9 @@ import type {
 
 /**
  * Chat page fixtures: a Telegram family group with every message state, a LINE
- * group that is not allowlisted, and a new group without messages.
+ * group that is not allowlisted, a new group without messages, a group with a
+ * decided console-only approval card, and quiet groups that fill the list
+ * beyond its first pages.
  */
 const minute = 60_000;
 
@@ -134,6 +136,49 @@ export function chatFixtures(now: number) {
     pendingApprovals: 0,
     preview: null,
   };
+  /** A group whose owner decided a console-only approval card. */
+  const office: AdminChat = {
+    ...base,
+    adapterId: 'telegram',
+    chatId: '-1001550040021',
+    title: '公司-採購群組',
+    kind: 'supergroup',
+    platform: 'telegram',
+    allowlisted: true,
+    lastActivity: now - 2 * 86_400_000,
+    latestSeq: 2,
+    messageCount: 2,
+    pendingApprovals: 0,
+    preview: { sender: '月太', text: '每週一 09:30 在群組提醒大家交採購單' },
+  };
+  /** Quiet chats that fill the list beyond its first pages. */
+  const quietChats: AdminChat[] = [
+    '羽球社',
+    '大學同學會',
+    '社區媽媽群',
+    '登山小隊',
+    '專案 Kappa',
+    '鄰居互助',
+    '咖啡同好',
+    '前端讀書會',
+    '週末農夫',
+    '攝影交流',
+    '舊同事',
+    '家長會',
+  ].map((title, index) => ({
+    ...base,
+    adapterId: 'telegram',
+    chatId: `-10015500401${String(index).padStart(2, '0')}`,
+    title,
+    kind: 'group',
+    platform: 'telegram',
+    allowlisted: true,
+    lastActivity: now - (3 + index) * 86_400_000,
+    latestSeq: 0,
+    messageCount: 0,
+    pendingApprovals: 0,
+    preview: null,
+  }));
 
   /** A Taipei wall-clock time `offset` days ago. */
   const day = (offset: number, hour: number, min: number) => {
@@ -842,8 +887,57 @@ export function chatFixtures(now: number) {
       schedules: [],
     },
   };
+  // A console command and the decided console-only card it led to, whose
+  // result line ends a long message.
+  const commandAt = now - 2 * 86_400_000;
+  const officeMessages = messages(office, [
+    {
+      seq: 1,
+      at: commandAt,
+      p: people.me,
+      text: '每週一 09:30 在群組提醒大家交採購單',
+      reason: 'console-member',
+      taskId: 't_office01',
+    },
+    {
+      seq: 2,
+      at: commandAt + 4 * minute,
+      text: [
+        '需要核准：排程提醒',
+        '申請人：月太',
+        '聊天室：公司-採購群組',
+        '內容：每週一 09:30 提醒大家交採購單',
+        '頻率：每週一次（0 30 9 * * 1）',
+        '',
+        '✅ 已同意 · 月太 · 2026-12-09 11:16',
+      ].join('\n'),
+    },
+  ]).map((message) => ({ ...message, console: true }));
+  for (const room of [office, ...quietChats]) {
+    details[room.chatId] = {
+      ...details[quiet.chatId]!,
+      members:
+        room === office
+          ? [
+              {
+                ...people.me,
+                lastSeen: commandAt,
+                messages: 1,
+                memory: [],
+              },
+            ]
+          : [],
+    };
+    conversations[room.chatId] = {
+      chat: room,
+      messages: room === office ? officeMessages : [],
+      tasks: [],
+      approvals: [],
+      schedules: [],
+    };
+  }
   return {
-    chats: [family, newcomers, quiet],
+    chats: [family, newcomers, quiet, office, ...quietChats],
     tasks,
     conversation: (chatId: string, before?: number) => {
       const value = conversations[chatId];

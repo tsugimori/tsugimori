@@ -1,5 +1,6 @@
 import type {
   AdminConversation,
+  AdminEvent,
   AdminTask,
   ChatWriter,
   ChatWriteResult,
@@ -19,6 +20,7 @@ type Message = AdminConversation['messages'][number];
 export function createFixtureChatWrites(
   rooms: Rooms,
   fail = false,
+  emit?: (event: AdminEvent) => void,
 ): ChatWriter {
   const conversations = () =>
     rooms.chats
@@ -245,6 +247,7 @@ export function createFixtureChatWrites(
       const at = Date.now();
       const seq =
         Math.max(...conversation.messages.map((item) => item.seq)) + 1;
+      const id = `t_cmd${String(next++).padStart(4, '0')}`;
       const base = {
         adapterId: conversation.chat.adapterId,
         chatId,
@@ -268,9 +271,25 @@ export function createFixtureChatWrites(
           messageId: `console-${seq}`,
           reason: 'console-member',
           triggered: true,
-          taskId: null,
+          taskId: id,
         },
       });
+      const task: AdminTask = {
+        adapterId: conversation.chat.adapterId,
+        chatId,
+        id,
+        agentId: 'miko',
+        model: 'claude-sonnet-5-5',
+        status: 'running',
+        createdAt: at,
+        startedAt: at + 100,
+        finishedAt: null,
+        sourceSeq: seq,
+        tools: [],
+      };
+      (conversation.tasks as AdminTask[]).push(task);
+      // The reply arrives a little later, announced as a task event like the
+      // gateway's, so the page reloads and follows the command.
       later(() => {
         (conversation.messages as Message[]).unshift({
           ...base,
@@ -282,8 +301,20 @@ export function createFixtureChatWrites(
           userId: null,
           displayName: null,
         });
-      }, 900);
-      return { ok: true, at };
+        Object.assign(task, { status: 'sent', finishedAt: Date.now() });
+        emit?.({
+          kind: 'task',
+          adapterId: task.adapterId,
+          chatId,
+          id,
+          agentId: task.agentId,
+          model: task.model,
+          status: task.status,
+          startedAt: task.startedAt,
+          endedAt: task.finishedAt,
+        });
+      }, 2500);
+      return { ok: true, at, taskId: id };
     },
   };
 }

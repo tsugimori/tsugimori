@@ -3,10 +3,13 @@ import { test } from 'node:test';
 
 import {
   chatHref,
+  chatKey,
+  chatPage,
   chatTasksHref,
+  commandProgress,
+  resultLine,
   retriggerConfirm,
   retriggerState,
-  taskLanes,
   taskState,
   timeline,
 } from '../ui/app/lib/chat.ts';
@@ -343,27 +346,6 @@ test('a chat timeline attaches tasks to their message and replies to the latest 
   );
 });
 
-test('task lanes place model turns and tool calls on the wall time', () => {
-  const lanes = taskLanes(
-    {
-      createdAt: 0,
-      startedAt: 0,
-      finishedAt: null,
-      agentTiming: { modelGaps: [{ startedAt: 0, endedAt: 25 }] },
-      tools: [
-        { startedAt: 50, endedAt: 75, status: 'ok' },
-        { startedAt: 75, endedAt: null, status: 'pending-approval' },
-      ],
-    },
-    100,
-  );
-  assert.deepEqual(lanes.model, [{ at: 0, width: 25, tone: 'model' }]);
-  assert.deepEqual(lanes.tools, [
-    { at: 50, width: 25, tone: 'ok' },
-    { at: 75, width: 25, tone: 'warn' },
-  ]);
-});
-
 test('the owner can re-trigger a message that never triggered or whose last task failed', () => {
   const message = (trigger, extra = {}) => ({
     seq: 1,
@@ -477,5 +459,119 @@ test('removing a chat from the allowlist always states the cancelled approvals',
   assert.equal(
     catalogs.en.chat.write.allowlist.removed(1),
     'Removed from the allowlist; 1 pending approval cancelled',
+  );
+});
+
+test('the chat list shows eight chats at a time and keeps the selected one', () => {
+  const chats = Array.from({ length: 20 }, (_, index) => ({
+    adapterId: 'telegram',
+    chatId: String(index),
+    title: index % 2 ? `Odd ${index}` : `Even ${index}`,
+    threadId: null,
+    platform: 'telegram',
+  }));
+  const first = chatPage(chats, { limit: 8, query: '' });
+  assert.deepEqual(
+    first.shown.map(({ chatId }) => chatId),
+    ['0', '1', '2', '3', '4', '5', '6', '7'],
+  );
+  assert.equal(first.total, 20);
+  assert.equal(first.rest, 12);
+  assert.equal(chatPage(chats, { limit: 24, query: '' }).rest, 0);
+  const selected = chatPage(chats, {
+    limit: 8,
+    query: '',
+    selected: chatKey(chats[15]),
+  });
+  assert.equal(selected.shown.length, 9);
+  assert.equal(selected.shown.at(-1).chatId, '15');
+  assert.equal(selected.rest, 11);
+  // The search covers every chat, not only the shown ones.
+  const odd = chatPage(chats, { limit: 8, query: 'odd 1' });
+  assert.deepEqual(
+    odd.shown.map(({ chatId }) => chatId),
+    ['1', '11', '13', '15', '17', '19'],
+  );
+  assert.equal(odd.rest, 0);
+});
+
+test('a decided console card keeps its result line', () => {
+  const card = (text, extra = {}) => ({
+    console: true,
+    deleted: false,
+    direction: 'outbound',
+    text,
+    ...extra,
+  });
+  assert.equal(
+    resultLine(
+      card('Card\nline\nmore\n\n✅ 已同意 · 月太 · 2026-12-11 11:16\n'),
+    ),
+    '✅ 已同意 · 月太 · 2026-12-11 11:16',
+  );
+  assert.equal(
+    resultLine(card('Card\n\n⌛ Expired · 2026-12-11 11:16')),
+    '⌛ Expired · 2026-12-11 11:16',
+  );
+  assert.equal(
+    resultLine(card('Card\n🚫 已撤回 · 2026-12-11')),
+    '🚫 已撤回 · 2026-12-11',
+  );
+  assert.equal(
+    resultLine(card('Card\n❌ 已拒絕 · 月太 · 12-11')),
+    '❌ 已拒絕 · 月太 · 12-11',
+  );
+  assert.equal(resultLine(card('Card\nplain end')), undefined);
+  assert.equal(resultLine(card('✅ ok', { console: false })), undefined);
+  assert.equal(resultLine(card('✅ ok', { direction: 'inbound' })), undefined);
+});
+
+test('a console command follows its task to the reply', () => {
+  const message = (seq, extra = {}) => ({
+    seq,
+    direction: 'outbound',
+    console: true,
+    deleted: false,
+    recordedAt: seq * 1000,
+    text: 'reply',
+    ...extra,
+  });
+  const task = (status, extra = {}) => ({
+    id: 't1',
+    status,
+    createdAt: 10_000,
+    startedAt: 10_000,
+    finishedAt: status === 'running' ? null : 20_000,
+    tools: [],
+    ...extra,
+  });
+  const command = { after: 9, taskId: 't1' };
+  const asked = message(10, { direction: 'inbound' });
+  assert.equal(commandProgress(command, [asked], [task('running')]), 'sent');
+  assert.equal(
+    commandProgress(command, [asked, message(11)], [task('sent')]),
+    'replied',
+  );
+  assert.equal(
+    commandProgress(
+      command,
+      [asked, message(11), message(12, { console: undefined })],
+      [task('sent')],
+    ),
+    'posted',
+  );
+  assert.equal(
+    commandProgress(command, [asked], [task('completed', { silent: true })]),
+    'silent',
+  );
+  assert.equal(
+    commandProgress(command, [asked, message(11)], [task('failed')]),
+    'failed',
+  );
+  // Without a task ID, the next console-only reply counts; older ones do not.
+  assert.equal(commandProgress({ after: 9 }, [message(8)], []), 'sent');
+  assert.equal(
+    commandProgress({ after: 9 }, [message(8), message(11)], []),
+    'replied',
   );
 });

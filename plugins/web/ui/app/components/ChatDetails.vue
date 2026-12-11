@@ -370,7 +370,6 @@ function revoke(grant: AdminStandingGrant) {
               text: [
                 global ? g.globalNote : '',
                 g.schedulesNote(grant.schedules ?? 0),
-                g.undone,
               ]
                 .filter(Boolean)
                 .join(''),
@@ -385,10 +384,9 @@ function revoke(grant: AdminStandingGrant) {
               text: `${kind}：${grant.manager ? grant.manager + ' ' : ''}${label} · ${where}`,
             },
             {
-              text:
-                (global
-                  ? g.globalNote + g.globalOther(label)
-                  : g.otherNote(label)) + g.undone,
+              text: global
+                ? g.globalNote + g.globalOther(label)
+                : g.otherNote(label),
               muted: true,
             },
           ],
@@ -557,25 +555,6 @@ const unreadable = computed(() =>
             </button>
             <span v-else class="muted">{{ t.pending.noArgs }}</span>
           </dd>
-          <dt>{{ t.pending.scope }}</dt>
-          <dd>
-            <button
-              type="button"
-              class="chat-link small"
-              :aria-expanded="Boolean(argsOpen['scope:' + approval.id])"
-              @click="
-                argsOpen['scope:' + approval.id] =
-                  !argsOpen['scope:' + approval.id]
-              "
-            >
-              <ChevronRight
-                :size="12"
-                aria-hidden="true"
-                :class="{ 'chat-rot90': argsOpen['scope:' + approval.id] }"
-              />
-              <code class="chat-code fg">{{ approval.resource.type }}</code>
-            </button>
-          </dd>
           <template v-if="approval.failureReason">
             <dt>{{ t.pending.failure }}</dt>
             <dd class="text-bad">{{ approval.failureReason }}</dd>
@@ -587,9 +566,6 @@ const unreadable = computed(() =>
         </dl>
         <pre v-if="argsOpen[approval.id]" class="chat-pre">{{
           approval.args
-        }}</pre>
-        <pre v-if="argsOpen['scope:' + approval.id]" class="chat-pre">{{
-          JSON.stringify(approval.resource, null, 2)
         }}</pre>
         <ChatWriteError
           v-if="failures['a:' + approval.id]"

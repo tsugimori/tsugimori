@@ -6,14 +6,14 @@ import { createFixtureJobs } from './job-fixtures.ts';
 
 const port = process.env.TSUGIMORI_PREVIEW_PORT ?? '8788';
 const empty = process.argv.includes('--empty');
-const { reader, rooms } = createFixtureReader(empty);
+const { emit, reader, rooms } = createFixtureReader(empty);
 const develop = createFixtureDevelop(empty);
 const jobs = createFixtureJobs(empty, process.argv.includes('--one-runner'));
 const server = new AdminServer(
   {
     reader,
     // `--fail` makes every chat page write fail the way the gateway reports it.
-    chat: createFixtureChatWrites(rooms, process.argv.includes('--fail')),
+    chat: createFixtureChatWrites(rooms, process.argv.includes('--fail'), emit),
     develop: {
       ...develop,
       ...jobs,

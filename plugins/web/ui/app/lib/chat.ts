@@ -228,50 +228,94 @@ export function retriggerConfirm(
   };
 }
 
-export interface LaneSegment {
-  /** Start and width as percentages of the task's wall time. */
-  at: number;
-  tone: 'bad' | 'model' | 'ok' | 'run' | 'warn';
-  width: number;
+/** How many more chats the list shows each time. */
+export const chatPageSize = 8;
+
+/**
+ * The chats the list shows: those matching the search, the first `limit` of
+ * them, plus the selected chat when it matches but falls beyond the limit.
+ */
+export function chatPage(
+  chats: readonly AdminChat[],
+  {
+    limit,
+    query,
+    selected,
+  }: { limit: number; query: string; selected?: string },
+) {
+  const matches = chats.filter((chat) => matchesSearch(chat, query));
+  const shown = matches.slice(0, limit);
+  const extra = matches.find(
+    (chat, index) => index >= limit && chatKey(chat) === selected,
+  );
+  return {
+    shown: extra ? [...shown, extra] : shown,
+    total: matches.length,
+    rest: Math.max(0, matches.length - limit - (extra ? 1 : 0)),
+  };
+}
+
+/** The decided card's result markers, as the gateway's `decidedConsoleCard` writes them. */
+const resultMarkers = ['✅', '❌', '⌛', '🚫'];
+
+/**
+ * The last line of a decided console-only approval card, such as
+ * `✅ 已同意 · 月太 · 2026-12-11 11:16`, so it shows while the card is
+ * collapsed.
+ */
+export function resultLine(
+  message: Pick<ChatMessage, 'console' | 'deleted' | 'direction' | 'text'>,
+) {
+  if (message.direction !== 'outbound' || !message.console || message.deleted)
+    return;
+  const last = message.text.trimEnd().split('\n').at(-1)?.trim() ?? '';
+  return resultMarkers.some((marker) => last.startsWith(marker + ' '))
+    ? last
+    : undefined;
+}
+
+/** A member command sent from the console, as the page follows its reply. */
+export interface SentCommand {
+  /** The newest message sequence before the command was sent. */
+  after: number;
+  taskId?: string;
 }
 
 /**
- * The model and tool swim lanes of a task: each model turn and tool call as a
- * segment of the time from the task's start to its end (or now while it runs).
+ * Where a console member command stands: `sent` until the bot answers,
+ * `replied` once a console-only reply arrives, `posted` when its task posted
+ * in the chat as the command asked, `silent` when it ended without a reply, and
+ * `failed` when the task failed. Without a task ID the next console-only
+ * reply after the command counts.
  */
-export function taskLanes(
-  task: Pick<
-    AdminTask,
-    'agentTiming' | 'createdAt' | 'finishedAt' | 'startedAt' | 'tools'
-  >,
-  now: number,
-) {
-  const start = task.startedAt ?? task.createdAt;
-  const end = task.finishedAt ?? now;
-  const wall = Math.max(0, end - start);
-  const clamp = (at: number) => Math.min(wall, Math.max(0, at - start));
-  const percent = (ms: number) => (wall ? (ms * 100) / wall : 0);
-  const place = (from: number, to: number) => ({
-    at: percent(clamp(from)),
-    width: percent(Math.max(0, clamp(to) - clamp(from))),
-  });
-  return {
-    model: (task.agentTiming?.modelGaps ?? []).map(
-      ({ endedAt, startedAt }): LaneSegment => ({
-        ...place(startedAt, endedAt),
-        tone: 'model',
-      }),
-    ),
-    tools: task.tools.map((tool): LaneSegment => ({
-      ...place(tool.startedAt, tool.endedAt ?? end),
-      tone:
-        tool.status === 'ok'
-          ? 'ok'
-          : tool.status === 'pending-approval'
-            ? 'warn'
-            : tool.status === 'error' || tool.status === 'denied'
-              ? 'bad'
-              : 'run',
-    })),
-  };
+export function commandProgress(
+  command: SentCommand,
+  messages: readonly ChatMessage[],
+  tasks: readonly AdminTask[],
+): 'failed' | 'posted' | 'replied' | 'sent' | 'silent' {
+  const task = command.taskId
+    ? tasks.find(({ id }) => id === command.taskId)
+    : undefined;
+  if (task && ['delivery-unknown', 'failed'].includes(task.status))
+    return 'failed';
+  const later = messages.filter(
+    (message) =>
+      message.seq > command.after &&
+      message.direction === 'outbound' &&
+      !message.deleted,
+  );
+  // A post in the chat counts only while the command's own task ran.
+  const posted =
+    task !== undefined &&
+    later.some(
+      (message) =>
+        !message.console &&
+        message.recordedAt !== null &&
+        message.recordedAt >= (task.startedAt ?? task.createdAt) &&
+        message.recordedAt <= (task.finishedAt ?? Infinity),
+    );
+  if (posted) return 'posted';
+  if (later.some((message) => message.console)) return 'replied';
+  if (task && taskState(task) === 'silent') return 'silent';
+  return 'sent';
 }

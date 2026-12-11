@@ -17,7 +17,12 @@ import type { ChatWriteFailure } from '../composables/useChatFeedback.ts';
 import type { ChatMessage } from '../lib/chat.ts';
 
 import { getJson } from '../lib/api.ts';
-import { platformName, retriggerConfirm, taskHref } from '../lib/chat.ts';
+import {
+  platformName,
+  resultLine,
+  retriggerConfirm,
+  taskHref,
+} from '../lib/chat.ts';
 import { clock } from '../lib/time.ts';
 
 const props = defineProps<{
@@ -125,6 +130,8 @@ const tone = computed(() => {
 const lines = computed(() => props.message.text.split('\n').length);
 const long = computed(() => lines.value > 3);
 const expanded = ref(false);
+/** A decided console card keeps its result line visible while collapsed. */
+const result = computed(() => resultLine(props.message));
 const memoryOpen = ref(false);
 const trigger = computed(() => props.message.trigger);
 const rawOpen = ref(false);
@@ -232,6 +239,9 @@ async function toggleRaw() {
         }"
       >
         {{ message.deleted ? m.chat.deleted : message.text || m.chat.noText }}
+      </div>
+      <div v-if="long && !expanded && result" class="chat-text">
+        {{ result }}
       </div>
       <div v-if="long && !message.deleted">
         <button
