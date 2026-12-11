@@ -302,27 +302,6 @@
   .shell-spacer {
     flex: 1;
   }
-  .shell-live {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    color: var(--muted);
-    font-size: 12px;
-    line-height: 16px;
-    white-space: nowrap;
-  }
-  .shell-live.compact {
-    padding: 0 6px;
-  }
-  .shell-live.reconnecting .shell-dot {
-    background: var(--warn);
-  }
-  .shell-live.offline {
-    color: var(--bad);
-  }
-  .shell-live.offline .shell-dot {
-    background: var(--bad);
-  }
   .shell-clock {
     color: var(--muted);
     font-size: 12px;
