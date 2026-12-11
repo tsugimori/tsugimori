@@ -1301,10 +1301,6 @@ function summaryText(chat: AdminChat) {
 .ov-down {
   font-weight: 600;
 }
-/* A failed task's note keeps its tone over the muted .sub colour. */
-.sub.text-bad {
-  color: var(--bad);
-}
 .ov-tag {
   min-width: 48px;
   justify-content: center;

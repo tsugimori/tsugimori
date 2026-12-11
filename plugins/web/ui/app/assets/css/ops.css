@@ -351,6 +351,10 @@
     font-size: 12px;
     line-height: 16px;
   }
+  /* A failure note keeps its red over the muted note colour. */
+  .sub.text-bad {
+    color: var(--bad);
+  }
 
   /* Form fields */
   .fl {
