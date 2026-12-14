@@ -458,6 +458,32 @@ const en = {
     } as Record<string, string>,
     failure: (reason: string) => `failureReason: ${reason}`,
     lastRun: (at: string) => `last run ${at}`,
+    script: 'Script',
+    code: 'Code',
+    showCode: 'Show',
+    hideCode: 'Hide',
+    runs: 'Recent runs',
+    noRuns: 'No runs yet',
+    output: 'Output',
+    hideOutput: 'Hide output',
+    run: {
+      sent: 'Sent',
+      empty: 'No output – nothing sent',
+      exit: (code: number | null) =>
+        code === null ? 'Failed' : `Exit code ${code}`,
+      timeout: (seconds: number | null) =>
+        seconds === null ? 'Timed out' : `Timed out after ${seconds} s`,
+      error: 'Sandbox error',
+      deliveryFailed: 'Delivery failed',
+      deliveryUnknown: 'Delivery not confirmed',
+    },
+    notice: {
+      failure: 'Failure notice sent',
+      notified: 'Already reported – no notice',
+      pending: (failures: number, threshold: number) =>
+        `Below the notice threshold (${failures} of ${threshold})`,
+      recovery: 'Recovery notice sent',
+    },
   },
   grants: {
     title: 'Standing grants',
@@ -949,6 +975,31 @@ const zh: ChatMessages = {
     },
     failure: (reason) => `failureReason：${reason}`,
     lastRun: (at) => `上次執行 ${at}`,
+    script: '腳本',
+    code: '程式碼',
+    showCode: '展開',
+    hideCode: '收合',
+    runs: '最近執行',
+    noRuns: '還沒有執行過',
+    output: '輸出',
+    hideOutput: '收合輸出',
+    run: {
+      sent: '已送出',
+      empty: '沒有輸出，未送出訊息',
+      exit: (code) => (code === null ? '執行失敗' : `結束代碼 ${code}`),
+      timeout: (seconds) =>
+        seconds === null ? '執行逾時' : `執行逾時（${seconds} 秒）`,
+      error: '沙箱錯誤',
+      deliveryFailed: '送達失敗',
+      deliveryUnknown: '無法確認是否送達',
+    },
+    notice: {
+      failure: '已發送失敗通知',
+      notified: '先前已通知，這次不再通知',
+      pending: (failures, threshold) =>
+        `未達通知門檻（${failures}/${threshold}）`,
+      recovery: '已發送恢復通知',
+    },
   },
   grants: {
     title: '長期授權',

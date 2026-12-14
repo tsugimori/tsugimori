@@ -4,6 +4,7 @@ import type {
   AdminConversation,
   AdminPerson,
   AdminSchedule,
+  AdminScheduleScriptRun,
   AdminTask,
   TriggerReason,
 } from '@tsugimori/plugin-sdk';
@@ -582,6 +583,7 @@ export function chatFixtures(now: number) {
     title,
     status,
     kind,
+    action: 'message',
     when,
     nextDueAt: null,
     lastRun: null,
@@ -589,6 +591,24 @@ export function chatFixtures(now: number) {
     createdBy: people.me,
     deliveryApproval: null,
     target: target(family),
+    ...extra,
+  });
+  /** A script run `hours` ago that took 2.4 seconds. */
+  const scriptRun = (
+    hours: number,
+    result: AdminScheduleScriptRun['result'],
+    failures: number,
+    extra: Partial<AdminScheduleScriptRun> = {},
+  ): AdminScheduleScriptRun => ({
+    dueAt: now - hours * 60 * minute,
+    startedAt: now - hours * 60 * minute + 300,
+    finishedAt: now - hours * 60 * minute + 2_700,
+    exitCode: result === 'timeout' ? null : 0,
+    failures,
+    notice: null,
+    result,
+    stdout: '',
+    stderr: '',
     ...extra,
   });
   const familySchedules: AdminSchedule[] = [
@@ -599,8 +619,49 @@ export function chatFixtures(now: number) {
       'cron',
       '每天 08:00（0 8 * * *）',
       {
+        action: 'agent',
         nextDueAt: now + 17 * 60 * minute,
         lastRun: now - 7 * 60 * minute,
+      },
+    ),
+    schedule(
+      'rate',
+      [
+        'import json, urllib.request',
+        "rates = json.load(urllib.request.urlopen('https://api.example.com/twd?symbols=JPY,USD'))",
+        "if rates['JPY'] < 0.21:",
+        "    print(f\"日圓匯率 **{rates['JPY']}**，比昨天低 {rates['change']}%\")",
+      ].join('\n'),
+      'active',
+      'cron',
+      '每天 10:00（0 10 * * *）',
+      {
+        action: 'script',
+        nextDueAt: now + 19 * 60 * minute,
+        lastRun: now - 5 * 60 * minute,
+        scriptRuns: [
+          scriptRun(5, 'sent', 0, {
+            notice: 'recovery',
+            stdout: '日圓匯率 **0.2087**，比昨天低 0.4%',
+          }),
+          scriptRun(29, 'exit', 2, {
+            exitCode: 1,
+            notice: 'failure',
+            stderr: [
+              'Traceback (most recent call last):',
+              '  File "<string>", line 2, in <module>',
+              'urllib.error.HTTPError: HTTP Error 503: Service Unavailable for url https://api.example.com/twd?symbols=JPY,USD&apikey=[redacted]',
+            ].join('\n'),
+          }),
+          scriptRun(53, 'timeout', 1, {
+            notice: 'pending',
+            finishedAt: now - 53 * 60 * minute + 60_200,
+          }),
+          scriptRun(77, 'empty', 0),
+          scriptRun(101, 'sent', 0, {
+            stdout: '日圓匯率 **0.2093**，比昨天低 0.2%',
+          }),
+        ],
       },
     ),
     schedule(

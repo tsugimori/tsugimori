@@ -4,6 +4,7 @@ import type {
   AdminConversation,
   AdminPerson,
   AdminSchedule,
+  AdminScheduleScriptRun,
   AdminStandingGrant,
 } from '@tsugimori/plugin-sdk';
 
@@ -213,6 +214,64 @@ const ended = computed(() =>
   ),
 );
 const endedOpen = ref(false);
+/** A script schedule's title is its code, so it goes by the first line. */
+function scheduleName(schedule: AdminSchedule) {
+  if (schedule.action !== 'script') return schedule.title;
+  const [first = '', ...more] = schedule.title.trim().split('\n');
+  return more.length ? first + ' …' : first;
+}
+/** Consecutive failures before a script schedule notifies the chat, as the scheduler counts them. */
+const scriptNoticeAfter = 2;
+const codeOpen = ref<Record<string, boolean>>({});
+const outputOpen = ref<Record<string, boolean>>({});
+const runKey = (schedule: AdminSchedule, run: AdminScheduleScriptRun) =>
+  schedule.id + ':' + run.dueAt;
+function runResult(run: AdminScheduleScriptRun) {
+  const r = t.value.schedules.run;
+  switch (run.result) {
+    case 'sent':
+      return r.sent;
+    case 'empty':
+      return r.empty;
+    case 'exit':
+      return r.exit(run.exitCode);
+    case 'timeout':
+      return r.timeout(
+        run.finishedAt === null
+          ? null
+          : Math.round((run.finishedAt - run.startedAt) / 1000),
+      );
+    case 'error':
+      return r.error;
+    case 'delivery-failed':
+      return r.deliveryFailed;
+    case 'delivery-unknown':
+      return r.deliveryUnknown;
+  }
+}
+const runTone = ({ result }: AdminScheduleScriptRun) =>
+  result === 'sent'
+    ? 'ok'
+    : result === 'empty'
+      ? 'neutral'
+      : result === 'delivery-unknown'
+        ? 'warn'
+        : 'bad';
+function runNotice(run: AdminScheduleScriptRun) {
+  const n = t.value.schedules.notice;
+  switch (run.notice) {
+    case 'failure':
+      return n.failure;
+    case 'notified':
+      return n.notified;
+    case 'pending':
+      return n.pending(run.failures, scriptNoticeAfter);
+    case 'recovery':
+      return n.recovery;
+    case null:
+      return '';
+  }
+}
 function toggleSchedule(schedule: AdminSchedule) {
   const s = w.value.schedules;
   const pause = schedule.status === 'active';
@@ -221,12 +280,14 @@ function toggleSchedule(schedule: AdminSchedule) {
     '/api/chat/schedule',
     { id: schedule.id, action: pause ? 'pause' : 'resume' },
     () => ({
-      title: pause ? s.paused(schedule.title) : s.resumed(schedule.title),
+      title: pause
+        ? s.paused(scheduleName(schedule))
+        : s.resumed(scheduleName(schedule)),
     }),
     () => ({
       title: pause
-        ? s.pauseFailed(schedule.title)
-        : s.resumeFailed(schedule.title),
+        ? s.pauseFailed(scheduleName(schedule))
+        : s.resumeFailed(scheduleName(schedule)),
     }),
   );
 }
@@ -235,7 +296,7 @@ function cancelSchedule(schedule: AdminSchedule) {
   feedback.ask({
     title: s.confirmTitle,
     body: [
-      { text: `「${schedule.title}」` },
+      { text: `「${scheduleName(schedule)}」` },
       { text: s.confirmNote, muted: true },
     ],
     ok: s.cancel,
@@ -245,8 +306,11 @@ function cancelSchedule(schedule: AdminSchedule) {
         's:' + schedule.id,
         '/api/chat/schedule',
         { id: schedule.id, action: 'cancel' },
-        () => ({ title: s.cancelled(schedule.title), sub: s.cancelledSub }),
-        () => ({ title: s.cancelFailed(schedule.title) }),
+        () => ({
+          title: s.cancelled(scheduleName(schedule)),
+          sub: s.cancelledSub,
+        }),
+        () => ({ title: s.cancelFailed(scheduleName(schedule)) }),
       ),
   });
 }
@@ -322,7 +386,7 @@ const groups = computed(() =>
             .map((schedule) => ({
               key: 'schedule:' + schedule.id,
               kind: t.value.grants.schedule,
-              who: schedule.title,
+              who: scheduleName(schedule),
               code: 'schedule.delivery',
               items: undefined,
               grant: undefined,
@@ -662,7 +726,18 @@ const unreadable = computed(() =>
         class="chat-side-item"
       >
         <span class="row chat-top">
-          <span class="grow label">{{ schedule.title }}</span>
+          <span
+            v-if="schedule.action === 'script'"
+            class="grow chat-script-name"
+          >
+            <span class="badge chat-outline chat-mini">{{
+              t.schedules.script
+            }}</span>
+            <code class="mono chat-ellipsis label" :title="schedule.title">{{
+              scheduleName(schedule)
+            }}</code>
+          </span>
+          <span v-else class="grow label">{{ schedule.title }}</span>
           <StatusBadge
             :text="t.schedules.status[schedule.status] ?? schedule.status"
             :tone="schedule.status === 'active' ? 'ok' : 'neutral'"
@@ -692,7 +767,90 @@ const unreadable = computed(() =>
           <dd>{{ target(schedule) }}</dd>
           <dt>{{ t.schedules.approver }}</dt>
           <dd>{{ approver(schedule) }}</dd>
+          <template v-if="schedule.action === 'script'">
+            <dt>{{ t.schedules.code }}</dt>
+            <dd>
+              <button
+                type="button"
+                class="chat-link small"
+                :aria-expanded="Boolean(codeOpen[schedule.id])"
+                @click="codeOpen[schedule.id] = !codeOpen[schedule.id]"
+              >
+                <ChevronRight
+                  :size="12"
+                  aria-hidden="true"
+                  :class="{ 'chat-rot90': codeOpen[schedule.id] }"
+                />
+                {{
+                  codeOpen[schedule.id]
+                    ? t.schedules.hideCode
+                    : t.schedules.showCode
+                }}
+              </button>
+            </dd>
+          </template>
         </dl>
+        <pre
+          v-if="schedule.action === 'script' && codeOpen[schedule.id]"
+          class="chat-pre chat-pre-wrap"
+          >{{ schedule.title }}</pre>
+        <div v-if="schedule.action === 'script'" class="chat-runs">
+          <span class="tiny muted">{{ t.schedules.runs }}</span>
+          <div
+            v-for="run in schedule.scriptRuns ?? []"
+            :key="run.dueAt"
+            class="chat-run"
+          >
+            <span class="row nowrap-row">
+              <span class="grow row">
+                <span class="small">{{ at(run.startedAt) }}</span>
+                <button
+                  v-if="run.stdout || run.stderr"
+                  type="button"
+                  class="chat-link small"
+                  :aria-expanded="Boolean(outputOpen[runKey(schedule, run)])"
+                  @click="
+                    outputOpen[runKey(schedule, run)] =
+                      !outputOpen[runKey(schedule, run)]
+                  "
+                >
+                  <ChevronRight
+                    :size="12"
+                    aria-hidden="true"
+                    :class="{ 'chat-rot90': outputOpen[runKey(schedule, run)] }"
+                  />
+                  {{
+                    outputOpen[runKey(schedule, run)]
+                      ? t.schedules.hideOutput
+                      : t.schedules.output
+                  }}
+                </button>
+              </span>
+              <StatusBadge
+                :text="runResult(run)"
+                :tone="runTone(run)"
+                :title="'result: ' + run.result"
+              />
+            </span>
+            <span v-if="run.notice" class="small muted">{{
+              runNotice(run)
+            }}</span>
+            <template v-if="outputOpen[runKey(schedule, run)]">
+              <template
+                v-for="stream in ['stdout', 'stderr'] as const"
+                :key="stream"
+              >
+                <template v-if="run[stream]">
+                  <code class="chat-code">{{ stream }}</code>
+                  <pre class="chat-pre chat-pre-wrap">{{ run[stream] }}</pre>
+                </template>
+              </template>
+            </template>
+          </div>
+          <span v-if="!schedule.scriptRuns?.length" class="small muted">{{
+            t.schedules.noRuns
+          }}</span>
+        </div>
         <span
           v-if="schedule.deliveryApproval?.revoked"
           class="small text-warn"
@@ -748,7 +906,7 @@ const unreadable = computed(() =>
         <div v-if="endedOpen" class="chat-xp-body">
           <div v-for="schedule in ended" :key="schedule.id" class="chat-ended">
             <span class="row chat-top">
-              <span class="grow">{{ schedule.title }}</span>
+              <span class="grow wrap-any">{{ scheduleName(schedule) }}</span>
               <StatusBadge
                 :text="t.schedules.status[schedule.status] ?? schedule.status"
                 :tone="
