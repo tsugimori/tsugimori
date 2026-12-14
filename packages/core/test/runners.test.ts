@@ -4170,6 +4170,12 @@ test('after authorization the gateway continues the jobs that stopped at their b
   await f.until(() =>
     f.dms.some(({ text }) => /Continuing these jobs/u.test(text)),
   );
+  // The DM goes out once the job is queued; its dispatch follows.
+  await f.until(() =>
+    runner.received.some(
+      (message) => message.type === 'job.dispatch' && message.continue,
+    ),
+  );
   const continued = runner.received
     .filter((message) => message.type === 'job.dispatch')
     .at(-1) as RunnerDispatch;
