@@ -568,19 +568,26 @@ test('the pause hook blocks a tool call only while the pause file exists', async
   const [hook] = leadSettings(dir, '/x/lead-hook.ts').hooks.PreToolUse;
   assert.equal(hook!.matcher, '*');
   // Claude Code runs a hook command with `sh -c`; bash runs it the same.
+  // A tool input larger than a pipe holds: the hook must read all of it, or
+  // Claude Code counts it as failed (EPIPE) and runs the tool anyway.
   const run = (shell: string) =>
     spawnSync(shell, ['-c', hook!.hooks[0]!.command], {
-      input: '{"tool_name":"Bash"}',
+      input: JSON.stringify({
+        tool_name: 'Write',
+        tool_input: { content: 'x'.repeat(1 << 20) },
+      }),
       encoding: 'utf8',
     });
   for (const shell of ['sh', 'bash']) {
     const free = run(shell);
+    assert.equal(free.error, undefined);
     assert.equal(free.status, 0);
     assert.equal(free.stderr, '');
   }
   await writeFile(join(dir, 'pause'), 'Fix the general case.');
   for (const shell of ['sh', 'bash']) {
     const blocked = run(shell);
+    assert.equal(blocked.error, undefined);
     assert.equal(blocked.status, 2);
     assert.equal(blocked.stdout, '');
     assert.equal(

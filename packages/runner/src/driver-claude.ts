@@ -65,11 +65,15 @@ import { leadRules } from './rules.ts';
  * paused lead stops at its next tool call and ends its turn. A
  * `PostToolUse` hook hands the lead the job's waiting supplements at the end
  * of its next own tool call (`lead-hook`); while none waits it only runs the
- * shell's `test`. A `Stop` hook marks the end of each round and hands a lead
- * that waits for its own background work a supplement that arrives
- * meanwhile (`leadStopWait`); its timeout only bounds a hook the runner lost
- * track of, since the job's own limit ends the job. Passed inline, so a job
- * that was already running picks them up on its next turn.
+ * shell's `test` and `cat`. A `Stop` hook marks the end of each round and
+ * hands a lead that waits for its own background work a supplement that
+ * arrives meanwhile (`leadStopWait`); its timeout only bounds a hook the
+ * runner lost track of, since the job's own limit ends the job. Every hook
+ * reads its whole input: Claude Code writes the hook's JSON to its stdin and
+ * counts a hook that exits before taking all of it as failed (EPIPE, status
+ * 1), which would drop the pause's refusal or a supplement's handover.
+ * Passed inline, so a job that was already running picks them up on its
+ * next turn.
  */
 export function leadSettings(dir: string, hook: string) {
   const pause = shellQuote(join(dir, 'pause'));
@@ -83,7 +87,7 @@ export function leadSettings(dir: string, hook: string) {
           hooks: [
             {
               type: 'command',
-              command: `test ! -e ${pause} || { cat ${pause}; echo; echo ${shellQuote(pauseInstruction)}; exit 2; } >&2`,
+              command: `cat >/dev/null; test ! -e ${pause} || { cat ${pause}; echo; echo ${shellQuote(pauseInstruction)}; exit 2; } >&2`,
             },
           ],
         },
@@ -94,7 +98,7 @@ export function leadSettings(dir: string, hook: string) {
           hooks: [
             {
               type: 'command',
-              command: `set -- ${pending}/*.md; test -e "$1" || exit 0; exec node ${shellQuote(hook)} ${shellQuote(dir)}`,
+              command: `set -- ${pending}/*.md; test -e "$1" || exec cat >/dev/null; exec node ${shellQuote(hook)} ${shellQuote(dir)}`,
             },
           ],
         },

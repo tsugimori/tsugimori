@@ -180,10 +180,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('usage: lead-hook <job dir> [--stop]');
     process.exit(2);
   }
+  // Read in full first: a hook that exits before Claude Code has written its
+  // input counts as failed, losing the exit code and message.
+  const input = readFileSync(0, 'utf8');
   if (process.argv[3] === '--stop') {
     const { code, message } = await leadStopWait(dir);
     if (message) process.stderr.write(message);
     process.exit(code);
   }
-  process.stdout.write(leadHookOutput(dir, readFileSync(0, 'utf8')));
+  process.stdout.write(leadHookOutput(dir, input));
 }

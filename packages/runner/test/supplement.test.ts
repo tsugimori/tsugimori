@@ -113,6 +113,44 @@ test('the supplement hook does nothing while no supplement waits', async () => {
   }
 });
 
+/** A tool result larger than a pipe holds, so a hook must read it to let the writer finish. */
+const bigInput = (extra: object = {}) =>
+  JSON.stringify({
+    tool_name: 'Bash',
+    tool_response: 'x'.repeat(1 << 20),
+    ...extra,
+  });
+
+test('every lead hook reads its whole input, so Claude Code never counts it as failed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsugimori supplement '"));
+  const { PostToolUse, Stop } = leadSettings(dir, hookHelper).hooks;
+  const run = (command: string, input: string) =>
+    spawnSync('sh', ['-c', command], { input, encoding: 'utf8' });
+  // No supplement waits: nothing to hand over, and no broken pipe.
+  const idle = run(PostToolUse[0]!.hooks[0]!.command, bigInput());
+  assert.equal(idle.error, undefined);
+  assert.equal(idle.status, 0);
+  assert.equal(idle.stdout, '');
+  // A subagent's call leaves the waiting supplement for the lead.
+  const pending = join(dir, supplementPaths.pending);
+  await mkdir(pending);
+  await writeFile(join(pending, supplementFile(1, 'one')), 'Use blue.');
+  const sub = run(
+    PostToolUse[0]!.hooks[0]!.command,
+    bigInput({ agent_id: 'a1' }),
+  );
+  assert.equal(sub.error, undefined);
+  assert.equal(sub.stdout, '');
+  // The Stop hook hands the supplement over with code 2.
+  const stop = run(
+    Stop[0]!.hooks[0]!.command,
+    bigInput({ hook_event_name: 'Stop' }),
+  );
+  assert.equal(stop.error, undefined);
+  assert.equal(stop.status, 2);
+  assert.equal(stop.stderr, 'Use blue.');
+});
+
 test('the supplement hook hands waiting supplements to the lead once, oldest first, and leaves them for the lead on a subagent’s call', async () => {
   const dir = await mkdtemp(join(tmpdir(), "tsugimori supplement '"));
   const pending = join(dir, supplementPaths.pending);

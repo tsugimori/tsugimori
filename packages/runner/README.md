@@ -162,9 +162,11 @@ not check again.
   a `PreToolUse` hook for every tool (`matcher: "*"`, which also covers subagents' tool calls) that refuses the call
   with exit status 2 while the job's `jobs/<jobId>/pause` file exists, printing the pause reason and an instruction to
   end the turn, which Claude Code hands to the lead as the tool's error. A `PostToolUse` hook for every tool hands the
-  lead its waiting supplements (see `job.supplement` below); while none waits it only runs the shell's `test`, so a
-  tool call costs no extra process. A `Stop` hook (`lead-hook --stop`) runs when the lead ends a round; see
-  `job.supplement` below.
+  lead its waiting supplements (see `job.supplement` below); while none waits it only runs the shell's `test` and a
+  `cat` that reads its input, so a tool call starts no Node process. A `Stop` hook (`lead-hook --stop`) runs when the
+  lead ends a round; see `job.supplement` below. Every hook reads its whole input, because Claude Code counts a hook
+  that exits before taking it as failed (EPIPE, status 1), which would drop the pause's refusal or a supplement's
+  handover.
 - Every turn runs with `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`: `claude -p` waits for the lead's background
   subagents and commands without its default 10-minute ceiling, and their end notices start the lead's next round in
   the same process. The job's time limit still applies. A subagent whose task ends `killed` or `stopped` is sent as a
