@@ -318,6 +318,8 @@ export interface OutboundMessage {
   chatId: string;
   entities?: readonly TextEntity[];
   format?: 'markdown';
+  /** False asks the platform not to show a preview for links in the text. Platforms without link previews ignore it. */
+  linkPreview?: boolean;
   mentions?: readonly string[];
   parseTextMentions?: boolean;
   replyTo?: string;

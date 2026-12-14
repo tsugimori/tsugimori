@@ -39,6 +39,7 @@ const messages = {
     done: 'Completed',
     failed: 'Failed',
     pending_approval: 'Being arranged',
+    noLinkPreview: 'no link previews',
     today: 'Today',
     tomorrow: 'Tomorrow',
     once: 'once',
@@ -78,6 +79,7 @@ const messages = {
     done: '已完成',
     failed: '失敗',
     pending_approval: '安排中',
+    noLinkPreview: '不顯示網址預覽',
     today: '今天',
     tomorrow: '明天',
     once: '一次',
@@ -470,6 +472,7 @@ export function scheduleResult(
     listTime,
     targets,
     content,
+    action.linkPreview === false ? `(${m.noLinkPreview})` : '',
     status === 'scheduled' ? '' : `(${m[status]})`,
     schedule.failureReason,
   ]

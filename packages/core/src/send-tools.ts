@@ -134,7 +134,11 @@ interface Round {
   incognitoThreadId?: number;
   onDelivery(ids: readonly string[], error?: unknown): void;
   onMedia(task: ToolContext): (upload: QueuedUpload) => void;
-  onMessage(text: string, signal: AbortSignal): Promise<unknown>;
+  onMessage(
+    text: string,
+    signal: AbortSignal,
+    linkPreview?: boolean,
+  ): Promise<unknown>;
   onParts(parts: readonly SendPart[]): void;
   onProgress(text: string, signal: AbortSignal): Promise<unknown>;
   onReplyRecorded(chat: ChatRef, seq: number): void;
@@ -284,11 +288,21 @@ export function sendTools(
     },
     description:
       'Send a separate message in this turn, delivered immediately with free push or at the end of the turn otherwise. For future delivery, use schedule.create when available.',
-    schema: properties({ text: string }, ['text']),
+    schema: properties(
+      {
+        text: string,
+        linkPreview: {
+          type: 'boolean',
+          description: 'false: no link previews.',
+        },
+      },
+      ['text'],
+    ),
     run: (args, task) => {
+      const { linkPreview } = args as { linkPreview?: boolean; text: string };
       const text = (args as { text: string }).text.trim();
       if (!text) throw new ToolFailure('Message text is required');
-      return current().onMessage(text, task.signal);
+      return current().onMessage(text, task.signal, linkPreview);
     },
   });
   if (canShowProgress(adapter)) {

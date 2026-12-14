@@ -1346,3 +1346,114 @@ test('schedule summaries and short references use the current chat, locale, and 
     store.listSchedules(chat).every(({ id }) => !id.startsWith(pending.ref)),
   );
 });
+
+test('schedule tools store linkPreview false only, keep it on update, and show it in the list', async (t) => {
+  const now = Date.UTC(2026, 11, 14, 9);
+  const { chat, store, task, tools } = selfDeliveryScheduler(t, () => now);
+  const create = tools.get('schedule.create')!;
+  const update = tools.get('schedule.update')!;
+  const ajv = new Ajv();
+  const trigger = { kind: 'once', at: now + 60 * minute };
+  const off = {
+    action: {
+      kind: 'message',
+      text: 'Rate https://example.com',
+      linkPreview: false,
+    },
+    trigger,
+  };
+  assert.ok(ajv.compile(create.schema)(off));
+  assert.ok(
+    ajv.compile(create.schema)({
+      action: { kind: 'agent', prompt: 'Report', linkPreview: false },
+      trigger,
+    }),
+  );
+  assert.equal(
+    ajv.compile(create.schema)({
+      ...off,
+      action: { ...off.action, linkPreview: 'no' },
+    }),
+    false,
+  );
+  await create.run(off, task);
+  const [saved] = store.listSchedules(chat);
+  assert.deepEqual(saved?.action, {
+    kind: 'message',
+    text: 'Rate https://example.com',
+    mentions: [],
+    linkPreview: false,
+  });
+  const ref = saved!.id.slice(0, 6);
+  const listed = (await tools.get('schedule.list')!.run({}, task)) as {
+    summary: string;
+  };
+  assert.match(listed.summary, /\(no link previews\)/);
+
+  // Leaving the field out of an update keeps the setting; true turns previews back on.
+  await update.run(
+    { id: ref, action: { kind: 'message', text: 'Rate again' }, trigger },
+    task,
+  );
+  assert.equal(store.getSchedule(saved!.id)?.action.linkPreview, false);
+  await update.run(
+    {
+      id: ref,
+      action: { kind: 'message', text: 'Rate again', linkPreview: true },
+      trigger,
+    },
+    task,
+  );
+  assert.equal('linkPreview' in store.getSchedule(saved!.id)!.action, false);
+  const relisted = (await tools.get('schedule.list')!.run({}, task)) as {
+    summary: string;
+  };
+  assert.doesNotMatch(relisted.summary, /link previews/);
+
+  await create.run(
+    {
+      action: { kind: 'agent', prompt: 'Report', linkPreview: false },
+      trigger,
+    },
+    task,
+  );
+  const agent = store
+    .listSchedules(chat)
+    .find(({ action }) => action.kind === 'agent');
+  assert.deepEqual(agent?.action, {
+    kind: 'agent',
+    prompt: 'Report',
+    model: 'test',
+    linkPreview: false,
+  });
+});
+
+test('schedules created without linkPreview keep their old record shape', async (t) => {
+  const now = Date.UTC(2026, 11, 14, 9);
+  const { chat, store, task, tools } = selfDeliveryScheduler(t, () => now);
+  const trigger = { kind: 'once', at: now + 60 * minute };
+  await tools
+    .get('schedule.create')!
+    .run({ action: { kind: 'message', text: 'Plain' }, trigger }, task);
+  await tools
+    .get('schedule.create')!
+    .run({ action: { kind: 'agent', prompt: 'Plain' }, trigger }, task);
+  for (const { action } of store.listSchedules(chat))
+    assert.equal('linkPreview' in action, false);
+});
+
+test('a condition wake-up rejects linkPreview because it replies as a chat turn', async (t) => {
+  const now = Date.UTC(2026, 11, 14, 9);
+  const { chat, store, task, tools } = selfDeliveryScheduler(t, () => now);
+  await assert.rejects(
+    tools.get('schedule.create')!.run(
+      {
+        action: { kind: 'agent', prompt: 'Check', linkPreview: false },
+        trigger: { kind: 'condition', event: 'startup' },
+      },
+      task,
+    ),
+    /linkPreview does not apply/,
+  );
+  assert.equal(store.listSchedules(chat).length, 0);
+});

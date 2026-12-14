@@ -2774,3 +2774,14 @@ test('LINE conforms to the platform contract', { timeout: 5000 }, async (t) => {
     },
   });
 });
+
+test('LINE ignores linkPreview and sends the same request either way', async (t) => {
+  const f = await fixture(t);
+  const text = 'Rate https://example.com';
+  await f.adapter.send({ chatId: groupId, text });
+  const plain = f.api.calls.at(-1);
+  await f.adapter.send({ chatId: groupId, text, linkPreview: false });
+  const off = f.api.calls.at(-1);
+  assert.equal(off?.path, plain?.path);
+  assert.deepEqual(off?.body, plain?.body);
+});

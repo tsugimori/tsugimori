@@ -5792,6 +5792,7 @@ export class Gateway {
                 offset: entity.offset + delayNote.length,
               })),
               parseTextMentions: false,
+              ...(action.linkPreview === false && { linkPreview: false }),
             },
             {
               scheduled: true,
@@ -5819,9 +5820,11 @@ export class Gateway {
       }
       if (schedule.trigger.kind === 'condition')
         return this.#fireCondition(schedule, actor);
+      // The schedule's link preview setting covers the final reply and send.message.
       const target: Omit<OutboundMessage, 'text'> = {
         ...schedule.target,
         mentions: schedule.mentions,
+        ...(action.linkPreview === false && { linkPreview: false }),
       };
       const event: ScheduledInboundEvent = {
         type: 'schedule',

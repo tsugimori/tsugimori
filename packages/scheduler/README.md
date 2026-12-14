@@ -25,6 +25,8 @@ Two kinds of action are available:
 - **Message**: fixed text, sent directly when due. Mentions use native platform user IDs.
 - **Agent task**: instructions the agent runs when due, with an optional model. Without a model, the chat's current model is recorded. The task runs as the creator, or as the last editor of the action. Its reply is delivered like a reply to a person, mentions included; only the recipients in `mentions` go through schedule approval.
 
+Both kinds take an optional `linkPreview`. Set to `false`, the message, or the agent task's final reply and every `send.message` of that run, goes out without link previews on platforms that show them, such as Telegram; other platforms ignore it. Only `false` is stored, so a schedule without it sends as before. An update that leaves `linkPreview` out keeps the current setting, and `true` turns previews back on. `schedule.list` marks such a schedule with "no link previews". A condition wake-up refuses `linkPreview`, because it replies as an ordinary turn of the chat.
+
 Cancelling a schedule that still waits for approval withdraws the request and removes the buttons from its card.
 
 ## Triggers
@@ -121,7 +123,7 @@ Metered deliveries, such as LINE push messages, use the platform's quota and car
 | `schedule.pause`  | `id`, optional `paused` (`false` resumes)                                                                            | Pauses or resumes a schedule.                                                              |
 | `schedule.cancel` | `id`                                                                                                                 | Cancels a schedule, withdrawing a pending approval.                                        |
 
-`action` is `{ "kind": "message", "text": ... }` or `{ "kind": "agent", "prompt": ..., "model"?: ... }`. `targetChatId` is a known chat on the same platform instance, including its topic suffix if applicable. `mentions` and `targets` take native platform user IDs. `id` is the six-character reference, with or without `#`, or the full schedule ID.
+`action` is `{ "kind": "message", "text": ..., "linkPreview"?: false }` or `{ "kind": "agent", "prompt": ..., "model"?: ..., "linkPreview"?: false }`. `targetChatId` is a known chat on the same platform instance, including its topic suffix if applicable. `mentions` and `targets` take native platform user IDs. `id` is the six-character reference, with or without `#`, or the full schedule ID.
 
 Outside the owner's direct chat, operators do not see destinations in other chats, and lists and cards show mention names only for users known in the chat where the text appears.
 

@@ -792,9 +792,15 @@ export interface ScheduleConditionFiring {
   lastProgressAt?: number | null;
 }
 
+/** `linkPreview: false` turns off link previews in what the schedule sends; absent keeps the platform default. */
 export type ScheduleAction =
-  | { kind: 'message'; mentions?: ReminderMention[]; text: string }
-  | { kind: 'agent'; model?: string; prompt: string };
+  | {
+      kind: 'message';
+      linkPreview?: false;
+      mentions?: ReminderMention[];
+      text: string;
+    }
+  | { kind: 'agent'; linkPreview?: false; model?: string; prompt: string };
 
 export interface ReminderMention {
   displayName?: string;

@@ -2228,3 +2228,42 @@ test('links supergroup and forum topic messages but not private chats or basic g
   assert.equal(link({ chatId: '-4012345678', messageId: '55' }), undefined);
   assert.equal(link({ chatId: '-1001234567890', messageId: '5a' }), undefined);
 });
+
+test('sends link_preview_options.is_disabled on every part only when linkPreview is false', async (t) => {
+  const sent: Record<string, unknown>[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const method = String(input).split('/').at(-1);
+    if (method === 'getMe') return ok(me);
+    if (method === 'getUpdates') return longPoll(init);
+    assert.equal(method, 'sendMessage');
+    sent.push(JSON.parse(String(init?.body)));
+    return ok({ message_id: sent.length });
+  };
+  const adapter = new TelegramAdapter({ fetch }, 'tg', '1:fake');
+  t.after(() => adapter.stop());
+  await adapter.start({ emit: () => Promise.resolve() });
+  const long = 'x'.repeat(4094) + '\n\nhttps://example.com';
+  await adapter.send({ chatId: '-77', text: long, linkPreview: false });
+  assert.equal(sent.length, 2);
+  for (const body of sent)
+    assert.deepEqual(body.link_preview_options, { is_disabled: true });
+  sent.length = 0;
+  await adapter.send({ chatId: '-77', text: 'https://example.com' });
+  await adapter.send({
+    chatId: '-77',
+    text: 'https://example.com',
+    linkPreview: true,
+  });
+  assert.equal(sent.length, 2);
+  for (const body of sent) assert.equal('link_preview_options' in body, false);
+});
+
+test('a table without link previews skips the rich message and disables previews', async (t) => {
+  const { adapter, calls } = await tableAdapter(t, true);
+  await adapter.send({ ...tableReply, linkPreview: false });
+  assert.ok(calls.length > 0);
+  for (const { method, body } of calls) {
+    assert.equal(method, 'sendMessage');
+    assert.deepEqual(body.link_preview_options, { is_disabled: true });
+  }
+});

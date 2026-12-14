@@ -617,10 +617,12 @@ export class TelegramAdapter implements PlatformAdapter {
     try {
       if (message.format === 'markdown' && !message.approval)
         markdown = parseTelegramMarkdown(message);
+      // sendRichMessage cannot turn off link previews, so such a table goes as bullet groups.
       if (
         this.capabilities.richText &&
         markdown?.hasTable &&
-        !message.buttons?.length
+        !message.buttons?.length &&
+        message.linkPreview !== false
       )
         rich = telegramRichMessage(message, markdown.blocks, getUser);
     } catch (error) {
@@ -663,6 +665,8 @@ export class TelegramAdapter implements PlatformAdapter {
         let sentFormatting: TelegramEntity[] | undefined;
         const body = {
           text,
+          link_preview_options:
+            message.linkPreview === false ? { is_disabled: true } : undefined,
           reply_markup:
             index === controls && keyboard.length
               ? { inline_keyboard: keyboard }

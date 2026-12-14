@@ -71,8 +71,15 @@ type ConditionInput = {
 /** Minutes without new output after which `job_no_progress` holds, unless the agent sets others. */
 export const defaultNoProgressMinutes = 10;
 
+/** An action as the tools take it, where linkPreview may also be true. */
+type ScheduleActionInput = ScheduleAction extends infer Action
+  ? Action extends ScheduleAction
+    ? Omit<Action, 'linkPreview'> & { linkPreview?: boolean }
+    : never
+  : never;
+
 type ScheduleInput = {
-  action: ScheduleAction;
+  action: ScheduleActionInput;
   mentions?: string[];
   missed?: ScheduleRecord['missed'];
   needsApproval?: boolean;
@@ -193,14 +200,22 @@ const nativeUserIds = {
   uniqueItems: true,
   items: { ...text, maxLength: 128 },
 };
+const linkPreview = {
+  type: 'boolean',
+  description:
+    'false: no link previews, for an agent also in its replies. Omit to keep the current setting.',
+};
 const fields = {
   action: {
     oneOf: [
-      object({ kind: { const: 'message' }, text }, ['kind', 'text']),
-      object({ kind: { const: 'agent' }, prompt: text, model: text }, [
+      object({ kind: { const: 'message' }, text, linkPreview }, [
         'kind',
-        'prompt',
+        'text',
       ]),
+      object(
+        { kind: { const: 'agent' }, prompt: text, model: text, linkPreview },
+        ['kind', 'prompt'],
+      ),
     ],
   },
   trigger: {
@@ -963,6 +978,10 @@ export class Scheduler {
         throw new Error(
           'A condition wake-up runs only in this chat, without mentions or approval',
         );
+      if (action.linkPreview !== undefined)
+        throw new Error(
+          'A condition wake-up replies as a turn of this chat, so linkPreview does not apply',
+        );
     }
     if (trigger.kind === 'once' && trigger.at <= time)
       throw new Error(
@@ -1052,14 +1071,30 @@ export class Scheduler {
     if (targetScope.chatId !== chat.chatId && action.kind === 'agent')
       reasons.push('crossChat');
     const id = previous?.id ?? this.#newId(chat);
+    // Only false is stored; an update that leaves the field out keeps it.
+    const linkPreviewOff =
+      action.linkPreview === false ||
+      (action.linkPreview === undefined &&
+        previous?.action.linkPreview === false);
+    const stored: ScheduleAction =
+      action.kind === 'agent'
+        ? {
+            kind: 'agent',
+            prompt: action.prompt,
+            ...(model && { model }),
+          }
+        : {
+            kind: 'message',
+            text: reminder?.text ?? action.text,
+            ...(reminder && { mentions: reminder.mentions }),
+          };
     const schedule: ScheduleRecord = {
       ...chat,
       id,
-      action: reminder
-        ? { kind: 'message', text: reminder.text, mentions: reminder.mentions }
-        : action.kind === 'agent' && model
-          ? { ...action, model }
-          : action,
+      action: {
+        ...stored,
+        ...(linkPreviewOff && { linkPreview: false }),
+      },
       trigger: condition
         ? { kind: 'condition', condition }
         : trigger.kind === 'cron'

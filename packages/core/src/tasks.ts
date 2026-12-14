@@ -2859,7 +2859,10 @@ export class Tasks {
     work: Work,
     text: string,
     signal: AbortSignal,
-    immediate = false,
+    {
+      immediate = false,
+      linkPreview,
+    }: { immediate?: boolean; linkPreview?: boolean } = {},
   ) {
     signal.throwIfAborted();
     const { input } = work;
@@ -2895,6 +2898,7 @@ export class Tasks {
           ? { ...scheduled.target, text }
           : reply(input.message, text)),
       ...(immediate ? { parseTextMentions: false } : { format: 'markdown' }),
+      ...(linkPreview !== undefined && { linkPreview }),
     };
     const deadline = AbortSignal.any([
       signal,
@@ -3280,7 +3284,9 @@ export class Tasks {
               work.abort.signal,
               ...(options?.signal ? [options.signal] : []),
             ]);
-            await this.#sendMessage(work, text, active, options?.immediate);
+            await this.#sendMessage(work, text, active, {
+              immediate: options?.immediate,
+            });
           },
           signal,
           taskId: id,
@@ -3552,8 +3558,8 @@ export class Tasks {
                     work.recorder?.deliveredParts(parts, true),
                   onReplyRecorded: (chat, seq) =>
                     this.#recordReply(work, chat, seq),
-                  onMessage: (text, caller) =>
-                    this.#sendMessage(work, text, caller),
+                  onMessage: (text, caller, linkPreview) =>
+                    this.#sendMessage(work, text, caller, { linkPreview }),
                   onProgress: (text, caller) => {
                     work.explicitProgress = true;
                     return this.#showProgress(work, adapter, text, caller);

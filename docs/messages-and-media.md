@@ -69,13 +69,15 @@ Use the task's ID for a task's progress and queued messages. The task record kee
 
 ### Send extra messages
 
-| Tool              | Use                                                                                                                                                                                 |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `send.message`    | Leave a separate message in the current turn, for example when asked for a message first. With free push it goes out immediately; otherwise it is delivered at the end of the turn. |
-| `send.reaction`   | React with an emoji to a message in this chat, by default the triggering message. Available on platforms with reactions, such as Telegram and Teams.                                |
-| `schedule.create` | Deliver something in the future. The agent mentions later delivery only when such a schedule exists.                                                                                |
+| Tool              | Use                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `send.message`    | Leave a separate message in the current turn, for example when asked for a message first. With free push it goes out immediately; otherwise it is delivered at the end of the turn. Optional `linkPreview: false` sends it without link previews. |
+| `send.reaction`   | React with an emoji to a message in this chat, by default the triggering message. Available on platforms with reactions, such as Telegram and Teams.                                                                                              |
+| `schedule.create` | Deliver something in the future. The agent mentions later delivery only when such a schedule exists.                                                                                                                                              |
 
 After a send tool, the agent adds text only if it adds something, and ends with `NO_REPLY` when the send completed the reply.
+
+`linkPreview` defaults to the platform's behavior. When it is `false`, platforms that show link previews leave them out (Telegram sends `link_preview_options.is_disabled`) and the links stay clickable; platforms without link previews, such as LINE and Teams, ignore it. Schedules take the same field on their action (see [Scheduler](../packages/scheduler/README.md)).
 
 LINE keeps separate bubbles when the turn fits in five message objects. For longer turns, it joins each run of adjacent text and splits oversized runs at paragraph or line breaks where possible. Any remaining overflow uses metered push, or waits for the owner's approval or is dropped, depending on the LINE [push mode](../plugins/platform-line/README.md#push-mode). See [LINE delivery](../plugins/platform-line/README.md#delivery-and-limits).
 
