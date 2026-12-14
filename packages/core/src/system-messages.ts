@@ -857,6 +857,18 @@ const messages = {
     startupHoldExpired: (minutes: number) =>
       `The gateway resumed on its own: the update launcher did not confirm startup within ${minutes} minute${minutes === 1 ? '' : 's'}. Messages and schedules run normally. Check the launcher log for the cause.`,
     delayed: (due: string) => `[Delayed schedule, originally due ${due}]`,
+    scheduleScript: {
+      failed: (ref: string, failures: number) =>
+        `Scheduled script #${ref} failed ${failures} times in a row, so nothing was sent. I won't report each further failure and will tell you when it works again. Details are in the admin console.`,
+      recovered: (ref: string, failures: number) =>
+        `Scheduled script #${ref} works again after ${failures} failed run${failures === 1 ? '' : 's'}.`,
+      exitCode: (code: number) => `Exit code: ${code}`,
+      timeout: (seconds: number) => `Timed out after ${seconds} s`,
+      error: 'The sandbox could not run it',
+      stderr: 'Last lines of stderr:',
+      deniedHosts: (hosts: string) =>
+        `The proxy blocked ${hosts}; this network mode admits only domains with standing approval.`,
+    },
     setup: {
       plan: 'Setup plan',
       nameTitle: 'Name the instance',
@@ -1726,6 +1738,18 @@ const messages = {
     startupHoldExpired: (minutes: number) =>
       `閘道器已自行恢復運作：更新啟動器在 ${minutes} 分鐘內沒有確認啟動完成。訊息與排程會照常處理。請查看啟動器日誌找出原因。`,
     delayed: (due: string) => `［排程延遲，原定時間 ${due}］`,
+    scheduleScript: {
+      failed: (ref: string, failures: number) =>
+        `排程腳本 #${ref} 已連續失敗 ${failures} 次，這幾次都沒有發出訊息。之後連續失敗不再個別通知，恢復時會再通知；詳情見管理後台。`,
+      recovered: (ref: string, failures: number) =>
+        `排程腳本 #${ref} 已恢復正常（先前連續失敗 ${failures} 次）。`,
+      exitCode: (code: number) => `結束碼：${code}`,
+      timeout: (seconds: number) => `逾時（${seconds} 秒）`,
+      error: '沙箱無法執行這支腳本',
+      stderr: 'stderr 最後幾行：',
+      deniedHosts: (hosts: string) =>
+        `代理伺服器擋下了 ${hosts}；目前的網路模式只允許已常駐核准的網域。`,
+    },
     setup: {
       plan: '設定流程',
       nameTitle: '命名實例',

@@ -535,7 +535,7 @@ export interface ScheduleSummaryParts {
   /** The reminder text or agent prompt on one line, redacted. */
   content: string;
   dueAt: number;
-  kind: 'agent' | 'message';
+  kind: ScheduleAction['kind'];
   /** The chat that shows the card (`here`), a named chat, or a destination kept private. */
   place: { kind: 'chat'; name: string } | { kind: 'here' } | { kind: 'hidden' };
   repeat?: { cron: string } | { minutes: number };
@@ -800,7 +800,51 @@ export type ScheduleAction =
       mentions?: ReminderMention[];
       text: string;
     }
-  | { kind: 'agent'; linkPreview?: false; model?: string; prompt: string };
+  | { kind: 'agent'; linkPreview?: false; model?: string; prompt: string }
+  | {
+      code: string;
+      interpreter: ScriptInterpreter;
+      kind: 'script';
+      linkPreview?: false;
+    };
+
+/** Programs a script schedule runs its code with, as `<interpreter> -c <code>`. */
+export const scriptInterpreters = ['bash', 'sh', 'python3'] as const;
+export type ScriptInterpreter = (typeof scriptInterpreters)[number];
+
+/**
+ * What one run of a script schedule did. `failures` counts this and the
+ * consecutive failed runs before it (0 after a success); `notified` is true
+ * once the failure notice of the current streak went out.
+ */
+export interface ScheduleScriptOutcome {
+  exitCode: number | null;
+  failures: number;
+  /**
+   * Which notice this run sent or held back: `pending` before the failure
+   * threshold, `failure` and `recovery` when one went out, `notified` when
+   * the streak was already reported.
+   */
+  notice?: 'failure' | 'notified' | 'pending' | 'recovery';
+  notified: boolean;
+  /**
+   * `sent` when its output went out; `empty` for no output; `exit` for a
+   * non-zero exit; `timeout`; `error` when the sandbox could not run it;
+   * `delivery-failed` or `delivery-unknown` when sending its output failed.
+   */
+  result:
+    | 'delivery-failed'
+    | 'delivery-unknown'
+    | 'empty'
+    | 'error'
+    | 'exit'
+    | 'sent'
+    | 'timeout';
+  /** The end of stderr, or the error, redacted. */
+  stderr: string;
+  /** The start of stdout, redacted. */
+  stdout: string;
+}
 
 export interface ReminderMention {
   displayName?: string;
@@ -851,6 +895,8 @@ export interface ScheduleRun {
   dueAt: number;
   finishedAt: number | null;
   scheduleId: string;
+  /** What a script schedule's run did; absent for other actions. */
+  script?: ScheduleScriptOutcome;
   startedAt: number;
   status:
     | 'claimed'
@@ -1054,6 +1100,11 @@ export interface Store {
   adminLastScheduleRun(id: string): number | null;
   /** When each schedule's latest approved delivery approval was decided. */
   adminScheduleApprovals(ids: readonly string[]): ReadonlyMap<string, number>;
+  /** A script schedule's latest runs with their outcome, newest first. */
+  adminScheduleScriptRuns(
+    id: string,
+    limit: number,
+  ): (ScheduleRun & { script: ScheduleScriptOutcome })[];
   adminTaskCounts(
     since: number,
     now: number,
@@ -1393,6 +1444,11 @@ export interface Store {
   lastManualTrigger(
     seq: number,
   ): { at: number; taskId: string | null } | undefined;
+  /** The outcome of a script schedule's latest finished run before `dueAt`. */
+  lastScriptOutcome(
+    scheduleId: string,
+    dueAt: number,
+  ): ScheduleScriptOutcome | undefined;
   latestSessionSpan(
     scope: string,
     metric: SessionMetric,

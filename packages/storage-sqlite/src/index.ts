@@ -2321,6 +2321,37 @@ export class SqliteStore implements Store {
     ];
   }
 
+  lastScriptOutcome(scheduleId: string, dueAt: number) {
+    return (
+      this.#db
+        .select({ script: scheduleRuns.script })
+        .from(scheduleRuns)
+        .where(
+          and(
+            eq(scheduleRuns.scheduleId, scheduleId),
+            lt(scheduleRuns.dueAt, dueAt),
+            isNotNull(scheduleRuns.script),
+          ),
+        )
+        .orderBy(desc(scheduleRuns.dueAt))
+        .limit(1)
+        .get()?.script ?? undefined
+    );
+  }
+
+  adminScheduleScriptRuns(id: string, limit: number) {
+    return this.#db
+      .select()
+      .from(scheduleRuns)
+      .where(
+        and(eq(scheduleRuns.scheduleId, id), isNotNull(scheduleRuns.script)),
+      )
+      .orderBy(desc(scheduleRuns.dueAt))
+      .limit(limit)
+      .all()
+      .map(({ script, ...run }) => ({ ...run, script: script! }));
+  }
+
   adminLastScheduleRun(id: string) {
     return (
       this.#db
@@ -4296,7 +4327,11 @@ export class SqliteStore implements Store {
   finishScheduleRun(run: ScheduleRun) {
     const changed = this.#db
       .update(scheduleRuns)
-      .set({ status: run.status, finishedAt: run.finishedAt })
+      .set({
+        status: run.status,
+        finishedAt: run.finishedAt,
+        ...(run.script && { script: run.script }),
+      })
       .where(
         and(
           eq(scheduleRuns.scheduleId, run.scheduleId),

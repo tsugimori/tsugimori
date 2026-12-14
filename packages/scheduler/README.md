@@ -1,10 +1,10 @@
 # @tsugimori/scheduler
 
-The scheduler stores reminders and agent tasks for later delivery and runs them when they are due. It provides the agent tools `schedule.create`, `schedule.list`, `schedule.update`, `schedule.pause`, and `schedule.cancel`, decides when a schedule needs approval, and handles missed runs. This page is for workspace owners who want to know how schedules behave and for contributors.
+The scheduler stores reminders, agent tasks and scripts for later delivery and runs them when they are due. It provides the agent tools `schedule.create`, `schedule.list`, `schedule.update`, `schedule.pause`, and `schedule.cancel`, decides when a schedule needs approval, and handles missed runs. This page is for workspace owners who want to know how schedules behave and for contributors.
 
 ## Where it fits
 
-`@tsugimori/core` creates one `Scheduler` per gateway and supplies its dependencies: the store, owner and operator lookups, the approval flow, delivery, and the `scheduler` settings from `tsugimori.json`. Schedules and their runs persist in SQLite through `@tsugimori/storage`. Delivery, approval cards, and the agent run for an agent task live in core; the scheduler decides what to run and when.
+`@tsugimori/core` creates one `Scheduler` per gateway and supplies its dependencies: the store, owner and operator lookups, the approval flow, delivery, and the `scheduler` settings from `tsugimori.json`. Schedules and their runs persist in SQLite through `@tsugimori/storage`. Delivery, approval cards, the agent run for an agent task and the sandbox run for a script live in core; the scheduler decides what to run and when.
 
 ## Public API
 
@@ -14,20 +14,48 @@ The scheduler stores reminders and agent tasks for later delivery and runs them 
 | `scheduleRef`                                                                    | Six-character reference for a schedule ID.                                                    |
 | `scheduleTime`, `scheduleRecordTime`, `recurringScheduleTime`, `scheduleCadence` | Localized timing and cadence text for lists, cards, and the admin UI.                         |
 | `scheduleChatName`, `scheduleMentionAudience`, `scheduleReplyStyle`              | Localized destination, audience, and reply guidance text.                                     |
+| `scheduleActionText`                                                             | The text an action carries: reminder text, agent prompt or script code.                       |
 | `prepareReminder`, `reminderEntities`, `containsMention`                         | Reminder text with native mentions.                                                           |
 
 ## Manage schedules from chat
 
 Ask the agent to create or manage a schedule in the conversation where it belongs. The creator and the platform owner can manage it from that conversation. An operator with the `schedules` grant can manage existing schedules whose source and delivery are both in the granted conversation. Schedules are listed and addressed by a six-character reference such as `#3fa2c1`.
 
-Two kinds of action are available:
+Three kinds of action are available:
 
 - **Message**: fixed text, sent directly when due. Mentions use native platform user IDs.
 - **Agent task**: instructions the agent runs when due, with an optional model. Without a model, the chat's current model is recorded. The task runs as the creator, or as the last editor of the action. Its reply is delivered like a reply to a person, mentions included; only the recipients in `mentions` go through schedule approval.
+- **Script**: an `interpreter` (`bash`, `sh` or `python3`) and its `code`, stored in the schedule itself, run without an agent turn or a model call. It suits schedules that fill a fixed format with fetched data and need no judgment, such as an exchange rate every 10 minutes. See [Script actions](#script-actions).
 
-Both kinds take an optional `linkPreview`. Set to `false`, the message, or the agent task's final reply and every `send.message` of that run, goes out without link previews on platforms that show them, such as Telegram; other platforms ignore it. Only `false` is stored, so a schedule without it sends as before. An update that leaves `linkPreview` out keeps the current setting, and `true` turns previews back on. `schedule.list` marks such a schedule with "no link previews". A condition wake-up refuses `linkPreview`, because it replies as an ordinary turn of the chat.
+All three kinds take an optional `linkPreview`. Set to `false`, the message, the agent task's final reply and every `send.message` of that run, or a script's output and notices, go out without link previews on platforms that show them, such as Telegram; other platforms ignore it. Only `false` is stored, so a schedule without it sends as before. An update that leaves `linkPreview` out keeps the current setting, and `true` turns previews back on. `schedule.list` marks such a schedule with "no link previews". A condition wake-up refuses `linkPreview`, because it replies as an ordinary turn of the chat.
 
 Cancelling a schedule that still waits for approval withdraws the request and removes the buttons from its card.
+
+### Script actions
+
+A script action looks like this:
+
+```json
+{ "kind": "script", "interpreter": "python3", "code": "print('hello')" }
+```
+
+When it is due, core runs `<interpreter> -c <code>` in the sandbox of the destination chat, with that chat's workdir and packages, and sends the trimmed stdout to the destination as a Markdown message, so `[text](url)` links work. Empty stdout sends nothing. Late runs follow `missed` like other actions and start their output with the delay note.
+
+The script reaches the network through the sandbox's guarded proxy in the destination chat's [network mode](../../plugins/exec-local-sandbox/README.md#network-modes), the same as `exec.request`, but it never shows an approval card while it runs:
+
+| Mode                        | The script can reach                                                |
+| --------------------------- | ------------------------------------------------------------------- |
+| `open`                      | Any public host.                                                    |
+| `allowlist`, `auto-approve` | Only domains with standing approval for that chat or for all chats. |
+| `strict`                    | Nothing; it runs offline.                                           |
+
+A host the proxy blocks usually makes the script fail; the run record names the blocked hosts. A remote or paid sandbox backend, which asks for every network run, refuses to run scripts.
+
+A run fails when it exits with a non-zero code, takes longer than 60 seconds, or the sandbox cannot run it. A failed run is not retried and sends nothing. After 2 failed runs in a row, the destination gets one notice that leads with the failure, says that further failures are not reported one by one, that a notice follows when it works again and that the admin console has the details, then gives the exit code (or the timeout) and the last 5 lines of stderr. Further failures send nothing. The next successful run sends its output and then one recovery notice, only when the failure notice went out. The notices use the workspace `locale` (`en` or `zh-TW`).
+
+Every run records, with the schedule run: when it started and finished, the exit code, the start of stdout and the end of stderr (up to 4,000 characters each, with secrets redacted), whether the output was sent or why not (`empty`, `exit`, `timeout`, `error`, `delivery-failed`, `delivery-unknown`), the count of failures in a row, and which notice it sent or held back (`pending` below the threshold, `failure`, `notified` when the streak was already reported, `recovery`). The [admin console](../../plugins/web/README.md) shows the latest 10 runs on the chat page.
+
+A script schedule goes through the same [approval](#approval) as other schedules: for example, a recurring script in a group needs delivery approval, and changing the code of an approved recurring script needs fresh approval. Its approval card names the interpreter and shows the code. The code changes only through `schedule.update`. A script cannot be a condition wake-up.
 
 ## Triggers
 
@@ -96,7 +124,7 @@ A schedule approval request expires after 24 hours or at the schedule's next due
 | `scheduler.maxActivePerUser`   | `20`    | 1–1,000 | Active and paused schedules each creator can have on one platform instance. |
 | `scheduler.highCostModels`     | `[]`    | —       | Model IDs whose agent tasks need owner approval.                            |
 
-Other limits from the tool schemas: message text and agent instructions are at most 10,000 characters, `mentions` holds at most 20 native user IDs, `reason` at most 300 characters, and a cron expression at most 128 characters. See [Configuration](../../docs/configuration.md#top-level-keys) for the `scheduler` section.
+Other limits from the tool schemas: message text, agent instructions and script code are at most 10,000 characters, `mentions` holds at most 20 native user IDs, `reason` at most 300 characters, and a cron expression at most 128 characters. See [Configuration](../../docs/configuration.md#top-level-keys) for the `scheduler` section.
 
 ## Missed runs and availability
 
@@ -123,7 +151,7 @@ Metered deliveries, such as LINE push messages, use the platform's quota and car
 | `schedule.pause`  | `id`, optional `paused` (`false` resumes)                                                                            | Pauses or resumes a schedule.                                                              |
 | `schedule.cancel` | `id`                                                                                                                 | Cancels a schedule, withdrawing a pending approval.                                        |
 
-`action` is `{ "kind": "message", "text": ..., "linkPreview"?: false }` or `{ "kind": "agent", "prompt": ..., "model"?: ..., "linkPreview"?: false }`. `targetChatId` is a known chat on the same platform instance, including its topic suffix if applicable. `mentions` and `targets` take native platform user IDs. `id` is the six-character reference, with or without `#`, or the full schedule ID.
+`action` is `{ "kind": "message", "text": ..., "linkPreview"?: false }`, `{ "kind": "agent", "prompt": ..., "model"?: ..., "linkPreview"?: false }` or `{ "kind": "script", "interpreter": "bash" | "sh" | "python3", "code": ..., "linkPreview"?: false }`. `targetChatId` is a known chat on the same platform instance, including its topic suffix if applicable. `mentions` and `targets` take native platform user IDs. `id` is the six-character reference, with or without `#`, or the full schedule ID.
 
 Outside the owner's direct chat, operators do not see destinations in other chats, and lists and cards show mention names only for users known in the chat where the text appears.
 

@@ -740,6 +740,98 @@ export class Executions {
     };
   }
 
+  /**
+   * Runs a script schedule's command in the chat sandbox without a task or an
+   * approval card. The network follows the chat's mode: open admits any
+   * public host, strict none, and the modes that ask per request admit only
+   * domains with standing approval. Throws when the sandbox cannot run it.
+   */
+  async runScript(
+    chat: ChatRef,
+    argv: string[],
+    {
+      owner,
+      signal,
+      timeoutMs,
+    }: {
+      owner: string;
+      signal: AbortSignal;
+      timeoutMs: number;
+    },
+  ): Promise<RunResult & { deniedHosts: string[] }> {
+    const { mode } = this.networkMode(chat);
+    const { backend, env } = await this.#get(chat, signal);
+    const capabilities = backend.capabilities();
+    // Remote and paid backends ask the owner for every network run.
+    if (capabilities.remote || capabilities.cost !== undefined)
+      throw new ToolFailure(
+        'This sandbox backend needs an approval for each network run',
+      );
+    const options = { argv, signal, taskId: owner, timeoutMs };
+    const result = await this.packages.useImage(
+      backend,
+      chat,
+      signal,
+      async (image) => {
+        if (mode === 'strict')
+          return {
+            ...(await backend.run(env, {
+              ...options,
+              image,
+              network: { mode: 'none' },
+            })),
+            deniedHosts: [],
+          };
+        if (capabilities.network !== 'proxy')
+          throw new ToolFailure(
+            systemMessages(this.#deps.locale()).sandbox.networkMode.unsupported,
+          );
+        const standing = () => {
+          const { chat: local, global } = this.egress.domains(chat);
+          return [...global, ...local];
+        };
+        const directory = await mkdtemp(join(tmpdir(), 'tsugimori-egress-'));
+        const socketPath = join(directory, 'proxy.sock');
+        const denied = new Set<string>();
+        let proxy: EgressProxy | undefined;
+        try {
+          proxy = await startEgressProxy(signal, {
+            kind: 'Sandbox egress',
+            allowlist: {
+              // Read per connection, so a removed standing approval applies at once.
+              allows: (host) =>
+                this.networkMode(chat).mode === 'open' ||
+                (this.networkMode(chat).mode !== 'strict' &&
+                  standing().some((domain) =>
+                    coversSandboxDomain(domain, host),
+                  )),
+              deny: (host) => {
+                if (denied.size < 10) denied.add(host.replace(/\.$/u, ''));
+              },
+              socketPath,
+            },
+          });
+          signal.throwIfAborted();
+          const result = await backend.run(env, {
+            ...options,
+            image,
+            network: {
+              mode: 'proxy',
+              domains: mode === 'open' ? [] : standing(),
+              socketPath,
+            },
+          });
+          return { ...result, deniedHosts: [...denied] };
+        } finally {
+          proxy?.close();
+          await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
+    if (!result) throw new ToolFailure('No approved sandbox image is ready');
+    return result;
+  }
+
   workspaceTools(): ToolDefinition[] {
     return [
       {

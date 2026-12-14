@@ -885,7 +885,9 @@ export interface ScheduleApprovalRequest {
   deliveryKey: string;
   dueAt: number;
   id: string;
-  kind: 'agent' | 'message';
+  /** The program a script action runs its code with. */
+  interpreter?: string;
+  kind: 'agent' | 'message' | 'script';
   model?: string;
   operation: 'create' | 'update';
   reasons: readonly ScheduleApprovalReason[];
@@ -2200,6 +2202,7 @@ export type {
   AdminReader,
   AdminSchedule,
   AdminSchedules,
+  AdminScheduleScriptRun,
   AdminStandingGrant,
   AdminTask,
   AdminTaskFilter,

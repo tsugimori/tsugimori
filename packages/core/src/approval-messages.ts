@@ -116,10 +116,15 @@ const catalogs = {
     unavailable: 'Approval is unavailable.',
     reply: 'Reply directly to this message with “approve” or “deny”.',
     title: 'Approval requested',
-    create: { message: 'Schedule a reminder', agent: 'Schedule an agent task' },
+    create: {
+      message: 'Schedule a reminder',
+      agent: 'Schedule an agent task',
+      script: 'Schedule a script',
+    },
     update: {
       message: 'Update a reminder',
       agent: 'Update a scheduled agent task',
+      script: 'Update a scheduled script',
     },
     actions: {
       'browser.site_add': 'Allow a site in the logged-in browser',
@@ -145,6 +150,7 @@ const catalogs = {
       messages: 'Full content: in the messages above',
     },
     model: 'Model',
+    interpreter: 'Interpreter',
     path: 'Path',
     globalScope: 'Scope: Global',
     noMentions: 'none',
@@ -178,6 +184,8 @@ const catalogs = {
         `${when} in ${place}, remind “${content}”${note ? ` (${note})` : ''}`,
       agent: (when: string, place: string, content: string, note?: string) =>
         `${when} in ${place}, run “${content}”${note ? ` (${note})` : ''}`,
+      script: (when: string, place: string, content: string, note?: string) =>
+        `${when} in ${place}, run the script “${content}”${note ? ` (${note})` : ''}`,
       here: 'this chat',
       chat: (name: string) => name,
       once: 'once',
@@ -293,8 +301,12 @@ const catalogs = {
     unavailable: '這項審核已無法處理。',
     reply: '請直接回覆這則訊息，輸入「同意」或「拒絕」。',
     title: '需要你同意',
-    create: { message: '排程提醒', agent: '排程代理任務' },
-    update: { message: '修改排程提醒', agent: '修改排程代理任務' },
+    create: { message: '排程提醒', agent: '排程代理任務', script: '排程腳本' },
+    update: {
+      message: '修改排程提醒',
+      agent: '修改排程代理任務',
+      script: '修改排程腳本',
+    },
     actions: {
       'browser.site_add': '允許登入瀏覽器使用新網站',
       'web.act.consequential': '操作瀏覽器控制項',
@@ -319,6 +331,7 @@ const catalogs = {
       messages: '完整內容：見上方訊息',
     },
     model: '模型',
+    interpreter: '直譯器',
     path: '路徑',
     globalScope: '範圍：全域',
     noMentions: '不提及任何人',
@@ -349,6 +362,8 @@ const catalogs = {
         `${when} 在${place}提醒「${content}」${note ? `（${note}）` : ''}`,
       agent: (when: string, place: string, content: string, note?: string) =>
         `${when} 在${place}執行「${content}」${note ? `（${note}）` : ''}`,
+      script: (when: string, place: string, content: string, note?: string) =>
+        `${when} 在${place}執行腳本「${content}」${note ? `（${note}）` : ''}`,
       here: '這個聊天室',
       chat: (name: string) => `「${name}」`,
       once: '一次',
@@ -947,6 +962,8 @@ export function approvalPrompt({
     field(m.requester, withoutPings(requester || m.unknownUser)),
   ];
   if (schedule.model) lines.push(field(m.model, withoutPings(schedule.model)));
+  if (schedule.interpreter)
+    lines.push(field(m.interpreter, withoutPings(schedule.interpreter)));
   const reasons = schedule.reasons
     .filter((reason) => reason !== 'agent')
     .flatMap((reason) => {

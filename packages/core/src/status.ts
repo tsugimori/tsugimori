@@ -8,7 +8,7 @@ import type { ScheduleAddress, Store } from '@tsugimori/storage';
 import type { Tracer } from '@tsugimori/trace';
 
 import { defaultCompactAt, linkPart } from '@tsugimori/plugin-sdk';
-import { scheduleRef } from '@tsugimori/scheduler';
+import { scheduleActionText, scheduleRef } from '@tsugimori/scheduler';
 
 import type { PluginRegistry } from './registry.ts';
 import type { AttachmentStatus, Runtime } from './runtime.ts';
@@ -529,10 +529,7 @@ export function statusCard(
     let details = m.active(count);
     if (next?.nextDueAt != null) {
       const { action } = next;
-      const content = shortText(
-        action.kind === 'message' ? action.text : action.prompt,
-        30,
-      );
+      const content = shortText(scheduleActionText(action), 30);
       details += `${m.due(date(next.nextDueAt))} #${scheduleRef(next.id)}`;
       if (content && incognitoId == null) details += ` ${content}`;
     }

@@ -117,6 +117,8 @@ The owner sets the workspace default with `exec.network.mode` in `tsugimori.json
 
 A chat can override the default. The override is saved in `sandbox-egress.json`, and changing the effective mode invalidates pending network requests in that chat.
 
+[Script schedules](../../packages/scheduler/README.md#script-actions) run in the destination chat's sandbox under the same mode without ever showing a card: `open` admits any public host, `allowlist` and `auto-approve` admit only domains with standing approval for that chat or all chats, and `strict` runs them offline. A blocked host fails the run instead of asking.
+
 | Command                             | Who                                                            | Effect                                                                                                                   |
 | ----------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `/sandbox network`                  | Owner, operators with the `sandbox` grant, allowlisted members | Shows the effective mode and its source.                                                                                 |

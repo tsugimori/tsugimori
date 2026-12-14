@@ -52,6 +52,8 @@ const messages = {
       `${time} in ${chat}, remind ${target}: ${content}`,
     task: (time: string, chat: string, content: string) =>
       `${time} in ${chat}, run: ${content}`,
+    script: (time: string, chat: string, interpreter: string, code: string) =>
+      `${time} in ${chat}, run a ${interpreter} script: ${code}`,
     pending: 'To be scheduled once confirmed',
     condition: {
       startup: 'When the gateway has started',
@@ -92,6 +94,8 @@ const messages = {
       `${time}在 ${chat} 提醒 ${target}：${content}`,
     task: (time: string, chat: string, content: string) =>
       `${time}在 ${chat} 執行：${content}`,
+    script: (time: string, chat: string, interpreter: string, code: string) =>
+      `${time}在 ${chat} 執行 ${interpreter} 腳本：${code}`,
     pending: '確認後會排入',
     condition: {
       startup: 'gateway 啟動完成後',
@@ -438,7 +442,12 @@ export function scheduleResult(
     ].join(locale === 'zh-TW' ? '、' : ', ') || m.everyone;
   const ranges = reminderEntities(labels);
   const visibleText = audience.content(
-    reminder?.text ?? (action.kind === 'agent' ? action.prompt : action.text),
+    reminder?.text ??
+      (action.kind === 'agent'
+        ? action.prompt
+        : action.kind === 'script'
+          ? action.code
+          : action.text),
     ranges,
   );
   let content = compact(visibleText);
@@ -460,7 +469,9 @@ export function scheduleResult(
   const description =
     action.kind === 'message'
       ? m.scheduled(time, where, targets, content)
-      : m.task(time, where, content);
+      : action.kind === 'script'
+        ? m.script(time, where, action.interpreter, content)
+        : m.task(time, where, content);
   let summary = description;
   if (status === 'pending_approval')
     summary =
@@ -479,6 +490,15 @@ export function scheduleResult(
     .filter(Boolean)
     .join(' ');
   return { line, result: { ok: true, summary, status, ref } };
+}
+
+/** The text a schedule's action carries: the reminder, the agent prompt or the script code. */
+export function scheduleActionText(action: ScheduleRecord['action']) {
+  return action.kind === 'message'
+    ? action.text
+    : action.kind === 'agent'
+      ? action.prompt
+      : action.code;
 }
 
 export function emptyScheduleList(locale: ScheduleLocale) {

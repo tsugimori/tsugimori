@@ -1,0 +1,1 @@
+ALTER TABLE `schedule_runs` ADD `script` text;

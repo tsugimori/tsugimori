@@ -226,6 +226,7 @@ import { runnerTools } from './runner-tools.ts';
 import { RunnerHub, runnerLimits } from './runners.ts';
 import { Runtime } from './runtime.ts';
 import { SandboxPackages } from './sandbox-packages.ts';
+import { runScheduleScript } from './schedule-scripts.ts';
 import { migrateScheduleApprovalSummaries } from './schedule-summary-migration.ts';
 import { GuidedSetup } from './setup.ts';
 import { buildSpeedReport } from './speed-report.ts';
@@ -5722,7 +5723,7 @@ export class Gateway {
     schedule: ScheduleRecord,
     run: ScheduleRun,
     delayed: boolean,
-  ): Promise<ScheduleRun['status']> {
+  ): Promise<Pick<ScheduleRun, 'script' | 'status'> | ScheduleRun['status']> {
     const { store } = this.#deps;
     const { id, adapterId, chatId, createdBy, action } = schedule;
     const actor = schedule.operatorMutation?.editedBy ?? createdBy;
@@ -5817,6 +5818,66 @@ export class Gateway {
             ? 'failed'
             : 'delivery-unknown';
         }
+      }
+      if (action.kind === 'script') {
+        const destination = store.resolveChat({
+          adapterId,
+          chatId:
+            schedule.target.threadId === undefined
+              ? schedule.target.chatId
+              : `${schedule.target.chatId}_${schedule.target.threadId}`,
+        });
+        return runScheduleScript(schedule, run, {
+          authorized,
+          delayNote,
+          locale: this.#runtime.config.locale,
+          log: (event, error) =>
+            this.#deps.log({
+              level: 'error',
+              event,
+              scheduleId: id,
+              error: this.#describe(error),
+            }),
+          previous: () => store.lastScriptOutcome(id, run.dueAt),
+          redact: this.#redact,
+          run: (argv, options) =>
+            this.#execution.runScript(destination, argv, options),
+          send: async (text) => {
+            let blocked = false;
+            try {
+              await this.#outbound.send(
+                adapter,
+                {
+                  ...schedule.target,
+                  text,
+                  format: 'markdown',
+                  ...(action.linkPreview === false && { linkPreview: false }),
+                },
+                {
+                  scheduled: true,
+                  beforeDelivery: () => {
+                    blocked = !authorized();
+                    if (blocked)
+                      throw new Error('Schedule is no longer authorized');
+                    return () => {};
+                  },
+                },
+              );
+              return 'sent';
+            } catch (error) {
+              if (blocked) return 'skipped';
+              this.#deps.log({
+                level: 'error',
+                event: 'schedule.delivery_failed',
+                scheduleId: id,
+                error: this.#describe(error),
+              });
+              return error instanceof SendFailure && !error.deliveryUnknown
+                ? 'failed'
+                : 'delivery-unknown';
+            }
+          },
+        });
       }
       if (schedule.trigger.kind === 'condition')
         return this.#fireCondition(schedule, actor);

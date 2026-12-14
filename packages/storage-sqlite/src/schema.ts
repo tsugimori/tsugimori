@@ -543,6 +543,9 @@ export const scheduleRuns = sqliteTable(
     finishedAt: integer('finished_at'),
     startedAt: integer('started_at').notNull(),
     status: text('status').$type<ScheduleRun['status']>().notNull(),
+    script: text('script', { mode: 'json' }).$type<
+      NonNullable<ScheduleRun['script']>
+    >(),
   },
   (table) => [primaryKey({ columns: [table.scheduleId, table.dueAt] })],
 );

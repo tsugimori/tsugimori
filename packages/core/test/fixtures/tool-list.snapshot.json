@@ -18,7 +18,7 @@
     {
       "name": "schedule.create",
       "deferred": "Set a reminder, a timed task, or a wake-up on a gateway restart or job event; leave plans for after an event here (e.g. \"wake me tomorrow morning\", \"after the restart, test and report\", \"when job X ends, do Y\").",
-      "description": "Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. When you plan to do something after an event the gateway knows about, such as after the gateway restarts for an update, when a job ends or asks a question, when a job stalls, or when a job resumes after its usage limit, leave it as a condition trigger with an agent action whose prompt is your to-do, instead of relying on remembering it. A condition wake-up runs in this chat, without approval, as a turn of this conversation: startup, job_ended, and job_question fire once; job_stalled (no output from the lead for 15 minutes), job_no_progress (no output from the lead or its subagents for minutes, default 10), and job_quota_resumed fire on each occurrence until the job ends. At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger.",
+      "description": "Create a reminder, agent task or script for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. When you plan to do something after an event the gateway knows about, such as after the gateway restarts for an update, when a job ends or asks a question, when a job stalls, or when a job resumes after its usage limit, leave it as a condition trigger with an agent action whose prompt is your to-do, instead of relying on remembering it. A condition wake-up runs in this chat, without approval, as a turn of this conversation: startup, job_ended, and job_question fire once; job_stalled (no output from the lead for 15 minutes), job_no_progress (no output from the lead or its subagents for minutes, default 10), and job_quota_resumed fire on each occurrence until the job ends. At, from, and until are Unix milliseconds. A once trigger requires a future at. For a fixed cadence, use interval with at as the start and minutes as the cadence. If at is in the past or due now, the first run is the next aligned occurrence after now. Use cron for calendar patterns such as weekdays or specific hours or days, with from for a delayed start. Never create an agent-action schedule to modify, create, or cancel other schedules later. Express the requested timing in one trigger. A script action runs `<interpreter> -c <code>` in the destination chat sandbox without an agent turn, for a fixed format filled with fetched data that needs no judgment, and sends its trimmed stdout as a Markdown message; empty stdout sends nothing. It reaches the network through the sandbox proxy in the chat network mode: any public host in open mode, only domains with standing approval in modes that otherwise ask per request, none in strict mode. It never shows an approval card while it runs; a blocked host fails the run. A failed run (non-zero exit or timeout after 60 seconds) is not retried; the chat gets one notice after 2 failures in a row and one when it recovers. Approval works as for other schedules; the card shows the interpreter and the code.",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -72,6 +72,36 @@
                 "required": [
                   "kind",
                   "prompt"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "script"
+                  },
+                  "interpreter": {
+                    "enum": [
+                      "bash",
+                      "sh",
+                      "python3"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 10000
+                  },
+                  "linkPreview": {
+                    "type": "boolean",
+                    "description": "false: no link previews, for an agent also in its replies. Omit to keep the current setting."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "interpreter",
+                  "code"
                 ]
               }
             ]
@@ -308,6 +338,36 @@
                 "required": [
                   "kind",
                   "prompt"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "script"
+                  },
+                  "interpreter": {
+                    "enum": [
+                      "bash",
+                      "sh",
+                      "python3"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 10000
+                  },
+                  "linkPreview": {
+                    "type": "boolean",
+                    "description": "false: no link previews, for an agent also in its replies. Omit to keep the current setting."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "interpreter",
+                  "code"
                 ]
               }
             ]

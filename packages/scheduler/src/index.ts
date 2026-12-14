@@ -24,6 +24,7 @@ import {
   pendingApprovalResult,
   textMentionMatches,
 } from '@tsugimori/plugin-sdk';
+import { scriptInterpreters } from '@tsugimori/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -43,6 +44,7 @@ import {
 export {
   recurringScheduleTime,
   repeatingCadence,
+  scheduleActionText,
   scheduleCadence,
   scheduleChatName,
   scheduleMentionAudience,
@@ -141,11 +143,12 @@ interface SchedulerDependencies {
   canSchedule(chat: ChatRef, userId: string): boolean;
   /** Whether a repeating condition still watches, false once its job has ended. */
   conditionOpen?(condition: ScheduleCondition): boolean;
+  /** Runs the action; a script run also returns its outcome to record. */
   deliver(
     schedule: ScheduleRecord,
     run: ScheduleRun,
     delayed: boolean,
-  ): Promise<ScheduleRun['status']>;
+  ): Promise<Pick<ScheduleRun, 'script' | 'status'> | ScheduleRun['status']>;
   expireApprovals?(now: number, adapterIds: readonly string[]): void;
   isOwner(principal: PrincipalRef): boolean;
   /** Logs a failure with the full error; the gateway redacts it. */
@@ -216,6 +219,15 @@ const fields = {
         { kind: { const: 'agent' }, prompt: text, model: text, linkPreview },
         ['kind', 'prompt'],
       ),
+      object(
+        {
+          kind: { const: 'script' },
+          interpreter: { enum: scriptInterpreters },
+          code: text,
+          linkPreview,
+        },
+        ['kind', 'interpreter', 'code'],
+      ),
     ],
   },
   trigger: {
@@ -272,6 +284,8 @@ const fields = {
 };
 const id = { type: 'string', pattern: '^(#?[a-fA-F0-9]{6}|[a-f0-9-]{36})$' };
 const empty = object({}, []);
+const scriptGuide =
+  'A script action runs `<interpreter> -c <code>` in the destination chat sandbox without an agent turn, for a fixed format filled with fetched data that needs no judgment, and sends its trimmed stdout as a Markdown message; empty stdout sends nothing. It reaches the network through the sandbox proxy in the chat network mode: any public host in open mode, only domains with standing approval in modes that otherwise ask per request, none in strict mode. It never shows an approval card while it runs; a blocked host fails the run. A failed run (non-zero exit or timeout after 60 seconds) is not retried; the chat gets one notice after 2 failures in a row and one when it recovers. Approval works as for other schedules; the card shows the interpreter and the code.';
 const delegatedMutations =
   'The schedules operator grant authorizes managing existing schedules whose source and delivery are both in this chat.';
 
@@ -282,7 +296,9 @@ function deliveryKey(
   const ordinary =
     action.kind === 'agent'
       ? action.prompt
-      : unlinkedText(action.text, action.mentions ?? []);
+      : action.kind === 'script'
+        ? ''
+        : unlinkedText(action.text, action.mentions ?? []);
   // Mentions written in the message text or the agent instructions are part of
   // the approved scope; mentions an agent task writes when it runs are not.
   return createHash('sha256')
@@ -399,8 +415,10 @@ export class Scheduler {
             'Set a reminder, a timed task, or a wake-up on a gateway restart or job event; leave plans for after an event here (e.g. "wake me tomorrow morning", "after the restart, test and report", "when job X ends, do Y").',
         },
         description:
-          'Create a reminder or agent task for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
-          triggerGuide,
+          'Create a reminder, agent task or script for future delivery. The tool initiates any required approval. Pass recipients in mentions as native platform user IDs (strings). Include the display name in the reminder text, or write a native mention link as the platform guidance describes to place a mention. targetChatId is a known chat on this adapter, including its topic suffix if applicable. ' +
+          triggerGuide +
+          ' ' +
+          scriptGuide,
         schema: object(fields, ['action', 'trigger']),
         run: (args, task) => this.#save(args as ScheduleInput, task),
       },
@@ -1020,10 +1038,18 @@ export class Scheduler {
     if (mentions.length > nativeUserIds.maxItems)
       throw new Error('Too many schedule mentions');
     const content =
-      reminder?.text ?? (action.kind === 'agent' ? action.prompt : action.text);
+      reminder?.text ??
+      (action.kind === 'agent'
+        ? action.prompt
+        : action.kind === 'script'
+          ? action.code
+          : action.text);
+    // Script code is not message text; its output's mentions are not checked.
     const ordinary = reminder
       ? unlinkedText(content, reminder.mentions)
-      : content;
+      : action.kind === 'script'
+        ? ''
+        : content;
     const explicitMention = containsMention(ordinary, mentionSyntax);
     const self =
       target.kind === 'dm' &&
@@ -1083,11 +1109,17 @@ export class Scheduler {
             prompt: action.prompt,
             ...(model && { model }),
           }
-        : {
-            kind: 'message',
-            text: reminder?.text ?? action.text,
-            ...(reminder && { mentions: reminder.mentions }),
-          };
+        : action.kind === 'script'
+          ? {
+              kind: 'script',
+              interpreter: action.interpreter,
+              code: action.code,
+            }
+          : {
+              kind: 'message',
+              text: reminder?.text ?? action.text,
+              ...(reminder && { mentions: reminder.mentions }),
+            };
     const schedule: ScheduleRecord = {
       ...chat,
       id,
@@ -1265,6 +1297,7 @@ export class Scheduler {
         id,
         address: promptAddress,
         agentReason,
+        ...(action.kind === 'script' && { interpreter: action.interpreter }),
         approverId,
         content,
         contentMentions: reminder && reminderEntities(reminder.mentions),
@@ -1386,14 +1419,20 @@ export class Scheduler {
       failureReason
     )
       return;
-    let status: ScheduleRun['status'] = 'failed';
+    let outcome: Pick<ScheduleRun, 'script' | 'status'> = { status: 'failed' };
     try {
-      status =
+      const delivered =
         (delayed && schedule.missed === 'skip') || !this.canRun(schedule)
           ? 'skipped'
           : await this.#deps.deliver(schedule, record, delayed);
+      outcome =
+        typeof delivered === 'string' ? { status: delivered } : delivered;
     } finally {
-      store.finishScheduleRun({ ...record, status, finishedAt: this.#now() });
+      store.finishScheduleRun({
+        ...record,
+        ...outcome,
+        finishedAt: this.#now(),
+      });
     }
   }
 }

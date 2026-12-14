@@ -617,6 +617,8 @@ export interface AdminPerson {
 }
 
 export interface AdminSchedule extends ChatRef {
+  /** What it does when due: send a message, run an agent task or run a script. */
+  action: 'agent' | 'message' | 'script';
   chat?: AdminChat;
   /** Who created the schedule. */
   createdBy: AdminPerson;
@@ -636,6 +638,8 @@ export interface AdminSchedule extends ChatRef {
   kind: 'condition' | 'cron' | 'interval' | 'once';
   lastRun?: number | null;
   nextDueAt: number | null;
+  /** A script schedule's latest runs, newest first. */
+  scriptRuns?: readonly AdminScheduleScriptRun[];
   /** `active` or `paused`; ended schedules are `done`, `failed` or `cancelled`. */
   status: 'active' | 'cancelled' | 'done' | 'failed' | 'paused';
   /** Where the schedule delivers. */
@@ -643,6 +647,32 @@ export interface AdminSchedule extends ChatRef {
   title: string;
   /** When the schedule runs, or the condition that wakes it, in the workspace locale. */
   when: string;
+}
+
+/** One run of a script schedule as the console shows it. */
+export interface AdminScheduleScriptRun {
+  dueAt: number;
+  exitCode: number | null;
+  /** Consecutive failed runs up to this one; 0 after a success. */
+  failures: number;
+  finishedAt: number | null;
+  /** The failure or recovery notice this run sent, or why it held one back. */
+  notice: 'failure' | 'notified' | 'pending' | 'recovery' | null;
+  /**
+   * `sent`, or why nothing was sent: `empty` output, a non-zero `exit`, a
+   * `timeout`, a sandbox `error`, or a failed delivery.
+   */
+  result:
+    | 'delivery-failed'
+    | 'delivery-unknown'
+    | 'empty'
+    | 'error'
+    | 'exit'
+    | 'sent'
+    | 'timeout';
+  startedAt: number;
+  stderr: string;
+  stdout: string;
 }
 
 export interface AdminSchedules {

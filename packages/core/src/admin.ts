@@ -29,7 +29,7 @@ import type {
 
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
 import { pathId } from '@tsugimori/plugin-sdk';
-import { scheduleRecordTime } from '@tsugimori/scheduler';
+import { scheduleActionText, scheduleRecordTime } from '@tsugimori/scheduler';
 import { isWorkChat, taskTraceLimit } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
@@ -468,10 +468,23 @@ export function adminReader({
     id: schedule.id,
     adapterId: schedule.adapterId,
     chatId: schedule.chatId,
-    title:
-      schedule.action.kind === 'message'
-        ? schedule.action.text
-        : schedule.action.prompt,
+    action: schedule.action.kind,
+    title: scheduleActionText(schedule.action),
+    ...(schedule.action.kind === 'script' && {
+      scriptRuns: store
+        .adminScheduleScriptRuns(schedule.id, 10)
+        .map(({ dueAt, finishedAt, script, startedAt }) => ({
+          dueAt,
+          exitCode: script.exitCode,
+          failures: script.failures,
+          finishedAt,
+          notice: script.notice ?? null,
+          result: script.result,
+          startedAt,
+          stderr: script.stderr,
+          stdout: script.stdout,
+        })),
+    }),
     kind: schedule.trigger.kind,
     nextDueAt: schedule.nextDueAt,
     when: scheduleRecordTime(schedule, config().locale, Date.now()),

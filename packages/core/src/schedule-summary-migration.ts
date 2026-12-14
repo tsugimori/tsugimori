@@ -1,7 +1,7 @@
 import type { Config } from '@tsugimori/config';
 import type { Store } from '@tsugimori/storage';
 
-import { scheduleRepeat } from '@tsugimori/scheduler';
+import { scheduleActionText, scheduleRepeat } from '@tsugimori/scheduler';
 
 import type { Logger } from './hooks.ts';
 
@@ -52,7 +52,7 @@ export function migrateScheduleApprovalSummaries({
       locale,
       redact,
       schedule: {
-        content: action.kind === 'message' ? action.text : action.prompt,
+        content: scheduleActionText(action),
         dueAt: nextDueAt,
         kind: action.kind,
         repeat: trigger.kind === 'once' ? undefined : scheduleRepeat(trigger),
