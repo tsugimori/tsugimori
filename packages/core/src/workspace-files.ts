@@ -97,7 +97,7 @@ export async function recordWorkspace(
   workdir: string,
   userId: string,
   path: string | readonly string[],
-  memory?: { chat: ChatRef; messageId: string; source: ChatRef },
+  memory?: { chat: ChatRef; messageId?: string; source: ChatRef },
 ) {
   const gitdir = await repository(workdir);
   if (!gitdir) return;
@@ -148,7 +148,9 @@ export async function recordWorkspace(
               `Chat: ${JSON.stringify(memory.chat.chatId)}`,
               `Adapter: ${JSON.stringify(memory.chat.adapterId)}`,
               `Sender: ${JSON.stringify(userId)}`,
-              `Message: ${JSON.stringify(memory.messageId)}`,
+              ...(memory.messageId === undefined
+                ? []
+                : [`Message: ${JSON.stringify(memory.messageId)}`]),
               ...(memory.chat.adapterId === memory.source.adapterId &&
               memory.chat.chatId === memory.source.chatId
                 ? []

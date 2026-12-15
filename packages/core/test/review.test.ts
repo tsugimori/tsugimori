@@ -319,7 +319,7 @@ test('/review keeps another person’s memory out of a review of their task', as
   const [bobView, list, chatView] = views;
   assert.match(String(bobView), /not other people’s memory/);
   assert.match(String(list), /not other people’s memory/);
-  assert.deepEqual(chatView, { entries: [] });
+  assert.deepEqual(chatView, { sections: {} });
 
   // Bob reviewing his own task reads what that task had.
   await f.platform.emit(
