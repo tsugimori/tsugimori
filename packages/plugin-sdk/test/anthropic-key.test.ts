@@ -15,6 +15,13 @@ const fakeKey = (prefix: string) => `sk-ant-${prefix}-${'x'.repeat(24)}`;
 const apiError = (type: string, message: string) =>
   JSON.stringify({ type: 'error', error: { type, message } });
 
+/** The branch a probe took, without its record. */
+function branch(probe: object) {
+  return Object.fromEntries(
+    Object.entries(probe).filter(([key]) => key !== 'record'),
+  );
+}
+
 function answering(status: number, body = '{}') {
   const calls: Parameters<AnthropicProbeFetch>[] = [];
   const fetch: AnthropicProbeFetch = async (...args) => {
@@ -41,14 +48,16 @@ test('the key format accepts any sk-ant- prefix and nothing else', () => {
 
 test('the probe counts tokens with the key and the workspace header only when given', async () => {
   const f = answering(200);
-  assert.deepEqual(await probeAnthropicKey(f.fetch, fakeKey('usr01')), {
+  assert.deepEqual(branch(await probeAnthropicKey(f.fetch, fakeKey('usr01'))), {
     result: 'ok',
   });
   assert.deepEqual(
-    await probeAnthropicKey(f.fetch, fakeKey('usr01'), {
-      model: 'claude-sonnet-fake-1',
-      workspaceId: 'wrkspc_01',
-    }),
+    branch(
+      await probeAnthropicKey(f.fetch, fakeKey('usr01'), {
+        model: 'claude-sonnet-fake-1',
+        workspaceId: 'wrkspc_01',
+      }),
+    ),
     { result: 'ok' },
   );
   const [first, second] = f.calls;
@@ -102,10 +111,12 @@ test('a model the API does not know is reported as the model, not the key or wor
   const body = apiError('not_found_error', 'model: claude-sonnet-fake-1');
   for (const workspaceId of [undefined, 'wrkspc_01'])
     assert.deepEqual(
-      await probeAnthropicKey(answering(404, body).fetch, fakeKey('usr01'), {
-        model: 'claude-sonnet-fake-1',
-        workspaceId,
-      }),
+      branch(
+        await probeAnthropicKey(answering(404, body).fetch, fakeKey('usr01'), {
+          model: 'claude-sonnet-fake-1',
+          workspaceId,
+        }),
+      ),
       {
         result: 'model_not_found',
         model: 'claude-sonnet-fake-1',
@@ -195,9 +206,82 @@ test('a network error leaves the key unverified with its error code', async () =
       cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }),
     });
   }, fakeKey('api03'));
-  assert.deepEqual(probe, {
+  assert.deepEqual(branch(probe), {
     result: 'unverified',
     status: 'ECONNREFUSED',
     message: 'fetch failed',
+  });
+  assert.deepEqual(probe.record, {
+    result: 'unverified',
+    status: 'ECONNREFUSED',
+    errorType: null,
+    errorMessage: 'fetch failed',
+    model: 'claude-opus-5-5',
+    workspaceHeader: false,
+  });
+});
+
+test('a 400 that names a workspace in any wording asks for one', async () => {
+  for (const message of [
+    'Please specify a Workspace for this organization key.',
+    'missing ANTHROPIC-WORKSPACE-ID',
+  ])
+    assert.equal(
+      (
+        await probeAnthropicKey(
+          answering(400, apiError('invalid_request_error', message)).fetch,
+          fakeKey('usr01'),
+        )
+      ).result,
+      'workspace',
+      message,
+    );
+});
+
+test('a 400 that does not name a workspace is unverified with the API message, not the key', async () => {
+  const probe = await probeAnthropicKey(
+    answering(
+      400,
+      apiError('invalid_request_error', 'messages: field required'),
+    ).fetch,
+    fakeKey('usr01'),
+  );
+  assert.deepEqual(branch(probe), {
+    result: 'unverified',
+    status: '400',
+    message: 'messages: field required',
+  });
+});
+
+test('each check is recorded with its status, API error, model, header and branch, without the key', async () => {
+  const key = fakeKey('usr01');
+  const probe = await probeAnthropicKey(
+    answering(
+      403,
+      apiError(
+        'permission_error',
+        `Key ${key} cannot call this; also sk-ant-api03-${'z'.repeat(24)}`,
+      ),
+    ).fetch,
+    key,
+    { model: 'claude-sonnet-fake-1', workspaceId: 'wrkspc_01' },
+  );
+  assert.deepEqual(probe.record, {
+    result: 'forbidden',
+    status: 403,
+    errorType: 'permission_error',
+    errorMessage: 'Key [redacted] cannot call this; also [redacted]',
+    model: 'claude-sonnet-fake-1',
+    workspaceHeader: true,
+  });
+  assert.ok(!JSON.stringify(probe).includes(key));
+  const ok = await probeAnthropicKey(answering(200).fetch, key);
+  assert.deepEqual(ok.record, {
+    result: 'ok',
+    status: 200,
+    errorType: null,
+    errorMessage: null,
+    model: 'claude-opus-5-5',
+    workspaceHeader: false,
   });
 });

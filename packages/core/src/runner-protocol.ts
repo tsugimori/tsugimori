@@ -449,7 +449,12 @@ export type RunnerJobEvent = { jobId: string; seq: number } & (
   | { cause: 'quota' | 'reconnect' | 'reply'; type: 'job.resumed' }
   | ({ type: 'job.result' } & RunnerJobResultMessage)
   | ({ type: 'job.error' } & RunnerError)
-  | { sessionId: string; type: 'job.session' }
+  /**
+   * The lead's session from the CLI init event, sent when the session or
+   * `apiKeySource` changes. `apiKeySource` is the credential source the CLI
+   * reports (`ANTHROPIC_API_KEY`, `none`, `unknown` when absent); never a key.
+   */
+  | { apiKeySource?: string; sessionId: string; type: 'job.session' }
   /**
    * The lead got a supplement (`job.supplement`): in the session at the end
    * of one of its own tool calls, or with the prompt of its next turn.
@@ -570,6 +575,14 @@ export type RunnerMessage =
    */
   | {
       account?: string;
+      /**
+       * The API key checks of an `api-key` login, in order, for the
+       * gateway's trace and log: status, API error, model, whether the
+       * workspace header went along, and the branch taken. They hold no key.
+       */
+      checks?: readonly Readonly<
+        Record<string, boolean | null | number | string>
+      >[];
       error?: RunnerError;
       loginId: string;
       ok: boolean;

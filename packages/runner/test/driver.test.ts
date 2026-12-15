@@ -475,6 +475,34 @@ test('a poll while the answered turn starts neither repeats the question nor los
   assert.equal(result?.type === 'job.result' && result.status, 'done');
 });
 
+for (const [marker, expected] of [
+  [' AUTH=ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'],
+  [' AUTH=none', 'none'],
+  ['', 'unknown'],
+] as const)
+  test(`a job reports the CLI credential source ${expected} with its session and in the log`, async () => {
+    const logged: { event: string; fields: object }[] = [];
+    const { events, job } = await started(
+      `Add the feature${marker}`,
+      uniqueJobId(`job-auth-${expected}`),
+      'branch',
+      { log: (_level, event, fields) => logged.push({ event, fields }) },
+    );
+    await until(
+      () => job.meta.state === 'done',
+      () => job.poll(),
+    );
+    const session = events.find((event) => event.type === 'job.session');
+    assert.equal(
+      session?.type === 'job.session' && session.apiKeySource,
+      expected,
+    );
+    assert.deepEqual(
+      logged.find(({ event }) => event === 'runner.job_auth')?.fields,
+      { jobId: job.id, apiKeySource: expected },
+    );
+  });
+
 test('a restarted runner takes the answer to a question asked before it', async () => {
   const { fixture, job } = await started('ASK first', 'job-ask-restart');
   await until(

@@ -992,6 +992,37 @@ test('Claude sends the workspace header only for a configured workspace ID', asy
   assert.equal(seen[3]?.CLAUDE_CODE_OAUTH_TOKEN, undefined);
 });
 
+test('Claude reports the CLI credential source of each turn, or unknown without one', async () => {
+  for (const [source, expected] of [
+    ['ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'],
+    ['none', 'none'],
+    [undefined, 'unknown'],
+  ] as const) {
+    const agent = turnAgent(
+      {
+        async *query() {
+          yield frame({
+            type: 'system',
+            subtype: 'init',
+            model: 'claude-resolved',
+            ...(source && { apiKeySource: source }),
+          });
+          yield success;
+        },
+      },
+      'claude',
+      null,
+    );
+    const events = await collect(agent.run(request(tmpdir()), io));
+    const model = events.find((event) => event.type === 'model');
+    assert.equal(
+      model?.type === 'model' && model.apiKeySource,
+      expected,
+      String(source),
+    );
+  }
+});
+
 test('Claude keeps normal tools for ephemeral queries and discards their session metadata', async () => {
   const agent = turnAgent(
     {
@@ -1181,7 +1212,12 @@ test(
     ]);
     assert.deepEqual(first, [
       { type: 'sessionId', sessionId: 'claude-native' },
-      { type: 'model', model: 'claude-resolved', reasoning: 'high' },
+      {
+        type: 'model',
+        model: 'claude-resolved',
+        reasoning: 'high',
+        apiKeySource: 'unknown',
+      },
       { type: 'reasoning', text: 'Visible Claude thought' },
       {
         type: 'tool.started',

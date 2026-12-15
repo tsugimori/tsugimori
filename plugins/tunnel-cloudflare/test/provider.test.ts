@@ -865,6 +865,7 @@ for (const scenario of ['configured', 'hostname', 'domain'] as const)
         return 'example.test';
       },
       async install() {},
+      record() {},
       recordCredential() {},
       async runCheck() {
         assert.fail('Unexpected check');

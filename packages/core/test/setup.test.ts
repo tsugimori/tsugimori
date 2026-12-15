@@ -1277,6 +1277,76 @@ test('a pasted Anthropic key of any sk-ant- prefix is deleted and kept out of hi
     );
 });
 
+test('setup records what a step checked and the result the user saw, without the entered secret', async (t) => {
+  const platform = fixturePlatform();
+  const credential = 'probe-secret-value-0123456789';
+  const registry = new PluginRegistry([
+    platform.plugin,
+    {
+      name: 'probe',
+      adapters: {
+        probe: ({ id }) => ({
+          id,
+          kind: 'probe',
+          capabilities: { outboundRate: { minIntervalMs: 0 } },
+          async start() {},
+          async stop() {},
+          async send() {
+            return { messageId: 'probe' };
+          },
+        }),
+      },
+      setupSteps: [
+        {
+          id: 'token',
+          title: 'Verify token',
+          asks: [{ text: 'Token', secret: true }],
+          async run(ctx) {
+            const value = await ctx.prompt({
+              text: 'Enter token.',
+              secret: true,
+            });
+            ctx.writeCredential('PROBE_TOKEN', value);
+            ctx.record('probe.check', {
+              status: 401,
+              result: 'rejected',
+              errorMessage: `refused ${value}`,
+            });
+            throw new SetupError('The token was refused.');
+          },
+        },
+      ],
+    },
+  ]);
+  const f = await fixture(t, registry);
+  await platform.receive('add', '/setup add platform probe --id probe-one');
+  const prompt = await until(() =>
+    platform.sent.find(({ text }) => text.includes('Enter token.')),
+  );
+  await platform.receive('token', credential, {
+    replyTo: { id: prompt.messageId },
+  });
+  await until(() =>
+    platform.sent.find(({ text }) => text.includes('The token was refused.')),
+  );
+  const check = await until(() =>
+    f.trace.recent.find(({ name }) => name === 'probe.check'),
+  );
+  assert.equal(check.attrs.status, 401);
+  assert.equal(check.attrs.result, 'rejected');
+  assert.equal(check.attrs.errorMessage, 'refused [redacted]');
+  assert.equal(check.attrs.step, 'token');
+  const result = await until(() =>
+    f.trace.recent.find(({ name }) => name === 'setup.result'),
+  );
+  assert.equal(result.attrs.outcome, 'failed');
+  assert.match(String(result.attrs.message), /The token was refused\./);
+  assert.ok(f.logs.some(({ event }) => event === 'probe.check'));
+  const logged = f.logs.find(({ event }) => event === 'setup.result');
+  assert.equal(logged?.attrs?.outcome, 'failed');
+  assert.ok(!JSON.stringify([f.logs, f.trace.recent]).includes(credential));
+});
+
 test('only the owner can cancel setup in the origin or pending secret DM, and the next run starts fresh', async (t) => {
   const platform = fixturePlatform();
   const credential = 'a'.repeat(32);

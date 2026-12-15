@@ -148,6 +148,7 @@ test('setup shows only the verification URL and user code and saves a confirmed 
     writeConfig: ({ entry }) => {
       config = { ...config, ...entry } as typeof config;
     },
+    record() {},
     recordCredential: () => assert.fail('unexpected credential write'),
     stageLogin: (login) => {
       assert.equal(staged, undefined);

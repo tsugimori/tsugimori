@@ -209,6 +209,8 @@ export interface Subagent {
 /** `jobs/<jobId>/meta.json`: everything needed to re-attach after a restart. */
 export interface JobMeta {
   activity?: LeadActivity;
+  /** The CLI's last reported `apiKeySource`, as sent with `job.session`. */
+  apiKeySource?: string;
   baseSha: null | string;
   /** The lead's last `delivery` report. */
   delivery?: JobMcpDelivery;
@@ -958,12 +960,26 @@ export class ClaudeJob {
         line.subtype === 'init' &&
         typeof line.session_id === 'string'
       ) {
-        if (line.session_id !== this.meta.sessionId) {
+        // Which credential the CLI uses for this turn; never a key.
+        const apiKeySource =
+          typeof line.apiKeySource === 'string' && line.apiKeySource
+            ? line.apiKeySource
+            : 'unknown';
+        this.#deps.log('info', 'runner.job_auth', {
+          jobId: this.id,
+          apiKeySource,
+        });
+        if (
+          line.session_id !== this.meta.sessionId ||
+          apiKeySource !== this.meta.apiKeySource
+        ) {
           this.meta.sessionId = line.session_id;
+          this.meta.apiKeySource = apiKeySource;
           await this.#deps.emit({
             type: 'job.session',
             jobId: this.id,
             sessionId: line.session_id,
+            apiKeySource,
           });
         }
       } else if (line.type === 'assistant') {

@@ -139,6 +139,15 @@ export interface SetupContext extends CheckContext {
       questions?: { maximum?: boolean; total: number };
     },
   ): Promise<string>;
+  /**
+   * Records what a step checked, such as an API answer, in the trace and the
+   * log, for debugging the setup later. Pass no secret: string values are
+   * redacted again, but keys must not be passed at all.
+   */
+  record(
+    event: string,
+    attrs: Readonly<Record<string, boolean | null | number | string>>,
+  ): void;
   /** Report a credential saved by an external login command. Pass its name only. */
   recordCredential(name: string): void;
   runCheck(id: string): Promise<CheckItem>;

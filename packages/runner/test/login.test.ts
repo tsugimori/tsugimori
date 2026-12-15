@@ -343,3 +343,87 @@ test('the key check uses the runner model and names a model the API does not kno
   assert.equal(result.error?.code, 'model_not_found');
   assert.equal(result.error?.detail, 'claude-sonnet-fake-1');
 });
+
+test('each key check goes to the runner log and the login result, without the key', async () => {
+  const p = probes([
+    {
+      status: 400,
+      body: JSON.stringify({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: 'Choose a workspace.',
+        },
+      }),
+    },
+    { status: 200 },
+  ]);
+  const f = await fixture(undefined, undefined, p.fetch);
+  const done = f.login.start('api-key', (message) => f.sent.push(message));
+  const key = fakeKey('usr01');
+  await f.login.answer((await f.prompt(0)).loginId, key);
+  await f.login.answer((await f.prompt(1)).loginId, 'wrkspc_fake01');
+  await done;
+  const expected = [
+    {
+      result: 'workspace',
+      status: 400,
+      errorType: 'invalid_request_error',
+      errorMessage: 'Choose a workspace.',
+      model: 'claude-opus-5-5',
+      workspaceHeader: false,
+    },
+    {
+      result: 'ok',
+      status: 200,
+      errorType: null,
+      errorMessage: null,
+      model: 'claude-opus-5-5',
+      workspaceHeader: true,
+    },
+  ];
+  assert.deepEqual(
+    f.logs
+      .filter(({ event }) => event === 'runner.key_check')
+      .map(({ fields }) => fields),
+    expected,
+  );
+  const result = f.sent.at(-1) as Extract<
+    RunnerMessage,
+    { type: 'login.result' }
+  >;
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.checks, expected);
+  assert.ok(!JSON.stringify([f.logs, f.sent]).includes(key));
+});
+
+test('a 400 that names no workspace is unverified with the API message', async () => {
+  const p = probes([
+    {
+      status: 400,
+      body: JSON.stringify({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message: 'messages: field required',
+        },
+      }),
+    },
+  ]);
+  const f = await fixture(undefined, undefined, p.fetch);
+  const done = f.login.start('api-key', (message) => f.sent.push(message));
+  await f.login.answer((await f.prompt()).loginId, fakeKey('usr01'));
+  await done;
+  const result = f.sent.at(-1) as Extract<
+    RunnerMessage,
+    { type: 'login.result' }
+  >;
+  assert.equal(result.error?.code, 'key_unverified');
+  assert.equal(result.error?.detail, '400');
+  assert.equal(result.error?.message, 'messages: field required');
+  assert.equal(
+    f.sent.filter((message) => message.type === 'login.prompt').length,
+    1,
+  );
+  assert.deepEqual(await readClaudeSecrets(f.paths), {});
+});

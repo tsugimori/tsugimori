@@ -3442,6 +3442,59 @@ test('an agents report updates the runner’s stored login state without asking 
   );
 });
 
+test('a job session records the CLI credential source in the job trace and log, never a key', async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 2,
+    maxJobs: 2,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.started',
+    jobId: job.id,
+    seq: 1,
+    branch: 'tsugimori/x',
+    baseSha: 'base',
+    sessionId: null,
+  });
+  for (const [seq, apiKeySource] of [
+    [2, 'ANTHROPIC_API_KEY'],
+    [3, 'none'],
+    [4, 'unknown'],
+  ] as const)
+    runner.send({
+      type: 'job.session',
+      jobId: job.id,
+      seq,
+      sessionId: 's',
+      apiKeySource,
+    });
+  await f.until(
+    () => f.trace.recent.filter(({ name }) => name === 'job.auth').length === 3,
+  );
+  assert.deepEqual(
+    f.trace.recent
+      .filter(({ name }) => name === 'job.auth')
+      .map(({ attrs }) => [attrs.jobId, attrs.runnerId, attrs.apiKeySource]),
+    [
+      [job.id, 'box', 'ANTHROPIC_API_KEY'],
+      [job.id, 'box', 'none'],
+      [job.id, 'box', 'unknown'],
+    ],
+  );
+  assert.deepEqual(
+    f.logs
+      .filter((entry) => entry.event === 'job.auth')
+      .map((entry) => (entry.attrs as { apiKeySource: string }).apiKeySource),
+    ['ANTHROPIC_API_KEY', 'none', 'unknown'],
+  );
+});
+
 test('a paused job waits for an answer with its pause reason as the question and resumes with a reply', async (t) => {
   const f = await hubFixture(t);
   const token = await f.register();

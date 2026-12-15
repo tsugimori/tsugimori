@@ -2073,6 +2073,25 @@ test('task detail sums usage across runs beyond the trace display limit', async 
   ]);
 });
 
+for (const apiKeySource of ['ANTHROPIC_API_KEY', 'none', 'unknown'])
+  test(`an agent run records the credential source ${apiKeySource} in its trace and log`, async (t) => {
+    const f = await fixture(t, async function* () {
+      yield { type: 'model', model: 'resolved-model', apiKeySource };
+      yield { type: 'text.final', text: 'done' };
+    });
+    await f.platform.emit(inbound(`auth-${apiKeySource}`, 'Prompt'));
+    await f.gateway.idle();
+    const task = f.store.listChatTasks(chat)[0]!;
+    const run = f.trace.recent.find(
+      ({ name, attrs }) => name === 'agent.run' && attrs.taskId === task.id,
+    );
+    assert.equal(run?.attrs.apiKeySource, apiKeySource);
+    const logged = f.logs.find(
+      (entry) => entry.event === 'agent.auth' && entry.taskId === task.id,
+    );
+    assert.equal(logged?.attrs?.apiKeySource, apiKeySource);
+  });
+
 test('failed agent run records the full redacted error in the trace and a short task outcome', async (t) => {
   const f = await fixture(t, async function* () {
     yield { type: 'sessionId', sessionId: 'private-session' };

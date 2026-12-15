@@ -1,5 +1,8 @@
 import type { RunnerMessage } from '@tsugimori/core/runner-protocol';
-import type { AnthropicProbeFetch } from '@tsugimori/plugin-sdk';
+import type {
+  AnthropicProbeFetch,
+  AnthropicProbeRecord,
+} from '@tsugimori/plugin-sdk';
 
 import { claudeSecretQuestions } from '@tsugimori/core/runner-protocol';
 import {
@@ -109,6 +112,8 @@ class LoginError extends Error {
 export class ClaudeLogin {
   readonly #deps: ClaudeLoginDeps;
   #running = false;
+  /** The API key checks of the running login, sent with its result. */
+  #checks: AnthropicProbeRecord[] = [];
   #pending:
     | { id: string; reject(error: Error): void; resolve(code: string): void }
     | undefined;
@@ -152,6 +157,7 @@ export class ClaudeLogin {
         'A Claude login is already running',
       );
     this.#running = true;
+    this.#checks = [];
     const loginId = randomUUID();
     let result: Extract<RunnerMessage, { type: 'login.result' }>;
     try {
@@ -192,7 +198,7 @@ export class ClaudeLogin {
       this.#pending = undefined;
       this.#running = false;
     }
-    send(result);
+    send(this.#checks.length ? { ...result, checks: this.#checks } : result);
   }
 
   /** Waits for the owner's answer to the prompt sent for `loginId`. */
@@ -270,6 +276,8 @@ export class ClaudeLogin {
           throw new LoginError('login_timeout', 'No code arrived in time');
         throw error;
       });
+      this.#checks.push(probe.record);
+      this.#deps.log('info', 'runner.key_check', probe.record);
       switch (probe.result) {
         case 'ok':
           return workspaceId;
@@ -292,11 +300,8 @@ export class ClaudeLogin {
             probe.model,
           );
         case 'unverified':
-          throw new LoginError(
-            'key_unverified',
-            `The API key could not be verified (status ${probe.status}): ${probe.message}`,
-            probe.status,
-          );
+          // The owner sees the status and the API's own words.
+          throw new LoginError('key_unverified', probe.message, probe.status);
       }
       let question: string =
         probe.result === 'workspace'

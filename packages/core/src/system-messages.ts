@@ -533,8 +533,8 @@ const messages = {
         `Runner ${c(id)} could not log in to Claude: Claude did not accept the API key. Nothing was saved.`,
       loginKeyForbidden: (id: string, detail: string) =>
         `Runner ${c(id)} could not log in to Claude: this key has no permission to call Claude. Check its role or scope. Nothing was saved.\nAPI error: ${detail}`,
-      loginKeyUnverified: (id: string, status: string) =>
-        `Runner ${c(id)} could not verify the API key right now. Try again later. Nothing was saved. (status: ${status})`,
+      loginKeyUnverified: (id: string, status: string, detail: string) =>
+        `Runner ${c(id)} could not verify the API key right now. Try again later. Nothing was saved. (status: ${status})\nAPI error: ${detail}`,
       loginCancelled: (id: string) =>
         `The Claude login of runner ${c(id)} was cancelled. Nothing was saved.`,
       loginModelNotFound: (id: string, model: string) =>
@@ -1458,8 +1458,8 @@ const messages = {
         `執行器 ${c(id)} 無法登入 Claude：Claude 拒絕了 API 金鑰，未儲存任何內容。`,
       loginKeyForbidden: (id: string, detail: string) =>
         `執行器 ${c(id)} 無法登入 Claude：這把 key 沒有呼叫 Claude 的權限，請確認角色或範圍。未儲存任何內容。\nAPI 錯誤：${detail}`,
-      loginKeyUnverified: (id: string, status: string) =>
-        `執行器 ${c(id)} 暫時無法驗證 key，請稍後再試。未儲存任何內容。（狀態：${status}）`,
+      loginKeyUnverified: (id: string, status: string, detail: string) =>
+        `執行器 ${c(id)} 暫時無法驗證 key，請稍後再試。未儲存任何內容。（狀態：${status}）\nAPI 錯誤：${detail}`,
       loginCancelled: (id: string) =>
         `已取消執行器 ${c(id)} 的 Claude 登入，未儲存任何內容。`,
       loginModelNotFound: (id: string, model: string) =>

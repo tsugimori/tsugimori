@@ -915,12 +915,11 @@ export class Gateway {
             return;
           }
           const m = systemMessages(this.#runtime.config.locale).runners;
-          void this.#notifyOwner(
-            result.ok
-              ? m.loginDone(runner.id, result.account ?? '—')
-              : runnerLoginFailure(m, runner.id, result.error),
-            `runner/${runner.id}`,
-          );
+          const text = result.ok
+            ? m.loginDone(runner.id, result.account ?? '—')
+            : runnerLoginFailure(m, runner.id, result.error);
+          this.#runnerRelay.recordLoginResult(runner, result, text);
+          void this.#notifyOwner(text, `runner/${runner.id}`);
         },
         updateFailed: (runner, report) =>
           void this.#notifyOwner(

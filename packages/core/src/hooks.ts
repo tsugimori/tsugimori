@@ -23,6 +23,8 @@ export type Logger = (entry: {
   approvalId?: string;
   approverId?: string;
   attempt?: number;
+  /** Details a setup step or check records, without secrets. */
+  attrs?: Readonly<Record<string, boolean | null | number | string>>;
   bytes?: number;
   /** The platform of an approval card when it differs from `adapterId`. */
   cardAdapterId?: string;

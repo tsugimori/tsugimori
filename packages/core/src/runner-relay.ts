@@ -44,7 +44,7 @@ export function runnerLoginFailure(
     case 'key_forbidden':
       return m.loginKeyForbidden(id, error.detail ?? error.message);
     case 'key_unverified':
-      return m.loginKeyUnverified(id, error.detail ?? '—');
+      return m.loginKeyUnverified(id, error.detail ?? '—', error.message);
     case 'login_cancelled':
       return m.loginCancelled(id);
     case 'model_not_found':
@@ -108,6 +108,57 @@ export class RunnerRelay {
 
   #now() {
     return this.#deps.now?.() ?? Date.now();
+  }
+
+  /**
+   * Records how a runner's Claude login ended: each API key check the runner
+   * reports, and the text the owner is shown, in the trace and the log.
+   */
+  recordLoginResult(
+    runner: RunnerRecord,
+    result: Extract<RunnerMessage, { type: 'login.result' }>,
+    text: string,
+  ) {
+    const redact = (value: string) => this.#deps.redact(value);
+    const safe = (
+      attrs: Readonly<Record<string, boolean | null | number | string>>,
+    ) =>
+      Object.fromEntries(
+        Object.entries(attrs).map(([key, value]) => [
+          key,
+          typeof value === 'string' ? redact(value) : value,
+        ]),
+      );
+    for (const check of result.checks ?? []) {
+      const attrs = safe(check);
+      this.#deps.trace.record('runner.key_check', {
+        runnerId: runner.id,
+        ...attrs,
+      });
+      this.#deps.log({
+        level: 'info',
+        event: 'runner.key_check',
+        runnerId: runner.id,
+        attrs,
+      });
+    }
+    const attrs = {
+      outcome: result.ok ? 'ok' : 'failed',
+      code: result.error?.code ?? null,
+      message: redact(text),
+    };
+    this.#deps.trace.record(
+      'runner.login_result',
+      { runnerId: runner.id, ...attrs },
+      0,
+      result.ok ? 'ok' : 'error',
+    );
+    this.#deps.log({
+      level: result.ok ? 'info' : 'warn',
+      event: 'runner.login_result',
+      runnerId: runner.id,
+      attrs,
+    });
   }
 
   /** DMs the owner the login link; the reply with the code goes to the runner. */
