@@ -226,7 +226,10 @@ const messages = {
     removedFromAllowlist: 'Chat removed from the allowlist.',
     allowlistOn: 'This chat is on the allowlist.',
     allowlistOff: 'This chat is not on the allowlist.',
-    allowlistUsage: `Use ${c('/allowlist')}, ${c('/allowlist add')}, or ${c('/allowlist remove')}.`,
+    allowlistUsage: `Use ${c('/allowlist')}, ${c('/allowlist add')}, or ${c('/allowlist remove')}. In a thread, ${c('/allowlist reset')} makes it follow its parent chat's allowlist again.`,
+    allowlistReset: (allowed: boolean) =>
+      `This thread follows its parent chat's allowlist again, so it is ${allowed ? 'allowlisted' : 'not allowlisted'}.`,
+    allowlistResetUnavailable: `${c('/allowlist reset')} works only in a thread that follows its parent chat.`,
     agentUnavailable: 'That agent is not attached.',
     noAgent: 'No agent is attached.',
     taskFailed: (reason: string) =>
@@ -1202,7 +1205,10 @@ const messages = {
     removedFromAllowlist: '已將此聊天室移出允許清單。',
     allowlistOn: '此聊天室在允許清單中。',
     allowlistOff: '此聊天室不在允許清單中。',
-    allowlistUsage: `請使用 ${c('/allowlist')}、${c('/allowlist add')} 或 ${c('/allowlist remove')}。`,
+    allowlistUsage: `請使用 ${c('/allowlist')}、${c('/allowlist add')} 或 ${c('/allowlist remove')}。在子對話裡，${c('/allowlist reset')} 會讓它重新沿用父聊天的允許清單。`,
+    allowlistReset: (allowed: boolean) =>
+      `此子對話已重新沿用父聊天的允許清單，目前${allowed ? '在' : '不在'}允許清單中。`,
+    allowlistResetUnavailable: `${c('/allowlist reset')} 只能在沿用父聊天設定的子對話裡使用。`,
     agentUnavailable: '該代理程式尚未接上。',
     noAgent: '目前沒有接上的代理程式。',
     taskFailed: (reason: string) => `無法完成此任務：${reason}`,

@@ -170,10 +170,15 @@ export class Auth {
     return this.owners(adapterId).includes(userId);
   }
 
-  /** A thread that follows its parent chat is allowed when it or the parent chat is allowlisted. */
+  /**
+   * A thread that follows its parent chat uses its own allowlist entry when
+   * it has one, and the parent chat's otherwise.
+   */
   isAllowlisted(chat: ChatRef) {
     chat = this.#origin?.chat(chat) ?? chat;
-    if (this.#store.getChat(chat)?.allowlisted) return true;
+    const own = this.#store.getChat(chat);
+    if (own?.allowlisted) return true;
+    if (own?.allowlistConfigured) return false;
     const parent = this.#parentChat?.(chat);
     return (
       parent !== undefined &&
