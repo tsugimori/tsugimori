@@ -1,0 +1,131 @@
+/**
+ * Anthropic API key checks shared by the gateway's Claude agent setup and the
+ * runner's relayed Claude login. The format check is only a coarse filter: a
+ * key is verified with one free token-counting request.
+ */
+
+/** Any `sk-ant-` key; the sub-prefix (`api`, `usr`, …) is not listed. */
+export const anthropicKeyPattern = /^sk-ant-[0-9A-Za-z_-]{20,}$/u;
+/** A workspace ID as Claude Console shows it. */
+export const anthropicWorkspacePattern = /^wrkspc_[A-Za-z0-9]+$/u;
+
+/**
+ * The `ANTHROPIC_CUSTOM_HEADERS` value that makes the Claude CLI send
+ * `anthropic-workspace-id` with every request, or undefined without one.
+ */
+export function anthropicWorkspaceHeaders(workspaceId?: string) {
+  return workspaceId ? `anthropic-workspace-id: ${workspaceId}` : undefined;
+}
+
+/** A minimal fetch, so the runner can supply its own proxied transport. */
+export type AnthropicProbeFetch = (
+  url: string,
+  init: {
+    body: string;
+    headers: Record<string, string>;
+    method: 'POST';
+    signal?: AbortSignal;
+  },
+) => Promise<{ status: number; text(): Promise<string> }>;
+
+/**
+ * How a key answered the probe: `ok`; `workspace` when an organization-wide
+ * key needs a workspace ID; `workspace_not_found` when the given workspace is
+ * out of the key's reach or malformed; `rejected` (401); `forbidden` (403,
+ * the key's role or scope cannot call Claude); `unverified` for a network
+ * error, 429, 5xx or any other answer, with the status or error code.
+ */
+export type AnthropicKeyProbe =
+  | { message: string; result: 'forbidden' }
+  | { result: 'ok' }
+  | { message: string; result: 'rejected' }
+  | { message: string; result: 'unverified'; status: string }
+  | { message: string; result: 'workspace' }
+  | { message: string; result: 'workspace_not_found' };
+
+export const anthropicProbeUrl =
+  'https://api.anthropic.com/v1/messages/count_tokens';
+/** Token counting needs a model; any active one answers. */
+export const anthropicProbeModel = 'claude-haiku-5-5';
+
+function apiMessage(text: string) {
+  try {
+    const body = JSON.parse(text) as { error?: { message?: unknown } };
+    if (typeof body.error?.message === 'string')
+      return body.error.message.slice(0, 500);
+  } catch {
+    // Not JSON: fall back to the raw text.
+  }
+  return text.trim().slice(0, 500);
+}
+
+function transportCode(error: unknown) {
+  for (let value = error, depth = 0; value && depth < 5; depth += 1) {
+    if (
+      value instanceof Error &&
+      'code' in value &&
+      typeof value.code === 'string'
+    )
+      return value.code;
+    value = value instanceof Error ? value.cause : undefined;
+  }
+  return error instanceof Error && error.name === 'TimeoutError'
+    ? 'timeout'
+    : 'network';
+}
+
+/**
+ * Verifies a key with `POST /v1/messages/count_tokens`, which is free and
+ * needs the same Messages permission as a chat turn, so a 403 here means the
+ * chat would be refused too. Only setup calls it, never a chat turn.
+ */
+export async function probeAnthropicKey(
+  fetch: AnthropicProbeFetch,
+  key: string,
+  workspaceId?: string,
+  signal?: AbortSignal,
+): Promise<AnthropicKeyProbe> {
+  let status: number;
+  let text: string;
+  try {
+    const response = await fetch(anthropicProbeUrl, {
+      method: 'POST',
+      headers: {
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+        'x-api-key': key,
+        ...(workspaceId && { 'anthropic-workspace-id': workspaceId }),
+      },
+      body: JSON.stringify({
+        model: anthropicProbeModel,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+        : AbortSignal.timeout(20_000),
+    });
+    status = response.status;
+    text = await response.text();
+  } catch (error) {
+    signal?.throwIfAborted();
+    return {
+      result: 'unverified',
+      status: transportCode(error),
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (status >= 200 && status < 300) return { result: 'ok' };
+  const message = apiMessage(text);
+  const aboutWorkspace = /anthropic-workspace-id|workspace/iu.test(message);
+  if (status === 401) return { result: 'rejected', message };
+  if (status === 403) return { result: 'forbidden', message };
+  if (workspaceId && aboutWorkspace && (status === 404 || status === 400))
+    return { result: 'workspace_not_found', message };
+  if (
+    !workspaceId &&
+    status === 400 &&
+    /anthropic-workspace-id/iu.test(message)
+  )
+    return { result: 'workspace', message };
+  return { result: 'unverified', status: String(status), message };
+}

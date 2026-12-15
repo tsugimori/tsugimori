@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import { createBackend } from '../src/backends.ts';
 import {
+  claudeSecretEnv,
   claudeStatus,
   loginExpiresAt,
   writeClaudeSecrets,
@@ -111,4 +112,22 @@ test('the runner reports when its own or the shared Claude login ends; a token h
   // A stored token replaces the login file and has no known end.
   await writeClaudeSecrets(paths, { token: 'sk-ant-oat-token' });
   assert.deepEqual(await status(), { login: 'ok' });
+});
+
+test('jobs send the workspace header only with a stored API key and workspace', () => {
+  assert.deepEqual(
+    claudeSecretEnv({ apiKey: 'fake-key', workspaceId: 'wrkspc_fake01' }),
+    {
+      ANTHROPIC_API_KEY: 'fake-key',
+      ANTHROPIC_CUSTOM_HEADERS: 'anthropic-workspace-id: wrkspc_fake01',
+    },
+  );
+  assert.deepEqual(claudeSecretEnv({ apiKey: 'fake-key' }), {
+    ANTHROPIC_API_KEY: 'fake-key',
+  });
+  // A setup token or a browser login keeps its environment unchanged.
+  assert.deepEqual(claudeSecretEnv({ token: 'fake-token' }), {
+    CLAUDE_CODE_OAUTH_TOKEN: 'fake-token',
+  });
+  assert.deepEqual(claudeSecretEnv({}), {});
 });

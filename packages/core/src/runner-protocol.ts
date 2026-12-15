@@ -219,6 +219,31 @@ export function runnerCleanupCommands(
   ];
 }
 
+/**
+ * What a Claude login prompt without a link asks for, sent as its
+ * `userCode`; the gateway words the question from it.
+ */
+export const claudeSecretQuestions = {
+  'api-key': 'API key',
+  token: 'token',
+  workspace: 'workspace ID',
+  workspaceNotFound: 'workspace ID (not found)',
+} as const;
+
+/**
+ * Error codes of a failed Claude API key login (`login.result`), which the
+ * gateway words in the workspace locale: `key_invalid` (not an `sk-ant-` key),
+ * `key_rejected` (401), `key_forbidden` (403, `detail` is the API error),
+ * `key_unverified` (network error, 429, 5xx; `detail` is the status) and
+ * `login_cancelled` (the owner answered the workspace question with `cancel`).
+ */
+export type ClaudeKeyLoginError =
+  | 'key_forbidden'
+  | 'key_invalid'
+  | 'key_rejected'
+  | 'key_unverified'
+  | 'login_cancelled';
+
 export interface RunnerError {
   code: string;
   /** Full detail: message, cause chain, stack or stderr, already redacted. */
@@ -508,6 +533,10 @@ export type RunnerMessage =
       tool: RunnerLoginTool;
       type: 'login.prompt';
       url: string;
+      /**
+       * The device code of a link, or, for a Claude prompt without one, a
+       * value of `claudeSecretQuestions`.
+       */
       userCode?: string;
     }
   /**

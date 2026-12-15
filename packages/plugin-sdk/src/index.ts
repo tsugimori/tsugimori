@@ -2,6 +2,7 @@ import type { MediaExtractor } from './web-media.ts';
 import type { BrowserSite, WebRoutesService } from './web-routes.ts';
 
 export { untilAborted } from './abort.ts';
+export * from './anthropic-key.ts';
 export { errorDetail } from './errors.ts';
 export type {
   BrowserSite,

@@ -9,8 +9,12 @@ import type {
 
 import {
   agentHome,
+  anthropicKeyPattern,
+  anthropicWorkspaceHeaders,
+  anthropicWorkspacePattern,
   credentialKey,
   linkPart,
+  probeAnthropicKey,
   setupCode,
   SetupError,
   stageNativeLogin,
@@ -41,6 +45,16 @@ const loginMessages = {
     apiKey: 'Enter your Anthropic API key.',
     invalidApiKey: 'Enter a valid Anthropic API key.',
     rejectedKey: 'Claude did not accept the API key.',
+    forbiddenKey: (detail: string) =>
+      `This key has no permission to call Claude. Check its role or scope.\nAPI error: ${detail}`,
+    unverifiedKey: (status: string) =>
+      `The key could not be verified right now. Try again later. (status: ${status})`,
+    workspace:
+      'This key covers the whole organization. Enter the workspace ID (wrkspc_…) to use, or send /cancel.',
+    invalidWorkspace:
+      'Enter a workspace ID that starts with wrkspc_, or send /cancel.',
+    workspaceNotFound: (detail: string) =>
+      `This key cannot access that workspace. Check the workspace ID and enter it again, or send /cancel.\nAPI error: ${detail}`,
     confirmKey: 'Confirm using this Anthropic API key?',
     invalidMethod: 'Choose login, token, or api-key to continue.',
     missingAccount:
@@ -68,6 +82,16 @@ const loginMessages = {
     apiKey: '請輸入 Anthropic API 金鑰。',
     invalidApiKey: '請輸入有效的 Anthropic API 金鑰。',
     rejectedKey: 'Claude 拒絕了 API 金鑰。',
+    forbiddenKey: (detail: string) =>
+      `這把 key 沒有呼叫 Claude 的權限，請確認角色或範圍。\nAPI 錯誤：${detail}`,
+    unverifiedKey: (status: string) =>
+      `暫時無法驗證 key，請稍後再試。（狀態：${status}）`,
+    workspace:
+      '這把 key 是整個組織範圍，請輸入要使用的 workspace ID（wrkspc_…），或傳送 /cancel 取消。',
+    invalidWorkspace:
+      '請輸入 wrkspc_ 開頭的 workspace ID，或傳送 /cancel 取消。',
+    workspaceNotFound: (detail: string) =>
+      `這把 key 無法存取該 workspace，請確認 workspace ID 後重新輸入，或傳送 /cancel 取消。\nAPI 錯誤：${detail}`,
     confirmKey: '要確認使用這組 Anthropic API 金鑰嗎？',
     invalidMethod: '請選擇 login、token 或 api-key 以繼續。',
     missingAccount:
@@ -155,6 +179,7 @@ export function claudeOptions(
   const home = entry.options?.claudeHome;
   const tokenEnv = entry.options?.tokenEnv;
   const keyEnv = entry.options?.apiKeyEnv;
+  const workspaceId = entry.options?.workspaceId;
   const token =
     typeof tokenEnv === 'string' ? ctx.credential(tokenEnv) : undefined;
   return {
@@ -170,13 +195,33 @@ export function claudeOptions(
         : tokenEnv !== undefined || keyEnv !== undefined
           ? undefined
           : ctx.credential(apiKeyName),
+    // Passed as written, so a mistyped ID shows the API's own error.
+    workspaceId: typeof workspaceId === 'string' ? workspaceId : undefined,
+  };
+}
+
+/**
+ * The CLI environment for the stored credential. An organization-wide API key
+ * needs `anthropic-workspace-id` on every request; nothing else is sent as a
+ * custom header.
+ */
+export function claudeAuthEnvironment(options: {
+  apiKey?: string;
+  token?: string;
+  workspaceId?: string;
+}) {
+  const headers = anthropicWorkspaceHeaders(options.workspaceId);
+  return {
+    [apiKeyName]: options.apiKey,
+    [oauthTokenName]: options.token,
+    ...(headers && { ANTHROPIC_CUSTOM_HEADERS: headers }),
   };
 }
 
 async function authStatus(
   ctx: CheckContext,
   cli: string,
-  options: ReturnType<typeof claudeOptions>,
+  options: Parameters<typeof claudeAuthEnvironment>[0] & { home: string },
   signal?: AbortSignal,
 ) {
   try {
@@ -185,8 +230,7 @@ async function authStatus(
       signal,
       env: {
         ...claudeEnvironment(options.home),
-        [apiKeyName]: options.apiKey,
-        [oauthTokenName]: options.token,
+        ...claudeAuthEnvironment(options),
         DISABLE_AUTOUPDATER: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       },
@@ -381,7 +425,7 @@ async function login(ctx: SetupContext) {
           localized: { 'zh-TW': 'Anthropic API 金鑰' },
         },
       ],
-      questions: { maximum: true, total: 3 },
+      questions: { maximum: true, total: 4 },
       text: m.method,
     })
   )
@@ -407,10 +451,7 @@ async function login(ctx: SetupContext) {
     usingKey ? apiKeyName : oauthTokenName,
     ctx.entry.id,
   );
-  const authConfig = {
-    tokenEnv: method === 'token' ? key : null,
-    apiKeyEnv: usingKey ? key : null,
-  };
+  let workspaceId: string | undefined;
   let secret: string | undefined;
   let email: string | undefined;
   let prompted = false;
@@ -488,32 +529,33 @@ async function login(ctx: SetupContext) {
   } else {
     secret = (
       await ctx.prompt({
-        questions: { total: 3 },
+        questions: usingKey ? { maximum: true, total: 4 } : { total: 3 },
         secret: true,
         text: usingKey ? m.apiKey : m.token,
       })
     ).trim();
     const pattern = usingKey
-      ? /^sk-ant-api[0-9A-Za-z_-]{20,}$/
+      ? anthropicKeyPattern
       : /^sk-ant-oat[0-9A-Za-z_-]{20,}$/;
     if (!pattern.test(secret))
       throw new SetupError(usingKey ? m.invalidApiKey : m.invalidToken);
-    const info = await authStatus(
-      ctx,
-      cli,
-      {
-        home: options.home,
-        apiKey: usingKey ? secret : undefined,
-        token: usingKey ? undefined : secret,
-      },
-      ctx.signal,
-    );
-    if (!info) throw new SetupError(usingKey ? m.rejectedKey : m.rejectedToken);
+    if (usingKey) workspaceId = await verifyKey(ctx, secret);
+    else {
+      const info = await authStatus(
+        ctx,
+        cli,
+        { home: options.home, apiKey: undefined, token: secret },
+        ctx.signal,
+      );
+      if (!info) throw new SetupError(m.rejectedToken);
+    }
   }
   if (!ctx.delegated) {
     const answer = await ctx.prompt({
       choices: yesNoChoices,
-      questions: { total: prompted || !usingBrowser ? 3 : 2 },
+      questions: {
+        total: workspaceId ? 4 : prompted || !usingBrowser ? 3 : 2,
+      },
       text: email
         ? current && current !== email
           ? m.switchAccount(current, email)
@@ -526,9 +568,62 @@ async function login(ctx: SetupContext) {
       throw new SetupError(m.unconfirmed);
   }
   if (secret) ctx.writeCredential(key, secret);
+  // Only an organization-wide API key keeps a workspace.
+  const kept = { ...ctx.entry.options };
+  delete kept.workspaceId;
   ctx.writeConfig({
-    entry: { options: { ...ctx.entry.options, ...authConfig } },
+    entry: {
+      options: {
+        ...kept,
+        tokenEnv: method === 'token' ? key : null,
+        apiKeyEnv: usingKey ? key : null,
+        ...(workspaceId && { workspaceId }),
+      },
+    },
   });
+}
+
+/**
+ * Verifies an API key with a free token count and returns the workspace ID an
+ * organization-wide key needs. Nothing is saved when it fails.
+ */
+async function verifyKey(ctx: SetupContext, key: string) {
+  const m = loginMessages[ctx.locale ?? 'en'];
+  let workspaceId: string | undefined;
+  let question = m.workspace;
+  for (;;) {
+    const probe = await probeAnthropicKey(
+      ctx.fetch,
+      key,
+      workspaceId,
+      ctx.signal,
+    );
+    switch (probe.result) {
+      case 'ok':
+        return workspaceId;
+      case 'rejected':
+        throw new SetupError(m.rejectedKey);
+      case 'forbidden':
+        throw new SetupError(m.forbiddenKey(probe.message));
+      case 'unverified':
+        throw new SetupError(m.unverifiedKey(probe.status));
+      case 'workspace_not_found':
+        question = m.workspaceNotFound(probe.message);
+        break;
+      case 'workspace':
+        break;
+    }
+    for (;;) {
+      const answer = (
+        await ctx.prompt({ questions: { total: 4 }, text: question })
+      ).trim();
+      if (anthropicWorkspacePattern.test(answer)) {
+        workspaceId = answer;
+        break;
+      }
+      question = m.invalidWorkspace;
+    }
+  }
 }
 
 function accountEmail(value: unknown) {
@@ -583,6 +678,7 @@ async function browserLogin(ctx: SetupContext, cli: string, home: string) {
           prompted = true;
           const code = (
             await ctx.prompt({
+              questions: { total: 3 },
               secret: true,
               text: m.code,
             })
@@ -617,6 +713,13 @@ export const claudeSetup: SetupStep[] = [
           'zh-TW': '設定權杖、API 金鑰，或瀏覽器登入所需的一次性授權碼',
         },
         secret: true,
+      },
+      {
+        text: 'Workspace ID (wrkspc_…), only when the API key covers the whole organization; you can cancel at any time',
+        localized: {
+          'zh-TW':
+            '若 API 金鑰是整個組織範圍，會再請你輸入 workspace ID（wrkspc_…），可隨時取消',
+        },
       },
       {
         text: 'Confirm the account or verified credential (yes/no)',

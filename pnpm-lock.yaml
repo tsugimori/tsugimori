@@ -392,6 +392,9 @@ importers:
       '@tsugimori/core':
         specifier: workspace:*
         version: link:../core
+      '@tsugimori/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
       ws:
         specifier: 8.23.0
         version: 8.23.0

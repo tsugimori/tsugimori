@@ -540,7 +540,14 @@ offline runner is reported as offline and keeps its identity.
 The gateway-host runner shares the gateway's Claude login. Another machine needs its own: when it connects without a
 login, or holds a job for one, the gateway starts a login once and sends the link (or the question for a token) to the
 owner's DM. The owner replies to that message with the code, setup token or API key; the reply is not kept in
-history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one. The
+history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one.
+An API key is any `sk-ant-` key, such as a Console personal key (`sk-ant-usr-…`). The runner checks it once with a
+free token count (`POST /v1/messages/count_tokens`, through the runner's proxy settings) before it stores it, the same
+check as [the gateway's setup](../plugins/agent-claude-sdk/README.md). When the key covers the whole organization, the
+DM asks next for the workspace ID (`wrkspc_…`; reply `cancel` to stop), and jobs then send it as the
+`anthropic-workspace-id` header (`ANTHROPIC_CUSTOM_HEADERS`). A rejected key, a key without permission to call Claude,
+a workspace the key cannot reach (asked again) and a temporary failure (with its status) are reported in the DM, and
+nothing is stored. The
 result goes to the DM, and queued jobs start when it succeeds. `/setup login <runner> gh` is the [`gh` login](#gh-login)
 instead.
 

@@ -956,6 +956,42 @@ test('Claude adds no co-author attribution to commits or pull requests', async (
   assert.deepEqual(attributions, [{ commit: '', pr: '' }]);
 });
 
+test('Claude sends the workspace header only for a configured workspace ID', async () => {
+  const runs = [
+    { apiKey: 'fake-api-key', options: { workspaceId: 'wrkspc_fake01' } },
+    { apiKey: 'fake-api-key', options: {} },
+    // A subscription or setup-token login keeps its environment unchanged.
+    { apiKey: null, options: { token: 'fake-oauth-token' } },
+    { apiKey: null, options: {} },
+  ];
+  const seen: (Record<string, string | undefined> | undefined)[] = [];
+  for (const { apiKey, options } of runs) {
+    const agent = turnAgent(
+      {
+        async *query({ options: query }) {
+          seen.push(query?.env);
+          yield frame({ type: 'system', subtype: 'init' });
+          yield success;
+        },
+      },
+      'claude',
+      apiKey,
+      options,
+    );
+    await collect(agent.run(request(tmpdir()), io));
+  }
+  assert.equal(
+    seen[0]?.ANTHROPIC_CUSTOM_HEADERS,
+    'anthropic-workspace-id: wrkspc_fake01',
+  );
+  assert.equal(seen[0]?.ANTHROPIC_API_KEY, 'fake-api-key');
+  for (const env of seen.slice(1))
+    assert.ok(env && !('ANTHROPIC_CUSTOM_HEADERS' in env));
+  assert.equal(seen[2]?.CLAUDE_CODE_OAUTH_TOKEN, 'fake-oauth-token');
+  assert.equal(seen[2]?.ANTHROPIC_API_KEY, undefined);
+  assert.equal(seen[3]?.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+});
+
 test('Claude keeps normal tools for ephemeral queries and discards their session metadata', async () => {
   const agent = turnAgent(
     {

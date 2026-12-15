@@ -1,12 +1,21 @@
 import type { RunnerMessage } from '@tsugimori/core/runner-protocol';
+import type { AnthropicProbeFetch } from '@tsugimori/plugin-sdk';
 
+import { claudeSecretQuestions } from '@tsugimori/core/runner-protocol';
+import {
+  anthropicKeyPattern,
+  anthropicWorkspacePattern,
+  probeAnthropicKey,
+} from '@tsugimori/plugin-sdk';
 import { randomUUID } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
 
 import type { Backend } from './backends.ts';
 import type { RunnerPaths } from './config.ts';
 import type { AgentStatus } from './loop.ts';
 
 import { readClaudeSecrets, writeClaudeSecrets } from './claude-auth.ts';
+import { proxyAgent, proxySettings } from './proxy.ts';
 import { errorDetail } from './redact.ts';
 
 type Method = 'api-key' | 'login' | 'token';
@@ -16,6 +25,8 @@ export interface ClaudeLoginDeps {
   /** Login state after a successful login, for the account and a final check. */
   agentStatus(): Promise<AgentStatus>;
   backend: Backend;
+  /** The transport of the API key check; by default HTTPS through the runner's proxy. */
+  fetch?: AnthropicProbeFetch;
   log(level: 'error' | 'info' | 'warn', event: string, fields: object): void;
   now?: () => number;
   paths: RunnerPaths;
@@ -29,10 +40,41 @@ const authorizeUrl =
   /https:\/\/(?:claude\.com\/cai|claude\.ai|platform\.claude\.com|console\.anthropic\.com)\/oauth\/authorize\?[^\s"'<>]+(?=[\s"'<>])/gu;
 
 const patterns = {
-  'api-key': /^sk-ant-api[0-9A-Za-z_-]{20,}$/u,
+  'api-key': anthropicKeyPattern,
   token: /^sk-ant-oat[0-9A-Za-z_-]{20,}$/u,
   login: /^[A-Za-z0-9._#-]{8,512}$/u,
 };
+
+/** HTTPS through the runner's proxy settings, as the gateway connection goes. */
+const proxiedFetch: AnthropicProbeFetch = (url, init) =>
+  new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const request = httpsRequest(
+      target,
+      {
+        method: init.method,
+        headers: {
+          ...init.headers,
+          'content-length': Buffer.byteLength(init.body),
+        },
+        agent: proxyAgent(target, proxySettings()),
+        signal: init.signal,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('error', reject);
+        response.on('end', () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            text: async () => Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
+      },
+    );
+    request.on('error', reject);
+    request.end(init.body);
+  });
 
 /** A login link must not carry a code or token itself. */
 function safeUrl(url: string) {
@@ -156,21 +198,94 @@ export class ClaudeLogin {
 
   async #secret(loginId: string, method: 'api-key' | 'token', send: Send) {
     const signal = AbortSignal.timeout(this.#timeoutMs);
-    const pending = this.#code(loginId, signal);
-    this.#prompt(loginId, send, '', method === 'token' ? 'token' : 'API key');
-    const value = await pending;
+    const ask = (question: string) => {
+      const pending = this.#code(loginId, signal);
+      this.#prompt(loginId, send, '', question);
+      return pending;
+    };
+    const value = await ask(claudeSecretQuestions[method]);
     if (!patterns[method].test(value))
-      throw new LoginError(
-        'login_invalid',
-        method === 'token'
-          ? 'That is not a Claude setup token (sk-ant-oat…)'
-          : 'That is not an Anthropic API key (sk-ant-api…)',
-      );
+      throw method === 'token'
+        ? new LoginError(
+            'login_invalid',
+            'That is not a Claude setup token (sk-ant-oat…)',
+          )
+        : new LoginError(
+            'key_invalid',
+            'That is not an Anthropic API key (it starts with sk-ant-)',
+          );
+    const workspaceId =
+      method === 'api-key'
+        ? await this.#verifyKey(value, ask, signal)
+        : undefined;
     const secrets = await readClaudeSecrets(this.#deps.paths);
     await writeClaudeSecrets(this.#deps.paths, {
       ...secrets,
-      ...(method === 'token' ? { token: value } : { apiKey: value }),
+      ...(method === 'token'
+        ? { token: value }
+        : { apiKey: value, workspaceId }),
     });
+  }
+
+  /**
+   * Checks an API key with a free token count, as gateway setup does, and
+   * returns the workspace ID an organization-wide key needs. The owner can
+   * answer the workspace question with `cancel`.
+   */
+  async #verifyKey(
+    key: string,
+    ask: (question: string) => Promise<string>,
+    signal: AbortSignal,
+  ) {
+    let workspaceId: string | undefined;
+    for (;;) {
+      const probe = await probeAnthropicKey(
+        this.#deps.fetch ?? proxiedFetch,
+        key,
+        workspaceId,
+        signal,
+      ).catch((error: unknown) => {
+        if (signal.aborted)
+          throw new LoginError('login_timeout', 'No code arrived in time');
+        throw error;
+      });
+      switch (probe.result) {
+        case 'ok':
+          return workspaceId;
+        case 'rejected':
+          throw new LoginError(
+            'key_rejected',
+            'Claude did not accept the API key',
+            probe.message,
+          );
+        case 'forbidden':
+          throw new LoginError(
+            'key_forbidden',
+            'The API key has no permission to call Claude',
+            probe.message,
+          );
+        case 'unverified':
+          throw new LoginError(
+            'key_unverified',
+            `The API key could not be verified (status ${probe.status}): ${probe.message}`,
+            probe.status,
+          );
+      }
+      let question: string =
+        probe.result === 'workspace'
+          ? claudeSecretQuestions.workspace
+          : claudeSecretQuestions.workspaceNotFound;
+      for (;;) {
+        const answer = await ask(question);
+        if (/^cancel$/iu.test(answer))
+          throw new LoginError('login_cancelled', 'The login was cancelled');
+        if (anthropicWorkspacePattern.test(answer)) {
+          workspaceId = answer;
+          break;
+        }
+        question = claudeSecretQuestions.workspace;
+      }
+    }
   }
 
   async #browser(loginId: string, send: Send) {

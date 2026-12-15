@@ -56,6 +56,7 @@ import {
 } from './permissions.ts';
 import {
   apiKeyName,
+  claudeAuthEnvironment,
   claudeChecks,
   claudeEnvironment,
   claudeOptions,
@@ -88,6 +89,8 @@ interface ClaudeOptions {
   model?: string;
   token?: string;
   workspace?: string;
+  /** The `wrkspc_…` ID an organization-wide API key sends with each request. */
+  workspaceId?: string;
 }
 
 interface SessionSlot {
@@ -281,6 +284,7 @@ export class ClaudeAgent implements AgentConnector {
   readonly #model?: string;
   readonly #token?: string;
   readonly #workspace?: string;
+  readonly #workspaceId?: string;
   readonly #active = new Set<AbortController>();
   #lifecycle = new AbortController();
   #started = false;
@@ -318,6 +322,7 @@ export class ClaudeAgent implements AgentConnector {
     this.#model = options?.model === 'default' ? undefined : options?.model;
     this.#token = options?.token;
     this.#workspace = options?.workspace;
+    this.#workspaceId = options?.workspaceId;
   }
 
   describeDefaults() {
@@ -405,8 +410,11 @@ export class ClaudeAgent implements AgentConnector {
       strictMcpConfig: true,
       env: {
         ...claudeEnvironment(this.#home),
-        [apiKeyName]: this.#apiKey,
-        [oauthTokenName]: this.#token,
+        ...claudeAuthEnvironment({
+          apiKey: this.#apiKey,
+          token: this.#token,
+          workspaceId: this.#workspaceId,
+        }),
         CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK: '1',
         CLAUDE_CODE_DISABLE_REFUSAL_RETRY: '1',
         CLAUDE_CODE_MAX_RETRIES: '0',

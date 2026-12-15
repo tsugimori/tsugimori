@@ -1,3 +1,4 @@
+import { anthropicWorkspaceHeaders } from '@tsugimori/plugin-sdk';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,6 +11,8 @@ import type { AgentStatus } from './loop.ts';
 export interface ClaudeSecrets {
   apiKey?: string;
   token?: string;
+  /** The `wrkspc_…` ID an organization-wide API key needs on every request. */
+  workspaceId?: string;
 }
 
 const secretsFile = (paths: RunnerPaths) => join(paths.secrets, 'claude.json');
@@ -43,6 +46,12 @@ export function claudeSecretEnv(
   return {
     ...(secrets.token && { CLAUDE_CODE_OAUTH_TOKEN: secrets.token }),
     ...(secrets.apiKey && { ANTHROPIC_API_KEY: secrets.apiKey }),
+    ...(secrets.apiKey &&
+      secrets.workspaceId && {
+        ANTHROPIC_CUSTOM_HEADERS: anthropicWorkspaceHeaders(
+          secrets.workspaceId,
+        ),
+      }),
   };
 }
 

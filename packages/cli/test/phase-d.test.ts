@@ -178,14 +178,14 @@ test('guided setup sends localized plans before any prompts', async (t) => {
       locale: undefined,
       plan: [
         '設定流程',
-        '1. 登入 Claude · 登入方式（login/token/api-key） / 設定權杖、API 金鑰，或瀏覽器登入所需的一次性授權碼（私訊） / 確認帳號或已驗證的憑證（yes/no）',
+        '1. 登入 Claude · 登入方式（login/token/api-key） / 設定權杖、API 金鑰，或瀏覽器登入所需的一次性授權碼（私訊） / 若 API 金鑰是整個組織範圍，會再請你輸入 workspace ID（wrkspc_…），可隨時取消 / 確認帳號或已驗證的憑證（yes/no）',
         '2. 執行 Claude 測試回合 · 自動執行',
         '儲存時機：第 1 步確認帳號或憑證且測試回合與檢查通過後，將登入憑證儲存至執行個體的私有目錄；所有步驟及檢查通過後儲存工作區設定。',
         '隨時可以傳 /cancel 取消',
       ],
       header: '（1/2）登入 Claude',
       prompt:
-        '（1/2）登入 Claude · 第 1 題，最多 3 題：請回覆 login 登入 Claude、token 使用 claude setup-token 產生的權杖，或 api-key 使用 Anthropic API 金鑰。',
+        '（1/2）登入 Claude · 第 1 題，最多 4 題：請回覆 login 登入 Claude、token 使用 claude setup-token 產生的權杖，或 api-key 使用 Anthropic API 金鑰。',
     },
     {
       category: 'platform',
@@ -1372,6 +1372,14 @@ for (const method of ['token', 'api-key'] as const) {
       workspace,
       store,
       registry: new PluginRegistry([claude]),
+      async fetch(input, init) {
+        assert.equal(
+          String(input),
+          'https://api.anthropic.com/v1/messages/count_tokens',
+        );
+        assert.ok(new Headers(init?.headers).get('x-api-key') === next);
+        return new Response('{}', { status: 200 });
+      },
       async testAgent(_entry, ctx) {
         assert.ok(ctx.credential(key) === next);
         assert.ok((await credentials.read())?.[key] === next);
@@ -1409,6 +1417,178 @@ for (const method of ['token', 'api-key'] as const) {
     await assert.rejects(readFile(join(workspace, '.env')), { code: 'ENOENT' });
   });
 }
+
+async function apiKeySetup(
+  t: TestContext,
+  responses: (Error | { body?: string; status: number })[],
+  answers: string[],
+) {
+  const id = 'claude';
+  const workspace = await fixture(t, {
+    locale: 'en',
+    agents: [{ id, kind: 'claude-sdk' }],
+  });
+  const store = new SqliteStore(':memory:');
+  t.after(() => store.close());
+  const probes: (null | string)[] = [];
+  const prompts: string[] = [];
+  const tested: unknown[] = [];
+  let key = '';
+  const setup = new GuidedSetup({
+    workspace,
+    store,
+    registry: new PluginRegistry([claude]),
+    async fetch(input, init) {
+      assert.equal(
+        String(input),
+        'https://api.anthropic.com/v1/messages/count_tokens',
+      );
+      const headers = new Headers(init?.headers);
+      assert.ok(headers.get('x-api-key') === key);
+      probes.push(headers.get('anthropic-workspace-id'));
+      const next = responses.shift();
+      if (!next) throw new Error('unexpected probe');
+      if (next instanceof Error) throw next;
+      return new Response(next.body ?? '{}', { status: next.status });
+    },
+    async testAgent(entry) {
+      tested.push(entry.options?.workspaceId);
+    },
+    async runCommand([, verb]) {
+      if (verb === '--help') return ok;
+      throw new Error('claude auth status is not an API key check');
+    },
+  });
+  const run = (value: string) => {
+    key = value;
+    return setup.run(
+      { mode: 'login', id },
+      {
+        signal: AbortSignal.timeout(5_000),
+        show: async () => {},
+        async prompt({ secret, text }) {
+          prompts.push(text);
+          if (secret) return value;
+          if (/Reply login to sign in/.test(text)) return 'api-key';
+          if (/Confirm using/.test(text)) return 'yes';
+          const answer = answers.shift();
+          if (answer === undefined) throw new Error(`no answer for ${text}`);
+          return answer;
+        },
+      },
+    );
+  };
+  const saved = async () => ({
+    credentials: await namedCredentialStore(workspace, 'agent', id).read(),
+    options: (
+      JSON.parse(await readFile(join(workspace, 'tsugimori.json'), 'utf8')) as {
+        agents: { options?: Record<string, unknown> }[];
+      }
+    ).agents[0]?.options,
+  });
+  return { probes, prompts, run, saved, tested };
+}
+
+const fakeAnthropicKey = (prefix: string) =>
+  `sk-ant-${prefix}-${'f'.repeat(30)}`;
+const workspaceMissing = JSON.stringify({
+  type: 'error',
+  error: {
+    type: 'invalid_request_error',
+    message:
+      'This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use.',
+  },
+});
+
+for (const prefix of ['api03', 'usr01', 'xyz01'])
+  test(`Claude api-key setup verifies an sk-ant-${prefix} key without asking for a workspace`, async (t) => {
+    const f = await apiKeySetup(t, [{ status: 200 }], []);
+    const key = fakeAnthropicKey(prefix);
+    await f.run(key);
+    assert.deepEqual(f.probes, [null]);
+    assert.ok(!f.prompts.some((text) => /workspace/i.test(text)));
+    const { credentials, options } = await f.saved();
+    assert.ok(Object.values(credentials ?? {}).includes(key));
+    assert.equal(options?.workspaceId, undefined);
+    assert.deepEqual(f.tested, [undefined]);
+  });
+
+test('Claude api-key setup asks an organization-wide key for its workspace until one works', async (t) => {
+  const f = await apiKeySetup(
+    t,
+    [
+      { status: 400, body: workspaceMissing },
+      {
+        status: 404,
+        body: JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'not_found_error',
+            message: 'Workspace 42 not found.',
+          },
+        }),
+      },
+      { status: 200 },
+    ],
+    ['not-a-workspace', 'wrkspc_other', 'wrkspc_fake01'],
+  );
+  const key = fakeAnthropicKey('usr01');
+  await f.run(key);
+  assert.deepEqual(f.probes, [null, 'wrkspc_other', 'wrkspc_fake01']);
+  const asked = f.prompts.filter((text) => /workspace/i.test(text));
+  assert.equal(asked.length, 3);
+  assert.match(asked[0] ?? '', /covers the whole organization.*wrkspc_/);
+  assert.match(asked[1] ?? '', /starts with wrkspc_/);
+  assert.match(
+    asked[2] ?? '',
+    /cannot access that workspace[\s\S]*Workspace 42 not found/,
+  );
+  const { credentials, options } = await f.saved();
+  assert.ok(Object.values(credentials ?? {}).includes(key));
+  assert.equal(options?.workspaceId, 'wrkspc_fake01');
+  assert.deepEqual(f.tested, ['wrkspc_fake01']);
+});
+
+test('Claude api-key setup refuses a key it cannot verify and saves nothing', async (t) => {
+  const cases: [Error | { body?: string; status: number }, RegExp][] = [
+    [{ status: 401 }, /did not accept the API key/],
+    [
+      {
+        status: 403,
+        body: JSON.stringify({
+          type: 'error',
+          error: { type: 'permission_error', message: 'Role cannot call.' },
+        }),
+      },
+      /no permission to call Claude[\s\S]*Role cannot call\./,
+    ],
+    [{ status: 429 }, /could not be verified right now.*status: 429/],
+    [{ status: 503 }, /could not be verified right now.*status: 503/],
+    [
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('down'), { code: 'ENOTFOUND' }),
+      }),
+      /could not be verified right now.*status: ENOTFOUND/,
+    ],
+  ];
+  for (const [response, message] of cases) {
+    const f = await apiKeySetup(t, [response], []);
+    await assert.rejects(f.run(fakeAnthropicKey('api03')), message);
+    const { credentials, options } = await f.saved();
+    assert.deepEqual(credentials ?? {}, {});
+    assert.equal(options, undefined);
+    assert.deepEqual(f.tested, []);
+  }
+});
+
+test('Claude api-key setup refuses text that is not an sk-ant- key before any probe', async (t) => {
+  const f = await apiKeySetup(t, [], []);
+  await assert.rejects(
+    f.run('sk-other-' + 'f'.repeat(30)),
+    /valid Anthropic API key/,
+  );
+  assert.deepEqual(f.probes, []);
+});
 
 test('setup and doctor report the bundled Claude CLI and the agent home', async (t) => {
   const workspace = await fixture(t, {

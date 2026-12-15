@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@tsugimori/core": "workspace:*",
+    "@tsugimori/plugin-sdk": "workspace:*",
     "ws": "8.23.0"
   }
 }
