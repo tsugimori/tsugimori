@@ -220,7 +220,7 @@ import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
 import { hostGhToken, RunnerGh } from './runner-gh.ts';
 import { formatGitIdentity, parseGitIdentity } from './runner-protocol.ts';
-import { RunnerRelay } from './runner-relay.ts';
+import { runnerLoginFailure, RunnerRelay } from './runner-relay.ts';
 import { RunnerSetup } from './runner-setup.ts';
 import { runnerTools } from './runner-tools.ts';
 import { RunnerHub, runnerLimits } from './runners.ts';
@@ -918,10 +918,7 @@ export class Gateway {
           void this.#notifyOwner(
             result.ok
               ? m.loginDone(runner.id, result.account ?? '—')
-              : m.loginFailed(
-                  runner.id,
-                  result.error?.detail ?? result.error?.message ?? '—',
-                ),
+              : runnerLoginFailure(m, runner.id, result.error),
             `runner/${runner.id}`,
           );
         },

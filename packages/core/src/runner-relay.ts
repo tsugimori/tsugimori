@@ -19,15 +19,38 @@ import type { ChatChoices } from './chat-choices.ts';
 import type { Logger } from './hooks.ts';
 import type { Jobs } from './jobs.ts';
 import type { Outbound } from './outbound.ts';
-import type { RunnerMessage } from './runner-protocol.ts';
+import type { RunnerError, RunnerMessage } from './runner-protocol.ts';
 import type { RunnerHub } from './runners.ts';
 
 import { supportsChoices } from './chat-choices.ts';
 import { describeError } from './errors.ts';
 import { jobQuestion, shortJobId } from './jobs.ts';
+import { claudeSecretQuestions } from './runner-protocol.ts';
 import { systemMessages } from './system-messages.ts';
 
 type LoginPrompt = Extract<RunnerMessage, { type: 'login.prompt' }>;
+
+/** The owner's message for a failed runner Claude login, in the workspace locale. */
+export function runnerLoginFailure(
+  m: ReturnType<typeof systemMessages>['runners'],
+  id: string,
+  error: RunnerError | undefined,
+) {
+  switch (error?.code) {
+    case 'key_invalid':
+      return m.loginKeyInvalid(id);
+    case 'key_rejected':
+      return m.loginKeyRejected(id);
+    case 'key_forbidden':
+      return m.loginKeyForbidden(id, error.detail ?? error.message);
+    case 'key_unverified':
+      return m.loginKeyUnverified(id, error.detail ?? '—');
+    case 'login_cancelled':
+      return m.loginCancelled(id);
+    default:
+      return m.loginFailed(id, error?.detail ?? error?.message ?? '—');
+  }
+}
 
 interface Target {
   adapter: PlatformAdapter;
@@ -94,7 +117,13 @@ export class RunnerRelay {
     const m = systemMessages(this.#deps.locale()).runners;
     const text = prompt.url
       ? m.loginPrompt(runner.id, prompt.url, prompt.userCode ?? '')
-      : m.loginSecretPrompt(runner.id, prompt.userCode ?? 'token');
+      : prompt.userCode === claudeSecretQuestions['api-key']
+        ? m.loginKeyPrompt(runner.id)
+        : prompt.userCode === claudeSecretQuestions.workspace
+          ? m.loginWorkspacePrompt(runner.id)
+          : prompt.userCode === claudeSecretQuestions.workspaceNotFound
+            ? m.loginWorkspaceNotFound(runner.id)
+            : m.loginSecretPrompt(runner.id, prompt.userCode ?? 'token');
     const sent = await this.#deps.sendOwnerSecret(text, `runner/${runner.id}`);
     this.#deps.trace.record(
       'runner.login_prompt',

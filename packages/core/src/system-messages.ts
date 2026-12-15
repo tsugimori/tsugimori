@@ -521,6 +521,22 @@ const messages = {
         `Runner ${c(id)} needs a Claude login. Open ${linkPart(url)}${code ? ` and enter ${c(code)}` : ''}, then reply to this message with the code.`,
       loginSecretPrompt: (id: string, method: string) =>
         `Runner ${c(id)} needs a Claude ${method}. Reply to this message with it; the reply is not kept in history.`,
+      loginKeyPrompt: (id: string) =>
+        `Runner ${c(id)} needs an Anthropic API key (it starts with ${c('sk-ant-')}). Reply to this message with it; the reply is not kept in history. If the key covers the whole organization, I will then ask for the workspace ID (${c('wrkspc_…')}); you can cancel at any time.`,
+      loginWorkspacePrompt: (id: string) =>
+        `The API key for runner ${c(id)} covers the whole organization. Reply to this message with the workspace ID to use (it starts with ${c('wrkspc_')}), or with ${c('cancel')}.`,
+      loginWorkspaceNotFound: (id: string) =>
+        `The API key for runner ${c(id)} cannot access that workspace. Check the workspace ID and reply to this message with it again, or with ${c('cancel')}.`,
+      loginKeyInvalid: (id: string) =>
+        `Runner ${c(id)} could not log in to Claude: that is not an Anthropic API key (it starts with ${c('sk-ant-')}).`,
+      loginKeyRejected: (id: string) =>
+        `Runner ${c(id)} could not log in to Claude: Claude did not accept the API key. Nothing was saved.`,
+      loginKeyForbidden: (id: string, detail: string) =>
+        `Runner ${c(id)} could not log in to Claude: this key has no permission to call Claude. Check its role or scope. Nothing was saved.\nAPI error: ${detail}`,
+      loginKeyUnverified: (id: string, status: string) =>
+        `Runner ${c(id)} could not verify the API key right now. Try again later. Nothing was saved. (status: ${status})`,
+      loginCancelled: (id: string) =>
+        `The Claude login of runner ${c(id)} was cancelled. Nothing was saved.`,
       loginDone: (id: string, account: string) =>
         `Runner ${c(id)} is logged in to Claude as ${account}.`,
       loginFailed: (id: string, detail: string) =>
@@ -1412,6 +1428,22 @@ const messages = {
         `執行器 ${c(id)} 需要登入 Claude。請開啟 ${linkPart(url)}${code ? ` 並輸入 ${c(code)}` : ''}，再回覆這則訊息貼上授權碼。`,
       loginSecretPrompt: (id: string, method: string) =>
         `執行器 ${c(id)} 需要 Claude ${method}。請回覆這則訊息貼上，回覆不會留在紀錄中。`,
+      loginKeyPrompt: (id: string) =>
+        `執行器 ${c(id)} 需要 Anthropic API 金鑰（${c('sk-ant-')} 開頭）。請回覆這則訊息貼上，回覆不會留在紀錄中。若 key 是整個組織範圍，會再請你輸入 workspace ID（${c('wrkspc_…')}），可隨時取消。`,
+      loginWorkspacePrompt: (id: string) =>
+        `執行器 ${c(id)} 的 API 金鑰是整個組織範圍。請回覆這則訊息貼上要使用的 workspace ID（${c('wrkspc_')} 開頭），或回覆 ${c('cancel')} 取消。`,
+      loginWorkspaceNotFound: (id: string) =>
+        `執行器 ${c(id)} 的 API 金鑰無法存取該 workspace，請確認 workspace ID 後回覆這則訊息重新貼上，或回覆 ${c('cancel')} 取消。`,
+      loginKeyInvalid: (id: string) =>
+        `執行器 ${c(id)} 無法登入 Claude：這不是 Anthropic API 金鑰（應為 ${c('sk-ant-')} 開頭）。`,
+      loginKeyRejected: (id: string) =>
+        `執行器 ${c(id)} 無法登入 Claude：Claude 拒絕了 API 金鑰，未儲存任何內容。`,
+      loginKeyForbidden: (id: string, detail: string) =>
+        `執行器 ${c(id)} 無法登入 Claude：這把 key 沒有呼叫 Claude 的權限，請確認角色或範圍。未儲存任何內容。\nAPI 錯誤：${detail}`,
+      loginKeyUnverified: (id: string, status: string) =>
+        `執行器 ${c(id)} 暫時無法驗證 key，請稍後再試。未儲存任何內容。（狀態：${status}）`,
+      loginCancelled: (id: string) =>
+        `已取消執行器 ${c(id)} 的 Claude 登入，未儲存任何內容。`,
       loginDone: (id: string, account: string) =>
         `執行器 ${c(id)} 已以 ${account} 登入 Claude。`,
       loginFailed: (id: string, detail: string) =>

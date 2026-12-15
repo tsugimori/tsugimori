@@ -68,12 +68,15 @@ Add an entry under `agents` in `tsugimori.json`:
 | `options.claudeHome`          | `agents/<id>/home`      | Login directory. Use a path in the workspace outside `chats/`, or an absolute path to a private directory outside the workspace owned by the service user. |
 | `options.apiKeyEnv`           | `ANTHROPIC_API_KEY`     | Credential name of an Anthropic API key. The implicit name applies when neither credential option is set.                                                  |
 | `options.tokenEnv`            | (none)                  | Credential name of a Claude Code OAuth token. Set it explicitly for manual token authentication.                                                           |
+| `options.workspaceId`         | (none)                  | Workspace ID (`wrkspc_…`) for an API key scoped to the whole organization. When set, the CLI sends it as the `anthropic-workspace-id` header.              |
 | `options.imageMaxEdge`        | `1568`                  | Longest edge in pixels for inbound images sent to the model.                                                                                               |
 | `options.imageMaxBytes`       | `7500000`               | Maximum raw bytes per image sent to the model.                                                                                                             |
 | `options.imageMaxPixels`      | `1229312` (1,568 × 28²) | Pixel budget per image.                                                                                                                                    |
 | `options.imageSourceMaxBytes` | 32 MiB                  | Maximum download per source attachment for automatic previews.                                                                                             |
 
 Use the credential option for your authentication method and omit the other. Setup writes named credentials to `agents/<id>/home/credentials.json`. A named credential falls back to the process environment when the store lacks it. For browser sign-in, setup sets both credential options to `null`, and the CLI uses `.credentials.json` in the configured home.
+
+Setup with `api-key` accepts any key that starts with `sk-ant-`, such as a Console personal key (`sk-ant-usr-…`), and verifies it with one free token-counting request (`POST /v1/messages/count_tokens`) before it saves anything; chat turns never repeat this request. When the key is scoped to the whole organization, the API asks for a workspace, so setup asks for the workspace ID (`wrkspc_…`) and saves it as `options.workspaceId`; send `/cancel` to stop. A rejected key (401), a key without permission to call Claude (403, with the API error), a workspace the key cannot reach (404, asked again), and a temporary failure (network error, 429 or 5xx, with the status) are reported and nothing is saved. Logging in with another method removes `options.workspaceId`.
 
 For manual API-key authentication, configure the key before you start the gateway. The SDK supplies the CLI version, so a `version` field does not pin Claude.
 

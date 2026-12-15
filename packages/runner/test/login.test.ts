@@ -1,4 +1,5 @@
 import type { RunnerMessage } from '@tsugimori/core/runner-protocol';
+import type { AnthropicProbeFetch } from '@tsugimori/plugin-sdk';
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -27,6 +28,7 @@ exit 1`;
 async function fixture(
   status: AgentStatus = { login: 'ok', account: 'me@example.com' },
   timeoutMs?: number,
+  fetch?: AnthropicProbeFetch,
 ) {
   const paths = runnerPaths(
     join(await mkdtemp(join(tmpdir(), 'tsugimori-login-')), 'runner'),
@@ -50,10 +52,13 @@ async function fixture(
     paths,
     secret: (value) => secrets.push(value),
     ...(timeoutMs && { timeoutMs }),
+    ...(fetch && { fetch }),
   });
-  const prompt = async () => {
+  const prompt = async (index = 0) => {
     for (let i = 0; i < 400; i++) {
-      const found = sent.find((message) => message.type === 'login.prompt');
+      const found = sent.filter((message) => message.type === 'login.prompt')[
+        index
+      ];
       if (found) return found;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -100,7 +105,147 @@ test('a malformed API key is refused and nothing is stored', async () => {
     { type: 'login.result' }
   >;
   assert.equal(result.ok, false);
-  assert.equal(result.error?.code, 'login_invalid');
+  assert.equal(result.error?.code, 'key_invalid');
+  assert.match(result.error?.message ?? '', /starts with sk-ant-/u);
+});
+
+const fakeKey = (prefix: string) => `sk-ant-${prefix}-${'k'.repeat(30)}`;
+const workspaceMissing = JSON.stringify({
+  type: 'error',
+  error: {
+    type: 'invalid_request_error',
+    message:
+      'This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use.',
+  },
+});
+
+/** A probe transport answering in order, recording the workspace header. */
+function probes(responses: (Error | { body?: string; status: number })[]) {
+  const workspaces: (string | undefined)[] = [];
+  const fetch: AnthropicProbeFetch = async (url, init) => {
+    assert.equal(url, 'https://api.anthropic.com/v1/messages/count_tokens');
+    workspaces.push(init.headers['anthropic-workspace-id']);
+    const next = responses.shift();
+    if (!next) throw new Error('unexpected probe');
+    if (next instanceof Error) throw next;
+    return { status: next.status, text: async () => next.body ?? '{}' };
+  };
+  return { fetch, workspaces };
+}
+
+for (const prefix of ['api03', 'usr01', 'xyz01'])
+  test(`an sk-ant-${prefix} API key is verified and stored without a workspace`, async () => {
+    const p = probes([{ status: 200 }]);
+    const f = await fixture(undefined, undefined, p.fetch);
+    const done = f.login.start('api-key', (message) => f.sent.push(message));
+    const prompt = await f.prompt();
+    assert.equal(prompt.userCode, 'API key');
+    await f.login.answer(prompt.loginId, fakeKey(prefix));
+    await done;
+    assert.deepEqual(p.workspaces, [undefined]);
+    assert.deepEqual(await readClaudeSecrets(f.paths), {
+      apiKey: fakeKey(prefix),
+    });
+    assert.equal(
+      f.sent.filter((message) => message.type === 'login.prompt').length,
+      1,
+    );
+    assert.equal((f.sent.at(-1) as { ok: boolean }).ok, true);
+  });
+
+test('an organization-wide API key asks for the workspace until one works', async () => {
+  const p = probes([
+    { status: 400, body: workspaceMissing },
+    {
+      status: 404,
+      body: JSON.stringify({
+        type: 'error',
+        error: { type: 'not_found_error', message: 'Workspace 42 not found.' },
+      }),
+    },
+    { status: 200 },
+  ]);
+  const f = await fixture(undefined, undefined, p.fetch);
+  const done = f.login.start('api-key', (message) => f.sent.push(message));
+  const key = await f.prompt(0);
+  await f.login.answer(key.loginId, fakeKey('usr01'));
+  const first = await f.prompt(1);
+  assert.equal(first.userCode, 'workspace ID');
+  await f.login.answer(first.loginId, 'not-a-workspace');
+  const again = await f.prompt(2);
+  assert.equal(again.userCode, 'workspace ID');
+  await f.login.answer(again.loginId, 'wrkspc_other');
+  const notFound = await f.prompt(3);
+  assert.equal(notFound.userCode, 'workspace ID (not found)');
+  await f.login.answer(notFound.loginId, 'wrkspc_fake01');
+  await done;
+  assert.deepEqual(p.workspaces, [undefined, 'wrkspc_other', 'wrkspc_fake01']);
+  assert.deepEqual(await readClaudeSecrets(f.paths), {
+    apiKey: fakeKey('usr01'),
+    workspaceId: 'wrkspc_fake01',
+  });
+  assert.equal((f.sent.at(-1) as { ok: boolean }).ok, true);
+});
+
+test('the owner can cancel at the workspace question and nothing is stored', async () => {
+  const p = probes([{ status: 400, body: workspaceMissing }]);
+  const f = await fixture(undefined, undefined, p.fetch);
+  const done = f.login.start('api-key', (message) => f.sent.push(message));
+  const key = await f.prompt(0);
+  await f.login.answer(key.loginId, fakeKey('usr01'));
+  const workspace = await f.prompt(1);
+  await f.login.answer(workspace.loginId, 'cancel');
+  await done;
+  assert.deepEqual(await readClaudeSecrets(f.paths), {});
+  assert.equal(
+    (f.sent.at(-1) as { error?: { code: string } }).error?.code,
+    'login_cancelled',
+  );
+});
+
+test('an API key the probe refuses or cannot check is not stored', async () => {
+  const cases: [
+    Error | { body?: string; status: number },
+    string,
+    string | undefined,
+  ][] = [
+    [{ status: 401 }, 'key_rejected', undefined],
+    [
+      {
+        status: 403,
+        body: JSON.stringify({
+          type: 'error',
+          error: { type: 'permission_error', message: 'Role cannot call.' },
+        }),
+      },
+      'key_forbidden',
+      'Role cannot call.',
+    ],
+    [{ status: 429 }, 'key_unverified', '429'],
+    [{ status: 500 }, 'key_unverified', '500'],
+    [
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('down'), { code: 'ECONNRESET' }),
+      }),
+      'key_unverified',
+      'ECONNRESET',
+    ],
+  ];
+  for (const [response, code, detail] of cases) {
+    const f = await fixture(undefined, undefined, probes([response]).fetch);
+    const done = f.login.start('api-key', (message) => f.sent.push(message));
+    const prompt = await f.prompt();
+    await f.login.answer(prompt.loginId, fakeKey('api03'));
+    await done;
+    assert.deepEqual(await readClaudeSecrets(f.paths), {});
+    const result = f.sent.at(-1) as Extract<
+      RunnerMessage,
+      { type: 'login.result' }
+    >;
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, code);
+    if (detail) assert.equal(result.error?.detail, detail);
+  }
 });
 
 test('a browser login relays the link and passes the code to claude', async () => {

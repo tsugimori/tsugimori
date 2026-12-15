@@ -1254,6 +1254,29 @@ test('guided chat setup uses the original topic for progress and consumes secret
   );
 });
 
+test('a pasted Anthropic key of any sk-ant- prefix is deleted and kept out of history', async (t) => {
+  const platform = fixturePlatform();
+  const registry = new PluginRegistry([platform.plugin]);
+  const f = await fixture(t, registry);
+  const keys = ['api03', 'usr01', 'xyz01', 'oat01'].map(
+    (prefix) => `sk-ant-${prefix}-${'q'.repeat(30)}`,
+  );
+  for (const [index, key] of keys.entries())
+    await platform.receive(`pasted-${index}`, `my key is ${key}`);
+  await until(() =>
+    platform.removed.length === keys.length ? true : undefined,
+  );
+  assert.deepEqual(
+    platform.removed,
+    keys.map((_key, index) => `pasted-${index}`),
+  );
+  for (const index of keys.keys())
+    assert.equal(
+      f.store.getMessage({ adapterId, chatId: ownerId }, `pasted-${index}`),
+      undefined,
+    );
+});
+
 test('only the owner can cancel setup in the origin or pending secret DM, and the next run starts fresh', async (t) => {
   const platform = fixturePlatform();
   const credential = 'a'.repeat(32);

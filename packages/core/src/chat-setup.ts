@@ -177,7 +177,7 @@ export class ChatSetup {
         command !== 'status' &&
         command !== 'ingress',
       ) ||
-      /\b(?:\d{5,}:[A-Za-z0-9_-]{25,}|sk-ant-oat[A-Za-z0-9_-]{20,})\b/.test(
+      /\b(?:\d{5,}:[A-Za-z0-9_-]{25,}|sk-ant-[A-Za-z0-9_-]{20,})\b/.test(
         message.text,
       ) ||
       (lateSecret !== undefined &&

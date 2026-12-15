@@ -1211,6 +1211,38 @@ test('a relayed login that changes the agent status is reported once as agents',
   }
 });
 
+test('a runner sharing the gateway host login answers an api-key login with login_shared', async () => {
+  const gw = await gateway();
+  // The gateway-host runner has no login of its own.
+  const { loop } = await loopFixture(gw.url, { login: undefined });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'login.start',
+      requestId: 'login-shared',
+      method: 'api-key',
+      tool: 'claude',
+    });
+    await until(() =>
+      gw.received.some(
+        (m) => m.type === 'error' && m.requestId === 'login-shared',
+      ),
+    );
+    const error = gw.received.find(
+      (m) => m.type === 'error' && m.requestId === 'login-shared',
+    );
+    assert.equal(error?.type === 'error' && error.code, 'login_shared');
+    assert.ok(!gw.received.some((m) => m.type === 'login.prompt'));
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
 test('a gh login relayed through the loop reports the new tools once', async () => {
   const gw = await gateway();
   let loggedIn: ('gh' | 'glab')[] = [];
