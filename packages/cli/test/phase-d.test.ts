@@ -170,7 +170,7 @@ test('guided setup sends localized plans before any prompts', async (t) => {
       ],
       header: '（1/3）驗證 LINE 頻道憑證',
       prompt:
-        '（1/3）驗證 LINE 頻道憑證 · 第 1 題，共 3 題：請輸入 LINE 頻道密鑰。',
+        '（1/3）驗證 LINE 頻道憑證 · 第 1 題，共 3 題：請輸入 LINE 頻道密鑰，可在 LINE Developers Console 中頻道的 Basic settings 分頁找到：https://developers.line.biz/console/',
     },
     {
       category: 'agent',
@@ -199,7 +199,8 @@ test('guided setup sends localized plans before any prompts', async (t) => {
         'Send /cancel at any time to cancel setup.',
       ],
       header: '(1/2) Verify Telegram bot token',
-      prompt: '(1/2) Enter the Telegram bot token.',
+      prompt:
+        '(1/2) Enter the Telegram bot token. Create a bot or get its token from BotFather: https://t.me/BotFather',
     },
   ] as const;
   for (const { category, kind, locale, plan, header, prompt } of cases) {

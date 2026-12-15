@@ -5,7 +5,12 @@ import type {
   WorkspaceToolContext,
 } from '@tsugimori/plugin-sdk';
 
-import { definePlugin, SetupError, ToolFailure } from '@tsugimori/plugin-sdk';
+import {
+  definePlugin,
+  linkPart,
+  SetupError,
+  ToolFailure,
+} from '@tsugimori/plugin-sdk';
 
 import type { BitwardenOptions, VaultOptions } from './client.ts';
 
@@ -60,6 +65,17 @@ const setupQuestions = {
   },
 };
 
+/** Bitwarden's US web vault, used when the instance names no other server. */
+const defaultVault = 'https://vault.bitwarden.com';
+
+/** Where the personal API key is shown, in the web vault of the configured server. */
+function apiKeyHint(server: unknown, locale: 'en' | 'zh-TW') {
+  const vault = typeof server === 'string' ? server : defaultVault;
+  return locale === 'zh-TW'
+    ? `可在網頁版密碼庫 ${linkPart(vault)} 的 Settings → Security → Keys 選擇 View API key 取得。`
+    : `Find it in the web vault at ${linkPart(vault)}: Settings → Security → Keys → View API key.`;
+}
+
 const setupSteps: SetupStep[] = [
   {
     id: 'install',
@@ -81,12 +97,17 @@ const setupSteps: SetupStep[] = [
       localized: { 'zh-TW': 'Bitwarden 憑證' },
     },
     async run(ctx) {
-      const { invalid } = messages[ctx.locale ?? 'en'];
+      const locale = ctx.locale ?? 'en';
+      const { invalid } = messages[locale];
       for (const name of credentialNames) {
         const { text, localized } = setupQuestions[name];
+        const question = locale === 'zh-TW' ? localized['zh-TW'] : text;
         const answer = await ctx.prompt({
           secret: true,
-          text: ctx.locale === 'zh-TW' ? localized['zh-TW'] : text,
+          text:
+            name === 'client_id'
+              ? `${question} ${apiKeyHint(ctx.entry.options?.server, locale)}`
+              : question,
         });
         const value = name === 'password' ? answer : answer.trim();
         if (!validCredential(value)) throw new SetupError(invalid);
