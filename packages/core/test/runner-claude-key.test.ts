@@ -91,6 +91,12 @@ test('a failed runner API key login is worded per error code in both locales', (
     ],
     ['login_cancelled', undefined, /was cancelled/, /已取消/],
     [
+      'model_not_found',
+      'claude-sonnet-fake-1',
+      /does not know the model ID claude-sonnet-fake-1.*agent\.model.*not the problem/,
+      /不認得模型 ID claude-sonnet-fake-1.*agent\.model.*問題不在 key 或 workspace/,
+    ],
+    [
       'login_timeout',
       'No code arrived',
       /could not log in.*No code arrived/,

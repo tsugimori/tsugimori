@@ -1422,12 +1422,14 @@ async function apiKeySetup(
   t: TestContext,
   responses: (Error | { body?: string; status: number })[],
   answers: string[],
+  agent: Record<string, unknown> = {},
 ) {
   const id = 'claude';
   const workspace = await fixture(t, {
     locale: 'en',
-    agents: [{ id, kind: 'claude-sdk' }],
+    agents: [{ id, kind: 'claude-sdk', ...agent }],
   });
+  const models: string[] = [];
   const store = new SqliteStore(':memory:');
   t.after(() => store.close());
   const probes: (null | string)[] = [];
@@ -1446,6 +1448,7 @@ async function apiKeySetup(
       const headers = new Headers(init?.headers);
       assert.ok(headers.get('x-api-key') === key);
       probes.push(headers.get('anthropic-workspace-id'));
+      models.push((JSON.parse(String(init?.body)) as { model: string }).model);
       const next = responses.shift();
       if (!next) throw new Error('unexpected probe');
       if (next instanceof Error) throw next;
@@ -1486,7 +1489,7 @@ async function apiKeySetup(
       }
     ).agents[0]?.options,
   });
-  return { probes, prompts, run, saved, tested };
+  return { models, probes, prompts, run, saved, tested };
 }
 
 const fakeAnthropicKey = (prefix: string) =>
@@ -1506,6 +1509,8 @@ for (const prefix of ['api03', 'usr01', 'xyz01'])
     const key = fakeAnthropicKey(prefix);
     await f.run(key);
     assert.deepEqual(f.probes, [null]);
+    // No configured model: the check counts tokens for claude-opus-5-5.
+    assert.deepEqual(f.models, ['claude-opus-5-5']);
     assert.ok(!f.prompts.some((text) => /workspace/i.test(text)));
     const { credentials, options } = await f.saved();
     assert.ok(Object.values(credentials ?? {}).includes(key));
@@ -1579,6 +1584,52 @@ test('Claude api-key setup refuses a key it cannot verify and saves nothing', as
     assert.equal(options, undefined);
     assert.deepEqual(f.tested, []);
   }
+});
+
+test('Claude api-key setup checks with the agent model and names a model the API does not know', async (t) => {
+  const used = await apiKeySetup(t, [{ status: 200 }], [], {
+    model: 'claude-sonnet-fake-1',
+  });
+  await used.run(fakeAnthropicKey('api03'));
+  assert.deepEqual(used.models, ['claude-sonnet-fake-1']);
+  const alias = await apiKeySetup(t, [{ status: 200 }], [], { model: 'opus' });
+  await alias.run(fakeAnthropicKey('api03'));
+  assert.deepEqual(alias.models, ['claude-opus-5-5']);
+  const unknown = await apiKeySetup(
+    t,
+    [
+      { status: 400, body: workspaceMissing },
+      {
+        status: 404,
+        body: JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'not_found_error',
+            message: 'model: claude-sonnet-fake-1',
+          },
+        }),
+      },
+    ],
+    ['wrkspc_fake01'],
+    { model: 'claude-sonnet-fake-1' },
+  );
+  await assert.rejects(
+    unknown.run(fakeAnthropicKey('usr01')),
+    (error: Error) => {
+      assert.match(
+        error.message,
+        /does not know the model ID[\s\S]*claude-sonnet-fake-1[\s\S]*setting; the key and workspace were not the problem[\s\S]*model: claude-sonnet-fake-1/,
+      );
+      assert.doesNotMatch(
+        error.message,
+        /cannot access that workspace|did not accept/,
+      );
+      return true;
+    },
+  );
+  const { credentials, options } = await unknown.saved();
+  assert.deepEqual(credentials ?? {}, {});
+  assert.equal(options, undefined);
 });
 
 test('Claude api-key setup refuses text that is not an sk-ant- key before any probe', async (t) => {

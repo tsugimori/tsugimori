@@ -47,6 +47,8 @@ export function runnerLoginFailure(
       return m.loginKeyUnverified(id, error.detail ?? '—');
     case 'login_cancelled':
       return m.loginCancelled(id);
+    case 'model_not_found':
+      return m.loginModelNotFound(id, error.detail ?? '—');
     default:
       return m.loginFailed(id, error?.detail ?? error?.message ?? '—');
   }

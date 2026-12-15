@@ -10,6 +10,7 @@ import type {
 import {
   agentHome,
   anthropicKeyPattern,
+  anthropicProbeModel,
   anthropicWorkspaceHeaders,
   anthropicWorkspacePattern,
   credentialKey,
@@ -49,6 +50,8 @@ const loginMessages = {
       `This key has no permission to call Claude. Check its role or scope.\nAPI error: ${detail}`,
     unverifiedKey: (status: string) =>
       `The key could not be verified right now. Try again later. (status: ${status})`,
+    modelNotFound: (model: string, detail: string) =>
+      `The key could not be checked: the API does not know the model ID ${setupCode(model)}. Check the agent's ${setupCode('model')} setting; the key and workspace were not the problem.\nAPI error: ${detail}`,
     workspace:
       'This key covers the whole organization. Enter the workspace ID (wrkspc_…) to use, or send /cancel.',
     invalidWorkspace:
@@ -86,6 +89,8 @@ const loginMessages = {
       `這把 key 沒有呼叫 Claude 的權限，請確認角色或範圍。\nAPI 錯誤：${detail}`,
     unverifiedKey: (status: string) =>
       `暫時無法驗證 key，請稍後再試。（狀態：${status}）`,
+    modelNotFound: (model: string, detail: string) =>
+      `無法驗證 key：API 不認得模型 ID ${setupCode(model)}。請確認 agent 的 ${setupCode('model')} 設定；問題不在 key 或 workspace。\nAPI 錯誤：${detail}`,
     workspace:
       '這把 key 是整個組織範圍，請輸入要使用的 workspace ID（wrkspc_…），或傳送 /cancel 取消。',
     invalidWorkspace:
@@ -589,15 +594,19 @@ async function login(ctx: SetupContext) {
  */
 async function verifyKey(ctx: SetupContext, key: string) {
   const m = loginMessages[ctx.locale ?? 'en'];
+  // The agent's own model, so the check needs no model ID of its own.
+  const configured = (ctx.entry as { model?: unknown }).model;
+  const model = anthropicProbeModel(
+    typeof configured === 'string' ? configured : undefined,
+  );
   let workspaceId: string | undefined;
   let question = m.workspace;
   for (;;) {
-    const probe = await probeAnthropicKey(
-      ctx.fetch,
-      key,
+    const probe = await probeAnthropicKey(ctx.fetch, key, {
+      model,
+      signal: ctx.signal,
       workspaceId,
-      ctx.signal,
-    );
+    });
     switch (probe.result) {
       case 'ok':
         return workspaceId;
@@ -605,6 +614,8 @@ async function verifyKey(ctx: SetupContext, key: string) {
         throw new SetupError(m.rejectedKey);
       case 'forbidden':
         throw new SetupError(m.forbiddenKey(probe.message));
+      case 'model_not_found':
+        throw new SetupError(m.modelNotFound(probe.model, probe.message));
       case 'unverified':
         throw new SetupError(m.unverifiedKey(probe.status));
       case 'workspace_not_found':

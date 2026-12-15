@@ -747,6 +747,7 @@ async function runLoop(
             event,
             fields as Record<string, unknown>,
           ),
+        model: config.agent.model,
         paths,
         secret: (value) => redactor.add(value),
       });
