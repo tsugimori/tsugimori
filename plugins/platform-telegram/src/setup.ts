@@ -1,6 +1,6 @@
 import type { CheckContext, CheckItem, SetupStep } from '@tsugimori/plugin-sdk';
 
-import { credentialKey, SetupError } from '@tsugimori/plugin-sdk';
+import { credentialKey, linkPart, SetupError } from '@tsugimori/plugin-sdk';
 
 import { BotApi, BotApiError, nativeId, record } from './api.ts';
 
@@ -104,16 +104,18 @@ export async function telegramChecks(ctx: CheckContext): Promise<CheckItem[]> {
   ];
 }
 
+const botFather = 'https://t.me/BotFather';
+
 const setupMessages = {
   en: {
-    token: 'Enter the Telegram bot token.',
+    token: `Enter the Telegram bot token. Create a bot or get its token from BotFather: ${linkPart(botFather)}`,
     invalidToken: 'Enter a valid Telegram bot token.',
     rejectedToken: 'Telegram getMe failed. Check the token and try again.',
     owner: 'Enter the Telegram owner’s numeric user ID.',
     invalidOwner: 'A numeric Telegram user ID is required.',
   },
   'zh-TW': {
-    token: '請輸入 Telegram 機器人權杖。',
+    token: `請輸入 Telegram 機器人權杖。可向 BotFather 建立機器人或取得權杖：${linkPart(botFather)}`,
     invalidToken: '請輸入有效的 Telegram 機器人權杖。',
     rejectedToken: 'Telegram getMe 檢查失敗。請確認權杖後重試。',
     owner: '請輸入 Telegram 主人的數字使用者 ID。',

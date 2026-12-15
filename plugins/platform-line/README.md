@@ -14,7 +14,7 @@ The LINE plugin connects a LINE Messaging API channel to the gateway through sig
 2. In an owner chat, run `/setup add platform line [--id <id>]`. Without `--id`, setup suggests the ID `line-<name>` with a random six-digit hex name; `--id` takes the full ID, such as `line-shop`. Setup asks for the public webhook hostname if needed and verifies it before it continues.
 3. Enter the channel secret and the channel access token at the secret prompts, then confirm the bot name that LINE reports. Setup saves verified credentials to `data/adapters/<id>/home/credentials.json`, appending the uppercase UTF-8 hex instance ID to the credential names.
 4. Setup gets the webhook URL from the gateway, for example `https://hooks.example.com/line/line-main/`, and sets it as the channel's webhook endpoint through the LINE Messaging API, replacing any different endpoint and naming the one it replaced. It runs a LINE webhook test and reports the connection only if the test passes. If the test fails, read the reason; the full error is in the gateway log.
-5. When prompted, enable **Use webhook** in the LINE Developers Console. To receive group and room messages, also enable **Allow bot to join group chats**.
+5. When prompted, enable **Use webhook** on the channel's **Messaging API** tab in the [LINE Developers Console](https://developers.line.biz/console/). To receive group and room messages, also enable **Allow bot to join group chats**.
 6. Set the owner's native user ID in `owner` by adapter ID or platform kind, or pair in a DM once the webhook is live.
 
 Terminal setup also requires verified ingress:

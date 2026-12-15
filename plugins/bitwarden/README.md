@@ -12,7 +12,7 @@ Only the owner's turn can use `web.login` and `web.signup`. In any other turn, s
 
 ## Setup
 
-Run `/setup add bitwarden` as the workspace owner. Guided setup installs the CLI and asks in your DM for the personal API `client_id`, `client_secret`, and master password. The gateway deletes your replies and saves the values in the private runtime credential store. See [Guided setup](../../docs/guided-setup.md) for how private prompts work.
+Run `/setup add bitwarden` as the workspace owner. Guided setup installs the CLI and asks in your DM for the personal API `client_id`, `client_secret`, and master password. The `client_id` prompt links the web vault of the configured `server` and names where the key is: **Settings → Security → Keys → View API key**. The gateway deletes your replies and saves the values in the private runtime credential store. See [Guided setup](../../docs/guided-setup.md) for how private prompts work.
 
 From a terminal, run:
 

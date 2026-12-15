@@ -9,6 +9,7 @@ import type {
 import {
   ingressHostnamePattern,
   IngressProviderError,
+  linkPart,
   serviceTokenPattern,
   SetupError,
 } from '@tsugimori/plugin-sdk';
@@ -23,6 +24,8 @@ import {
   record,
 } from './api.ts';
 
+const apiTokens = 'https://dash.cloudflare.com/profile/api-tokens';
+
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export type Api = ReturnType<typeof cloudflareApi>;
 type Locale = 'en' | 'zh-TW';
@@ -35,10 +38,8 @@ export interface CloudflareSettings {
 }
 const messages = {
   en: {
-    token:
-      'Enter a Cloudflare API token with Cloudflare Tunnel Edit, DNS Edit, Zone Read, and Access: Apps and Policies Edit permissions. Add Access: Service Tokens Read if an allow list uses a service token.',
-    tokenInvalid:
-      'The Cloudflare API token is invalid or revoked. Run /setup login ingress with a new token.',
+    token: `Enter a Cloudflare API token with Cloudflare Tunnel Edit, DNS Edit, Zone Read, and Access: Apps and Policies Edit permissions. Add Access: Service Tokens Read if an allow list uses a service token. Create one at ${linkPart(apiTokens)}`,
+    tokenInvalid: `The Cloudflare API token is invalid or revoked. Create a new one at ${linkPart(apiTokens)} and run /setup login ingress with it.`,
     domain:
       'Enter the domain your endpoints live under (for example example.com).',
     domainInvalid: 'Enter a valid DNS domain.',
@@ -47,10 +48,8 @@ const messages = {
     noTunnel: 'No usable Cloudflare Tunnel found.',
   },
   'zh-TW': {
-    token:
-      '請輸入具備 Cloudflare Tunnel Edit、DNS Edit、Zone Read 與 Access: Apps and Policies Edit 權限的 Cloudflare API 權杖。如果允許清單使用服務權杖，也需要 Access: Service Tokens Read 權限。',
-    tokenInvalid:
-      'Cloudflare API 權杖無效或已撤銷。請使用新權杖執行 /setup login ingress。',
+    token: `請輸入具備 Cloudflare Tunnel Edit、DNS Edit、Zone Read 與 Access: Apps and Policies Edit 權限的 Cloudflare API 權杖。如果允許清單使用服務權杖，也需要 Access: Service Tokens Read 權限。可在此建立：${linkPart(apiTokens)}`,
+    tokenInvalid: `Cloudflare API 權杖無效或已撤銷。請在 ${linkPart(apiTokens)} 建立新權杖，再用它執行 /setup login ingress。`,
     domain: '請輸入入口端點所在的網域（例如 example.com）。',
     domainInvalid: '請輸入有效的 DNS 網域名稱。',
     noZone: '找不到符合端點主機名稱或網域的 Cloudflare DNS 區域。',

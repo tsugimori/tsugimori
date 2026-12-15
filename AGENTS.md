@@ -42,6 +42,7 @@ This file lists the project principles and development rules for anyone changing
 - Avoid extra chatter, such as a separate "sent, waiting" message, but send separate topics as separate messages so each can be answered on its own.
 - Prefer buttons and in-place edits over typed answers and new messages where the platform supports them, because they keep the chat clean.
 - Show values the user copies, such as codes, IDs, and command names, as inline code, but leave argument descriptions as plain text.
+- When setup text sends the user to an outside site or console, such as the Discord Developer Portal or BotFather, include a URL that opens that page, or the closest page with the steps from there when the exact one needs the user's own ID, because a page name alone leaves the user searching for it. `scripts/setup-links.test.mjs` flags setup text that names a known site without a URL; add new site names to its list.
 - State every step of a multi-step flow, such as setup, before it starts, and let the user cancel it at any point.
 - Design user-facing pages, including the admin console, for phones as well as desktops, because they are used from both.
 

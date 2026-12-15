@@ -22,6 +22,8 @@ import { webhookPath } from './webhook.ts';
 
 const envPattern = '^[A-Za-z_][A-Za-z0-9_]*$';
 export const defaultSecretEnv = 'LINE_CHANNEL_SECRET';
+const lineConsole = 'https://developers.line.biz/console/';
+
 export const defaultTokenEnv = 'LINE_CHANNEL_ACCESS_TOKEN';
 export const defaultReplyTokenTtlMs = 50_000;
 
@@ -210,9 +212,9 @@ export async function lineChecks(ctx: CheckContext): Promise<CheckItem[]> {
 
 const messages = {
   en: {
-    secret: 'Enter the LINE channel secret.',
+    secret: `Enter the LINE channel secret, shown on the channel’s Basic settings tab in the LINE Developers Console: ${linkPart(lineConsole)}`,
     invalidSecret: 'Enter a LINE channel secret.',
-    token: 'Enter the long-lived LINE channel access token.',
+    token: `Enter the long-lived LINE channel access token, issued on the channel’s Messaging API tab in the LINE Developers Console: ${linkPart(lineConsole)}`,
     invalidToken: 'Enter a valid LINE channel access token.',
     rejectedToken:
       'LINE bot info failed. Check the channel access token and try again.',
@@ -231,9 +233,9 @@ const messages = {
     testFailed: 'The LINE webhook test failed.',
     passed: (url: string) =>
       `Connected. Webhook URL: ${linkPart(url)} (LINE test passed).`,
-    reminder: 'Enable “Use webhook” in the LINE Developers Console.',
+    reminder: `Enable “Use webhook” on the channel’s Messaging API tab in the LINE Developers Console: ${linkPart(lineConsole)}`,
     saved: (reason: string) =>
-      `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/ingress check')} or verify the URL in the LINE Developers Console.`,
+      `Saved, but the webhook is disconnected and cannot receive LINE messages: ${reason} Fix the issue, then run ${setupCode('/ingress check')} or verify the URL in the LINE Developers Console: ${linkPart(lineConsole)}`,
     push: `Replies use LINE's free reply token. When a reply is not possible, for example after the token expires, LINE needs a push, which counts against the messaging quota. Choose ${setupCode('auto')} to push, ${setupCode('ask')} to push only after you approve each one, or ${setupCode('never')} to drop the message and log it.`,
     invalidPush: `Enter ${setupCode('auto')}, ${setupCode('ask')}, or ${setupCode('never')}.`,
     pushModes: {
@@ -243,9 +245,9 @@ const messages = {
     },
   },
   'zh-TW': {
-    secret: '請輸入 LINE 頻道密鑰。',
+    secret: `請輸入 LINE 頻道密鑰，可在 LINE Developers Console 中頻道的 Basic settings 分頁找到：${linkPart(lineConsole)}`,
     invalidSecret: '請提供 LINE 頻道密鑰。',
-    token: '請輸入 LINE 頻道的長效存取權杖。',
+    token: `請輸入 LINE 頻道的長效存取權杖，可在 LINE Developers Console 中頻道的 Messaging API 分頁發行：${linkPart(lineConsole)}`,
     invalidToken: '請輸入有效的 LINE 頻道存取權杖。',
     rejectedToken: '無法取得 LINE 機器人資訊。請檢查頻道存取權杖後重試。',
     confirm: (name: string) =>
@@ -262,9 +264,9 @@ const messages = {
     testFailed: 'LINE Webhook 測試未通過。',
     passed: (url: string) =>
       `已接上。Webhook 網址：${linkPart(url)} （LINE 測試通過）`,
-    reminder: '請在 LINE Developers Console 啟用「Use webhook」。',
+    reminder: `請在 LINE Developers Console 中頻道的 Messaging API 分頁啟用「Use webhook」：${linkPart(lineConsole)}`,
     saved: (reason: string) =>
-      `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/ingress check')}，或在 LINE Developers Console 驗證網址。`,
+      `已儲存，但 webhook 還沒接通，現在收不到 LINE 訊息：${reason}修好後執行 ${setupCode('/ingress check')}，或在 LINE Developers Console 驗證網址：${linkPart(lineConsole)}`,
     push: `回覆會使用 LINE 免費的回覆權杖。無法回覆時（例如權杖已過期），LINE 需要改用推播，推播會計入訊息額度。選 ${setupCode('auto')} 直接推播，選 ${setupCode('ask')} 每次推播前先經你核准，選 ${setupCode('never')} 不推播，捨棄訊息並記錄在日誌。`,
     invalidPush: `請輸入 ${setupCode('auto')}、${setupCode('ask')} 或 ${setupCode('never')}。`,
     pushModes: {
