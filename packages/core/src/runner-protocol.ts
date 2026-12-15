@@ -234,7 +234,9 @@ export const claudeSecretQuestions = {
  * Error codes of a failed Claude API key login (`login.result`), which the
  * gateway words in the workspace locale: `key_invalid` (not an `sk-ant-` key),
  * `key_rejected` (401), `key_forbidden` (403, `detail` is the API error),
- * `key_unverified` (network error, 429, 5xx; `detail` is the status) and
+ * `key_unverified` (network error, 429, 5xx; `detail` is the status),
+ * `model_not_found` (the API does not know the model ID of the check;
+ * `detail` is that ID) and
  * `login_cancelled` (the owner answered the workspace question with `cancel`).
  */
 export type ClaudeKeyLoginError =
@@ -242,7 +244,8 @@ export type ClaudeKeyLoginError =
   | 'key_invalid'
   | 'key_rejected'
   | 'key_unverified'
-  | 'login_cancelled';
+  | 'login_cancelled'
+  | 'model_not_found';
 
 export interface RunnerError {
   code: string;

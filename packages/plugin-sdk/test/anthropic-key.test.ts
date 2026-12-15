@@ -5,6 +5,7 @@ import type { AnthropicProbeFetch } from '../src/anthropic-key.ts';
 
 import {
   anthropicKeyPattern,
+  anthropicProbeModel,
   anthropicWorkspaceHeaders,
   anthropicWorkspacePattern,
   probeAnthropicKey,
@@ -44,7 +45,10 @@ test('the probe counts tokens with the key and the workspace header only when gi
     result: 'ok',
   });
   assert.deepEqual(
-    await probeAnthropicKey(f.fetch, fakeKey('usr01'), 'wrkspc_01'),
+    await probeAnthropicKey(f.fetch, fakeKey('usr01'), {
+      model: 'claude-sonnet-fake-1',
+      workspaceId: 'wrkspc_01',
+    }),
     { result: 'ok' },
   );
   const [first, second] = f.calls;
@@ -63,6 +67,63 @@ test('the probe counts tokens with the key and the workspace header only when gi
   };
   assert.equal(body.messages.length, 1);
   assert.equal(body.max_tokens, undefined);
+  assert.equal(body.model, 'claude-opus-5-5');
+  assert.equal(
+    (JSON.parse(second?.[1].body ?? '{}') as { model: string }).model,
+    'claude-sonnet-fake-1',
+  );
+});
+
+test('the check uses the configured API model ID, else claude-opus-5-5', () => {
+  assert.equal(
+    anthropicProbeModel('claude-sonnet-fake-1'),
+    'claude-sonnet-fake-1',
+  );
+  assert.equal(
+    anthropicProbeModel('claude-sonnet-fake-1[1m]'),
+    'claude-sonnet-fake-1',
+  );
+  for (const configured of [
+    undefined,
+    null,
+    '',
+    'default',
+    'opus',
+    'sonnet[1m]',
+  ])
+    assert.equal(
+      anthropicProbeModel(configured),
+      'claude-opus-5-5',
+      String(configured),
+    );
+});
+
+test('a model the API does not know is reported as the model, not the key or workspace', async () => {
+  const body = apiError('not_found_error', 'model: claude-sonnet-fake-1');
+  for (const workspaceId of [undefined, 'wrkspc_01'])
+    assert.deepEqual(
+      await probeAnthropicKey(answering(404, body).fetch, fakeKey('usr01'), {
+        model: 'claude-sonnet-fake-1',
+        workspaceId,
+      }),
+      {
+        result: 'model_not_found',
+        model: 'claude-sonnet-fake-1',
+        message: 'model: claude-sonnet-fake-1',
+      },
+    );
+  // The workspace's own 404 stays a workspace answer.
+  assert.equal(
+    (
+      await probeAnthropicKey(
+        answering(404, apiError('not_found_error', 'Workspace 42 not found.'))
+          .fetch,
+        fakeKey('usr01'),
+        { workspaceId: 'wrkspc_01' },
+      )
+    ).result,
+    'workspace_not_found',
+  );
 });
 
 test('the probe classifies each answer of the API', async () => {
@@ -117,7 +178,7 @@ test('the probe classifies each answer of the API', async () => {
     const probe = await probeAnthropicKey(
       answering(status, body).fetch,
       fakeKey('api03'),
-      workspace,
+      { workspaceId: workspace },
     );
     for (const [field, value] of Object.entries(expected))
       assert.equal(

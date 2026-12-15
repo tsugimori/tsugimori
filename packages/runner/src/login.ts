@@ -4,6 +4,7 @@ import type { AnthropicProbeFetch } from '@tsugimori/plugin-sdk';
 import { claudeSecretQuestions } from '@tsugimori/core/runner-protocol';
 import {
   anthropicKeyPattern,
+  anthropicProbeModel,
   anthropicWorkspacePattern,
   probeAnthropicKey,
 } from '@tsugimori/plugin-sdk';
@@ -28,6 +29,8 @@ export interface ClaudeLoginDeps {
   /** The transport of the API key check; by default HTTPS through the runner's proxy. */
   fetch?: AnthropicProbeFetch;
   log(level: 'error' | 'info' | 'warn', event: string, fields: object): void;
+  /** The runner's `agent.model`, the model of the API key check when it is an API model ID. */
+  model?: null | string;
   now?: () => number;
   paths: RunnerPaths;
   /** Adds a value to the runner's redactor. */
@@ -242,8 +245,7 @@ export class ClaudeLogin {
       const probe = await probeAnthropicKey(
         this.#deps.fetch ?? proxiedFetch,
         key,
-        workspaceId,
-        signal,
+        { model: anthropicProbeModel(this.#deps.model), signal, workspaceId },
       ).catch((error: unknown) => {
         if (signal.aborted)
           throw new LoginError('login_timeout', 'No code arrived in time');
@@ -263,6 +265,12 @@ export class ClaudeLogin {
             'key_forbidden',
             'The API key has no permission to call Claude',
             probe.message,
+          );
+        case 'model_not_found':
+          throw new LoginError(
+            'model_not_found',
+            `The API does not know the model ID ${probe.model} of the key check: ${probe.message}`,
+            probe.model,
           );
         case 'unverified':
           throw new LoginError(

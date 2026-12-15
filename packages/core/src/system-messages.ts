@@ -537,6 +537,8 @@ const messages = {
         `Runner ${c(id)} could not verify the API key right now. Try again later. Nothing was saved. (status: ${status})`,
       loginCancelled: (id: string) =>
         `The Claude login of runner ${c(id)} was cancelled. Nothing was saved.`,
+      loginModelNotFound: (id: string, model: string) =>
+        `Runner ${c(id)} could not check the API key: the API does not know the model ID ${c(model)}. Check the runner's ${c('agent.model')} setting; the key and workspace were not the problem. Nothing was saved.`,
       loginDone: (id: string, account: string) =>
         `Runner ${c(id)} is logged in to Claude as ${account}.`,
       loginFailed: (id: string, detail: string) =>
@@ -1444,6 +1446,8 @@ const messages = {
         `執行器 ${c(id)} 暫時無法驗證 key，請稍後再試。未儲存任何內容。（狀態：${status}）`,
       loginCancelled: (id: string) =>
         `已取消執行器 ${c(id)} 的 Claude 登入，未儲存任何內容。`,
+      loginModelNotFound: (id: string, model: string) =>
+        `執行器 ${c(id)} 無法驗證 API 金鑰：API 不認得模型 ID ${c(model)}。請確認執行器的 ${c('agent.model')} 設定；問題不在 key 或 workspace。未儲存任何內容。`,
       loginDone: (id: string, account: string) =>
         `執行器 ${c(id)} 已以 ${account} 登入 Claude。`,
       loginFailed: (id: string, detail: string) =>

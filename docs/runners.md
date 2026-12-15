@@ -542,7 +542,8 @@ login, or holds a job for one, the gateway starts a login once and sends the lin
 owner's DM. The owner replies to that message with the code, setup token or API key; the reply is not kept in
 history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one.
 An API key is any `sk-ant-` key, such as a Console personal key (`sk-ant-usr-…`). The runner checks it once with a
-free token count (`POST /v1/messages/count_tokens`, through the runner's proxy settings) before it stores it, the same
+free token count (`POST /v1/messages/count_tokens`, through the runner's proxy settings, for the runner's `agent.model`
+when it is an API model ID, else `claude-opus-5-5`) before it stores it, the same
 check as [the gateway's setup](../plugins/agent-claude-sdk/README.md). When the key covers the whole organization, the
 DM asks next for the workspace ID (`wrkspc_…`; reply `cancel` to stop), and jobs then send it as the
 `anthropic-workspace-id` header (`ANTHROPIC_CUSTOM_HEADERS`). A rejected key, a key without permission to call Claude,

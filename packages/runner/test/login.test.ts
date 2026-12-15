@@ -29,6 +29,7 @@ async function fixture(
   status: AgentStatus = { login: 'ok', account: 'me@example.com' },
   timeoutMs?: number,
   fetch?: AnthropicProbeFetch,
+  model?: string,
 ) {
   const paths = runnerPaths(
     join(await mkdtemp(join(tmpdir(), 'tsugimori-login-')), 'runner'),
@@ -53,6 +54,7 @@ async function fixture(
     secret: (value) => secrets.push(value),
     ...(timeoutMs && { timeoutMs }),
     ...(fetch && { fetch }),
+    ...(model && { model }),
   });
   const prompt = async (index = 0) => {
     for (let i = 0; i < 400; i++) {
@@ -122,15 +124,17 @@ const workspaceMissing = JSON.stringify({
 /** A probe transport answering in order, recording the workspace header. */
 function probes(responses: (Error | { body?: string; status: number })[]) {
   const workspaces: (string | undefined)[] = [];
+  const models: string[] = [];
   const fetch: AnthropicProbeFetch = async (url, init) => {
     assert.equal(url, 'https://api.anthropic.com/v1/messages/count_tokens');
     workspaces.push(init.headers['anthropic-workspace-id']);
+    models.push((JSON.parse(init.body) as { model: string }).model);
     const next = responses.shift();
     if (!next) throw new Error('unexpected probe');
     if (next instanceof Error) throw next;
     return { status: next.status, text: async () => next.body ?? '{}' };
   };
-  return { fetch, workspaces };
+  return { fetch, models, workspaces };
 }
 
 for (const prefix of ['api03', 'usr01', 'xyz01'])
@@ -143,6 +147,7 @@ for (const prefix of ['api03', 'usr01', 'xyz01'])
     await f.login.answer(prompt.loginId, fakeKey(prefix));
     await done;
     assert.deepEqual(p.workspaces, [undefined]);
+    assert.deepEqual(p.models, ['claude-opus-5-5']);
     assert.deepEqual(await readClaudeSecrets(f.paths), {
       apiKey: fakeKey(prefix),
     });
@@ -294,4 +299,47 @@ test('a login that leaves Claude logged out fails', async () => {
     (f.sent.at(-1) as { error?: { code: string } }).error?.code,
     'login_check',
   );
+});
+
+test('the key check uses the runner model and names a model the API does not know', async () => {
+  const used = probes([{ status: 200 }]);
+  const ok = await fixture(
+    undefined,
+    undefined,
+    used.fetch,
+    'claude-sonnet-fake-1',
+  );
+  const done = ok.login.start('api-key', (message) => ok.sent.push(message));
+  await ok.login.answer((await ok.prompt()).loginId, fakeKey('api03'));
+  await done;
+  assert.deepEqual(used.models, ['claude-sonnet-fake-1']);
+
+  const missing = probes([
+    {
+      status: 404,
+      body: JSON.stringify({
+        type: 'error',
+        error: {
+          type: 'not_found_error',
+          message: 'model: claude-sonnet-fake-1',
+        },
+      }),
+    },
+  ]);
+  const f = await fixture(
+    undefined,
+    undefined,
+    missing.fetch,
+    'claude-sonnet-fake-1',
+  );
+  const failed = f.login.start('api-key', (message) => f.sent.push(message));
+  await f.login.answer((await f.prompt()).loginId, fakeKey('api03'));
+  await failed;
+  assert.deepEqual(await readClaudeSecrets(f.paths), {});
+  const result = f.sent.at(-1) as Extract<
+    RunnerMessage,
+    { type: 'login.result' }
+  >;
+  assert.equal(result.error?.code, 'model_not_found');
+  assert.equal(result.error?.detail, 'claude-sonnet-fake-1');
 });

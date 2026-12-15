@@ -31,11 +31,13 @@ export type AnthropicProbeFetch = (
 /**
  * How a key answered the probe: `ok`; `workspace` when an organization-wide
  * key needs a workspace ID; `workspace_not_found` when the given workspace is
- * out of the key's reach or malformed; `rejected` (401); `forbidden` (403,
+ * out of the key's reach or malformed; `model_not_found` (404 for the model
+ * ID the check used, `model` names it); `rejected` (401); `forbidden` (403,
  * the key's role or scope cannot call Claude); `unverified` for a network
  * error, 429, 5xx or any other answer, with the status or error code.
  */
 export type AnthropicKeyProbe =
+  | { message: string; model: string; result: 'model_not_found' }
   | { message: string; result: 'forbidden' }
   | { result: 'ok' }
   | { message: string; result: 'rejected' }
@@ -45,18 +47,36 @@ export type AnthropicKeyProbe =
 
 export const anthropicProbeUrl =
   'https://api.anthropic.com/v1/messages/count_tokens';
-/** Token counting needs a model; any active one answers. */
-export const anthropicProbeModel = 'claude-haiku-5-5';
+/** The model of the check when the agent names none. */
+export const anthropicProbeDefaultModel = 'claude-opus-5-5';
 
-function apiMessage(text: string) {
+/**
+ * The model the check counts tokens for: the agent's configured model when it
+ * is an API model ID (`claude-…`, a context suffix such as `[1m]` removed),
+ * else {@link anthropicProbeDefaultModel}. CLI aliases such as `opus` and
+ * `default` are not API model IDs.
+ */
+export function anthropicProbeModel(configured?: null | string) {
+  const id = configured?.trim().replace(/\[[^\]]*\]$/u, '');
+  return id && /^claude-[0-9A-Za-z.-]+$/u.test(id)
+    ? id
+    : anthropicProbeDefaultModel;
+}
+
+function apiError(text: string) {
   try {
-    const body = JSON.parse(text) as { error?: { message?: unknown } };
+    const body = JSON.parse(text) as {
+      error?: { message?: unknown; type?: unknown };
+    };
     if (typeof body.error?.message === 'string')
-      return body.error.message.slice(0, 500);
+      return {
+        message: body.error.message.slice(0, 500),
+        type: typeof body.error.type === 'string' ? body.error.type : '',
+      };
   } catch {
     // Not JSON: fall back to the raw text.
   }
-  return text.trim().slice(0, 500);
+  return { message: text.trim().slice(0, 500), type: '' };
 }
 
 function transportCode(error: unknown) {
@@ -82,8 +102,11 @@ function transportCode(error: unknown) {
 export async function probeAnthropicKey(
   fetch: AnthropicProbeFetch,
   key: string,
-  workspaceId?: string,
-  signal?: AbortSignal,
+  {
+    model = anthropicProbeDefaultModel,
+    signal,
+    workspaceId,
+  }: { model?: string; signal?: AbortSignal; workspaceId?: string } = {},
 ): Promise<AnthropicKeyProbe> {
   let status: number;
   let text: string;
@@ -97,7 +120,7 @@ export async function probeAnthropicKey(
         ...(workspaceId && { 'anthropic-workspace-id': workspaceId }),
       },
       body: JSON.stringify({
-        model: anthropicProbeModel,
+        model,
         messages: [{ role: 'user', content: 'hi' }],
       }),
       signal: signal
@@ -115,10 +138,18 @@ export async function probeAnthropicKey(
     };
   }
   if (status >= 200 && status < 300) return { result: 'ok' };
-  const message = apiMessage(text);
+  const { message, type } = apiError(text);
   const aboutWorkspace = /anthropic-workspace-id|workspace/iu.test(message);
   if (status === 401) return { result: 'rejected', message };
   if (status === 403) return { result: 'forbidden', message };
+  // A missing model answers 404 `not_found_error` with `model: <id>`.
+  if (
+    status === 404 &&
+    (type === 'not_found_error' || type === '') &&
+    /\bmodel\b/iu.test(message) &&
+    !aboutWorkspace
+  )
+    return { result: 'model_not_found', model, message };
   if (workspaceId && aboutWorkspace && (status === 404 || status === 400))
     return { result: 'workspace_not_found', message };
   if (
