@@ -33,6 +33,7 @@ import { setTimeout as delay, setImmediate } from 'node:timers/promises';
 import { messageParts as lineMessageParts } from '../../../plugins/platform-line/src/message-text.ts';
 import { sessionScope } from '../src/agent-run.ts';
 import { Gateway } from '../src/index.ts';
+import { RunnerHub } from '../src/runners.ts';
 import {
   getAttachment,
   humanMemoryMetadata,
@@ -5624,4 +5625,23 @@ test('skill discovery skips invalid files and caps sorted descriptions', async (
     ],
   );
   assert.ok(f.logs.some(({ event }) => event === 'skills.cap_exceeded'));
+});
+
+test('a changed agent login asks the gateway-host runner to report its login again; an unchanged one does not', async (t) => {
+  const checks = t.mock.method(RunnerHub.prototype, 'checkLocalAgents');
+  const { gateway } = await fixture(t, async function* () {
+    yield { type: 'text.final', text: 'Ready.' };
+  });
+  await gateway.activateLogin(
+    { category: 'agent', id: 'test' },
+    undefined,
+    async () => false,
+  );
+  assert.equal(checks.mock.callCount(), 0);
+  await gateway.activateLogin(
+    { category: 'agent', id: 'test' },
+    undefined,
+    async () => true,
+  );
+  assert.equal(checks.mock.callCount(), 1);
 });

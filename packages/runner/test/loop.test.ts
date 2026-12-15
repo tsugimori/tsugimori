@@ -6,7 +6,13 @@ import type {
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFile, chmod, readFile, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -16,6 +22,7 @@ import type { Backend } from '../src/backends.ts';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
+import { claudeStatus, writeClaudeSecrets } from '../src/claude-auth.ts';
 import { readRunnerConfig, writeRunnerConfig } from '../src/config.ts';
 import { ClaudeJob, driverLimits } from '../src/driver-claude.ts';
 import { directRunMinTimeoutMs } from '../src/exec.ts';
@@ -1205,6 +1212,188 @@ test('a relayed login that changes the agent status is reported once as agents',
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(gw.received.filter((m) => m.type === 'agents').length, 1);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test("agents.check reports the gateway's changed Claude login at once, keeps the runner's own login, and never sends the key", async () => {
+  const gw = await gateway();
+  const fixture = await runnerFixture();
+  const workspace = join(fixture.root, 'workspace');
+  const home = join(workspace, 'agents', 'claude', 'home');
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await chmod(join(workspace, 'agents'), 0o700);
+  await chmod(join(workspace, 'agents', 'claude'), 0o700);
+  const local = { workspace, claudeHome: home };
+  // What `/setup login claude` writes: the agent's options and its credential.
+  const setGateway = async (
+    options: Record<string, unknown>,
+    credentials: Record<string, string>,
+  ) => {
+    await writeFile(
+      join(workspace, 'tsugimori.json'),
+      JSON.stringify({
+        agents: [{ id: 'claude', kind: 'claude-sdk', options }],
+      }),
+    );
+    await writeFile(
+      join(home, 'credentials.json'),
+      JSON.stringify(credentials),
+      { mode: 0o600 },
+    );
+  };
+  const firstKey = 'sk-ant-api03-FIRSTKEYfirstkey0123456789';
+  const secondKey = 'sk-ant-usr01-SECONDKEYsecondkey0123456789';
+  const runnerKey = 'sk-ant-api03-RUNNERKEYrunnerkey0123456789';
+  await setGateway({ apiKeyEnv: 'CLAUDE_KEY' }, { CLAUDE_KEY: firstKey });
+  let worked = 0;
+  const backend = createBackend('host', {
+    config: {} as never,
+    paths: fixture.paths,
+    codeMount: '',
+  });
+  const { loop } = await loopFixture(
+    gw.url,
+    {
+      // The gateway-host runner's real status, without the CLI version.
+      agentStatus: async () => {
+        const status = await claudeStatus(backend, fixture.paths, { local });
+        delete status.version;
+        worked += 1;
+        return status;
+      },
+    },
+    fixture,
+  );
+  const exit = loop.run(() => {}, 'cleanup');
+  const reports = () =>
+    gw.received.flatMap((m) => (m.type === 'agents' ? [m.agents] : []));
+  const check = async () => {
+    const before = reports().length;
+    gw.send({ type: 'agents.check' });
+    await until(() => reports().length > before);
+    return reports().at(-1);
+  };
+  try {
+    // The real status runs `claude --version` before the hello goes out.
+    await until(() => gw.received.some((m) => m.type === 'hello'));
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    const hello = gw.received.find((m) => m.type === 'hello');
+    assert.deepEqual(hello?.type === 'hello' && hello.capabilities.agents, [
+      {
+        kind: 'claude',
+        login: 'shared',
+        auth: { source: 'gateway', type: 'api-key', prefix: 'sk-ant-api' },
+      },
+    ]);
+
+    // A new API key of another kind.
+    await setGateway({ apiKeyEnv: 'CLAUDE_KEY' }, { CLAUDE_KEY: secondKey });
+    assert.deepEqual(await check(), [
+      {
+        kind: 'claude',
+        login: 'shared',
+        auth: { source: 'gateway', type: 'api-key', prefix: 'sk-ant-usr' },
+      },
+    ]);
+
+    // A workspace ID for an organization-wide key.
+    await setGateway(
+      { apiKeyEnv: 'CLAUDE_KEY', workspaceId: 'wrkspc_check01' },
+      { CLAUDE_KEY: secondKey },
+    );
+    assert.deepEqual(await check(), [
+      {
+        kind: 'claude',
+        login: 'shared',
+        auth: {
+          source: 'gateway',
+          type: 'api-key',
+          prefix: 'sk-ant-usr',
+          workspaceId: 'wrkspc_check01',
+        },
+      },
+    ]);
+
+    // Back to the subscription: the key is cleared.
+    await setGateway({ apiKeyEnv: null, tokenEnv: null }, {});
+    assert.deepEqual(await check(), [
+      {
+        kind: 'claude',
+        login: 'shared',
+        auth: { source: 'gateway', type: 'subscription' },
+      },
+    ]);
+
+    // The runner's own login overrides the gateway's ...
+    await writeClaudeSecrets(fixture.paths, { apiKey: runnerKey });
+    const own = [
+      {
+        kind: 'claude',
+        login: 'ok',
+        auth: { source: 'runner', type: 'api-key', prefix: 'sk-ant-api' },
+      },
+    ];
+    assert.deepEqual(await check(), own);
+    // ... so a changed gateway login reports nothing new.
+    await setGateway({ apiKeyEnv: 'CLAUDE_KEY' }, { CLAUDE_KEY: firstKey });
+    const count = reports().length;
+    const checked = worked;
+    gw.send({ type: 'agents.check' });
+    await until(() => worked > checked);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(reports().length, count);
+    assert.deepEqual(reports().at(-1), own);
+
+    const sent = JSON.stringify(gw.received);
+    for (const key of [firstKey, secondKey, runnerKey])
+      assert.ok(!sent.includes(key.slice(10)), 'a key was sent');
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('the hourly check still reports a changed agent login without agents.check', async (t) => {
+  const hourly: (() => void)[] = [];
+  const original = globalThis.setInterval;
+  t.mock.method(
+    globalThis,
+    'setInterval',
+    (work: () => void, ms: number, ...rest: unknown[]) => {
+      if (ms === 60 * 60_000) hourly.push(work);
+      return original(work, ms, ...rest);
+    },
+  );
+  const gw = await gateway();
+  let status: Awaited<ReturnType<LoopDeps['agentStatus']>> = {
+    login: 'shared',
+    auth: { source: 'gateway', type: 'api-key', prefix: 'sk-ant-api' },
+  };
+  const { loop } = await loopFixture(gw.url, {
+    agentStatus: async () => status,
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    assert.equal(hourly.length, 1);
+    status = {
+      login: 'shared',
+      auth: { source: 'gateway', type: 'subscription' },
+    };
+    hourly[0]!();
+    await until(() => gw.received.some((m) => m.type === 'agents'));
+    assert.deepEqual(
+      gw.received.filter((m) => m.type === 'agents'),
+      [{ type: 'agents', agents: [{ kind: 'claude', ...status }] }],
+    );
   } finally {
     loop.stop();
     await exit;

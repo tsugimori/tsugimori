@@ -373,7 +373,8 @@ failed attempt.
 A browser login also reports when it ends (`loginExpiresAt`), from the `refreshTokenExpiresAt` field of
 `.credentials.json`: the runner prints only that field (`grep -o`) where jobs run, and the gateway-host runner reads the
 shared file on the host. A stored token or API key reports no end. The runner sends its agents' state again
-(`agents`) when it changed, checked hourly and after a relayed login. The gateway shows the end in `/runner show` and
+(`agents`) when it changed, checked hourly, after a relayed login and, on the gateway host, when the gateway sends
+`agents.check` because its own agent login changed. The gateway shows the end in `/runner show` and
 the admin console and reminds the owner before it, with `/setup login <runner>` for a runner's own login; see
 [Login expiry reminders](../../docs/operations.md#login-expiry-reminders).
 

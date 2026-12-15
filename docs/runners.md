@@ -541,7 +541,11 @@ The gateway-host runner follows the gateway's Claude login. It reads the gateway
 Claude home it shares) for every new job: `apiKeyEnv`, `tokenEnv` and `workspaceId` from `tsugimori.json`, and their
 values from the agent's `credentials.json`. An API key goes to the job as `ANTHROPIC_API_KEY` (with the
 `anthropic-workspace-id` header when a workspace is set), a setup token as `CLAUDE_CODE_OAUTH_TOKEN`; with neither, jobs
-use the shared browser login file as before. A changed gateway login applies from the next job. The owner can give it a
+use the shared browser login file as before. A changed gateway login applies from the next job. When `/setup login`
+saves or clears a gateway agent's login (a key, setup token, workspace ID or the switch back to the subscription), the
+gateway asks each connected gateway-host runner (`agents.check`) to report its login again, so `/runner show` names the
+new one at once instead of after the runner's hourly check; runners on other machines keep their own login and are not
+asked, and a runner that is not connected reports when it connects. The owner can give it a
 login of its own with `/setup login <runner> api-key` or `token`, which overrides the gateway's, and
 `/setup login <runner> gateway` removes that login so it follows the gateway again. It takes no browser login of its
 own, which would replace the gateway's login file. `/runner list` and `/runner show` name the login it uses: following

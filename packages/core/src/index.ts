@@ -2143,11 +2143,14 @@ export class Gateway {
         }),
     });
     if (!changed) return;
+    const { category, id } = target;
+    // The gateway-host runner follows this login: it reports the new one now
+    // instead of at its hourly check.
+    if (category === 'agent') this.#runners.checkLocalAgents();
     if (!reloaded)
       throw new SetupError(
         systemMessages(this.#runtime.config.locale).setup.loginActivationFailed,
       );
-    const { category, id } = target;
     const entries =
       category === 'agent'
         ? this.#runtime.config.agents
