@@ -261,6 +261,7 @@ export class TelegramAdapter implements PlatformAdapter {
       reactions: true,
       stickers: true,
       inlineButtons: true,
+      threadsFollowParent: true,
       maxTextLength: maxMessage,
       outboundPush: 'free',
       ownerReplyTriggers: true,
