@@ -58,7 +58,7 @@ The gateway applies a changed setting on configuration reload, without a restart
 
 ## Chats, topics, and commands
 
-- Forum topics have their own history, agent sessions, workdirs, and memory. A topic uses its group's allowlist and chat settings unless it has its own, and reads the group's memory read-only, so a new topic in an allowlisted group needs no `/allowlist add`. `/allowlist remove` in a topic removes only the topic's own entry; send `/trigger off` in a topic to keep the agent from replying there. See [Threads and topics](../../docs/chat-commands.md#threads-and-topics).
+- Forum topics have their own history, agent sessions, workdirs, and memory. A topic uses its group's allowlist and chat settings unless it has its own, and reads the group's memory read-only, so a new topic in an allowlisted group needs no `/allowlist add`. `/allowlist add` or `/allowlist remove` in a topic sets the topic's own entry, which applies instead of the group's, and `/allowlist reset` makes the topic follow the group again. See [Threads and topics](../../docs/chat-commands.md#threads-and-topics).
 - Forum topics run their own tasks. Send `/stop` on its own in a topic to stop all tasks there, or reply with `/stop` to target one task.
 - Telegram's group privacy mode controls which group messages the bot receives. In a group, `/cmd@botusername` addresses a particular bot. Command and recipient matching are case-insensitive.
 - The command menu follows the workspace locale. Before ownership is established, it offers `/setup` in private chats. Once owned, it shows owner commands in the owner's DM and for that owner in groups the bot has seen.

@@ -4790,10 +4790,13 @@ export class SqliteStore implements Store {
       .run();
   }
 
-  setAllowlisted(ref: ChatRef, allowlisted: boolean) {
+  setAllowlisted(ref: ChatRef, allowlisted: boolean | null) {
     this.#db
       .update(chats)
-      .set({ allowlisted, allowlistConfigured: true })
+      .set({
+        allowlisted: allowlisted ?? false,
+        allowlistConfigured: allowlisted !== null,
+      })
       .where(chatScope(chats, ref))
       .run();
     this.#publishChat(ref);

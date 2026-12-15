@@ -4674,19 +4674,21 @@ export class Gateway {
 
   /**
    * Adds a chat to the allowlist or removes it, for `/allowlist` and the
-   * console, and records who did it. Removal cancels the chat's pending
-   * approvals; returns how many.
+   * console, and records who did it. `null` clears a thread's own entry, so
+   * it follows its parent chat again. A chat that is no longer allowed has
+   * its pending approvals cancelled; returns how many.
    */
   #setAllowlisted(
     adapter: PlatformAdapter,
     ref: ChatRef,
-    add: boolean,
+    allowlisted: boolean | null,
     by: PrincipalRef,
     source: 'chat' | 'console',
   ) {
     const { store } = this.#deps;
     const chat = store.resolveChat(ref);
-    store.setAllowlisted(chat, add);
+    store.setAllowlisted(chat, allowlisted);
+    const add = allowlisted ?? this.#auth.isAllowlisted(chat);
     this.#commandMenus.sync(adapter);
     let cancelled = 0;
     if (add) this.#backgroundMemory.observe(chat);
@@ -8094,6 +8096,21 @@ export class Gateway {
           await send(
             this.#auth.isAllowlisted(chat) ? m.allowlistOn : m.allowlistOff,
           );
+          break;
+        }
+        if (args === 'reset') {
+          if (!this.#chatSettings.parent(store.resolveChat(chat))) {
+            await send(m.allowlistResetUnavailable);
+            break;
+          }
+          this.#setAllowlisted(
+            adapter,
+            chat,
+            null,
+            { adapterId: chat.adapterId, userId: message.userId },
+            'chat',
+          );
+          await send(m.allowlistReset(this.#auth.isAllowlisted(chat)));
           break;
         }
         if (args !== 'add' && args !== 'remove') {

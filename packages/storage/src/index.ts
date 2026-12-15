@@ -35,6 +35,8 @@ export { adapterIdRewriter, agentIdRewriter } from './adapter-rename.ts';
 
 export interface ChatRecord extends ChatRef {
   agentId: string | null;
+  /** `allowlisted` was set for this chat itself, so a thread that follows its parent chat keeps it over the parent's. */
+  allowlistConfigured?: boolean;
   allowlisted: boolean;
   /** `/dev on`: turns list open tickets and file messages into them. */
   devMode?: boolean | null;
@@ -1767,7 +1769,8 @@ export interface Store {
     limit: number,
   ): { description: string; emoji?: string; fileId: string }[];
   sessionHistory(scope: string): SessionHistory;
-  setAllowlisted(ref: ChatRef, allowlisted: boolean): void;
+  /** Sets the chat's own allowlist entry; `null` clears it, so a thread follows its parent chat again. */
+  setAllowlisted(ref: ChatRef, allowlisted: boolean | null): void;
   setAutoUpdate(enabled: boolean): void;
   setChatRoute(
     ref: ChatRef,

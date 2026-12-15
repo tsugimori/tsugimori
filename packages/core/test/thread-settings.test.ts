@@ -155,26 +155,45 @@ test('a thread of a platform whose threads do not follow the parent keeps its ow
   assert.notEqual(f.requests[0]?.model, 'parent-model');
 });
 
-test('a thread that follows its parent stays allowed after its own /allowlist remove and goes quiet with /trigger off', async (t) => {
+test('a thread that follows its parent can deny itself with /allowlist remove, follow the parent again with /allowlist reset, and go quiet with /trigger off', async (t) => {
   const f = await threadFixture(t, true);
   const member = { ...thread, mentionsBot: true, userId: 'member' } as const;
-  await f.platform.emit(inbound('allow-thread', '/allowlist add', thread));
   await f.platform.emit(inbound('remove-thread', '/allowlist remove', thread));
   await f.platform.emit(inbound('after-remove', 'Still there?', member));
   await f.gateway.idle();
-  assert.equal(f.store.getChat(topic)?.allowlisted, false);
+  assert.equal(f.requests.length, 0);
+
+  await f.platform.emit(inbound('reset-thread', '/allowlist reset', thread));
+  await f.platform.emit(inbound('after-reset', 'Back?', member));
+  await f.gateway.idle();
   assert.equal(f.requests.length, 1);
+  assert.equal(
+    f.platform.sent.find(({ text }) => text.includes('follows its parent'))
+      ?.text,
+    "This thread follows its parent chat's allowlist again, so it is allowlisted.",
+  );
 
   await f.platform.emit(inbound('off', '/trigger off', thread));
   await f.platform.emit(inbound('after-off', 'Hello?', member));
   await f.gateway.idle();
   assert.equal(f.requests.length, 1);
-  assert.deepEqual(triggers(f, topic, ['after-remove', 'after-off']), [
-    ['after-remove', 'mention'],
-    ['after-off', 'off'],
-  ]);
-  // The parent chat still replies.
+  assert.deepEqual(
+    triggers(f, topic, ['after-remove', 'after-reset', 'after-off']),
+    [
+      ['after-remove', 'not-allowlisted'],
+      ['after-reset', 'mention'],
+      ['after-off', 'off'],
+    ],
+  );
+  // The parent chat keeps its own allowlist and trigger mode.
+  assert.equal(f.store.getChat(chat)?.allowlisted, true);
   assert.equal(f.store.getChat(chat)?.triggerMode, null);
+
+  // Outside a thread, reset has nothing to return to.
+  await f.platform.emit(
+    inbound('reset-parent', '/allowlist reset', parentGroup),
+  );
+  assert.match(f.platform.sent.at(-1)?.text ?? '', /works only in a thread/u);
 });
 
 test('a thread reads its parent chat memory read-only and writes only its own', async (t) => {
