@@ -871,7 +871,7 @@
     {
       "name": "system.configure",
       "deferred": "Owner only. Change gateway settings such as default agent, model, locale, timezone, or scheduler (e.g. \"switch the default model\", \"set the timezone to Taipei\").",
-      "description": "Change gateway settings in one owner-approved batch: defaultAgent, locale, name, timezone, notifications.startup, context.*, stickers.model, scheduler.*, preview.maxTtlMinutes, records.maxBytes, update.checkMinutes, agents.<id>.{model,thinking,serviceTier,compactAt,enabled,version}, platforms.<id>.richMessages. Paths are arrays such as [\"agents\",\"claude-sdk\",\"model\"]. Use delete to restore a default. clearChatOverrides resets every chat to the defaults. Security, ingress, credentials, owners, sandbox and web settings are owner-only and not available here.",
+      "description": "Change gateway settings in one owner-approved batch: defaultAgent, locale, name, timezone, notifications.startup, context.*, stickers.model, scheduler.*, preview.maxTtlMinutes, records.maxBytes, update.checkMinutes, replyReview (an object such as {\"model\":\"…\"} turns background reply review on; delete turns it off) and replyReview.{agent,model,ticket,weeklyBudgetUsd}, agents.<id>.{model,thinking,serviceTier,compactAt,enabled,version}, platforms.<id>.richMessages. Paths are arrays such as [\"agents\",\"claude-sdk\",\"model\"]. Use delete to restore a default; setting or deleting a replyReview key leaves reply review on. Values are checked against the configuration schema. clearChatOverrides resets every chat to the defaults. Security, ingress, credentials, owners, sandbox and web settings are owner-only and not available here.",
       "schema": {
         "type": "object",
         "additionalProperties": false,

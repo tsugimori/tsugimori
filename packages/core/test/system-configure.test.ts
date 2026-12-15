@@ -99,3 +99,41 @@ test('system.configure applies and describes changes by instance id', () => {
     /Unknown agents instance: missing/,
   );
 });
+
+test('system.configure can turn reply review on, change its keys and turn it off', () => {
+  for (const path of [
+    ['replyReview'],
+    ['replyReview', 'agent'],
+    ['replyReview', 'model'],
+    ['replyReview', 'ticket'],
+    ['replyReview', 'weeklyBudgetUsd'],
+  ])
+    assert.ok(settingAllowed(path), path.join('.'));
+  assert.equal(settingAllowed(['replyReview', 'other']), false);
+  const config = { agents: [] } as unknown as Config;
+  const on = {
+    summary: 'Turn on reply review',
+    changes: [
+      {
+        path: ['replyReview'],
+        value: { model: 'claude-opus-5-5', ticket: 149, weeklyBudgetUsd: 65 },
+      },
+    ],
+  };
+  assert.deepEqual(checkChanges(on), on.changes);
+  assert.equal(
+    describeChanges(config, on),
+    'Turn on reply review\nreplyReview: (unset) → {"model":"claude-opus-5-5","ticket":149,"weeklyBudgetUsd":65}',
+  );
+  applyChanges(config, on.changes);
+  applyChanges(config, [
+    { path: ['replyReview', 'weeklyBudgetUsd'], value: 40 },
+    { path: ['replyReview', 'ticket'], delete: true },
+  ]);
+  assert.deepEqual(config.replyReview, {
+    model: 'claude-opus-5-5',
+    weeklyBudgetUsd: 40,
+  });
+  applyChanges(config, [{ path: ['replyReview'], delete: true }]);
+  assert.equal('replyReview' in config, false);
+});

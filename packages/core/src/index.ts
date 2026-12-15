@@ -60,6 +60,8 @@ import {
   defaultUpdateCheckMinutes,
   loadConfig,
   minUpdateCheckMinutes,
+  parseConfig,
+  serializeConfig,
   updateSettings,
   watch,
   webhookListen,
@@ -1680,6 +1682,9 @@ export class Gateway {
         ...guideTools({ context, log, workspace }),
         systemConfigureTool({
           config: () => this.#runtime.config,
+          validate: (config) => {
+            parseConfig(serializeConfig(config), registry);
+          },
           apply: async (request, changes) => {
             if (changes.length) {
               try {

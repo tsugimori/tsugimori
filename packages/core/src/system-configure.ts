@@ -54,6 +54,12 @@ const topSettings = [
   ['preview', 'maxTtlMinutes'],
   ['records', 'maxBytes'],
   ['update', 'checkMinutes'],
+  // The whole block turns reply review on (an object) or off (delete).
+  ['replyReview'],
+  ...['agent', 'model', 'ticket', 'weeklyBudgetUsd'].map((key) => [
+    'replyReview',
+    key,
+  ]),
 ].map((path) => path.join('.'));
 
 /** Settings that change security, exposure, credentials or ownership stay with the owner's own edits. */
@@ -151,6 +157,8 @@ export function describeChanges(config: Config, args: SystemConfigureArgs) {
 export function systemConfigureTool(deps: {
   apply(args: SystemConfigureArgs, changes: SettingChange[]): Promise<unknown>;
   config(): Config;
+  /** Throws when the configuration breaks the schema, before a card is sent. */
+  validate(config: Config): void;
 }): ToolDefinition {
   const string = { type: 'string', minLength: 1 } as const;
   return {
@@ -160,7 +168,7 @@ export function systemConfigureTool(deps: {
         'Owner only. Change gateway settings such as default agent, model, locale, timezone, or scheduler (e.g. "switch the default model", "set the timezone to Taipei").',
     },
     description:
-      'Change gateway settings in one owner-approved batch: defaultAgent, locale, name, timezone, notifications.startup, context.*, stickers.model, scheduler.*, preview.maxTtlMinutes, records.maxBytes, update.checkMinutes, agents.<id>.{model,thinking,serviceTier,compactAt,enabled,version}, platforms.<id>.richMessages. Paths are arrays such as ["agents","claude-sdk","model"]. Use delete to restore a default. clearChatOverrides resets every chat to the defaults. Security, ingress, credentials, owners, sandbox and web settings are owner-only and not available here.',
+      'Change gateway settings in one owner-approved batch: defaultAgent, locale, name, timezone, notifications.startup, context.*, stickers.model, scheduler.*, preview.maxTtlMinutes, records.maxBytes, update.checkMinutes, replyReview (an object such as {"model":"…"} turns background reply review on; delete turns it off) and replyReview.{agent,model,ticket,weeklyBudgetUsd}, agents.<id>.{model,thinking,serviceTier,compactAt,enabled,version}, platforms.<id>.richMessages. Paths are arrays such as ["agents","claude-sdk","model"]. Use delete to restore a default; setting or deleting a replyReview key leaves reply review on. Values are checked against the configuration schema. clearChatOverrides resets every chat to the defaults. Security, ingress, credentials, owners, sandbox and web settings are owner-only and not available here.',
     schema: {
       type: 'object',
       additionalProperties: false,
@@ -193,8 +201,20 @@ export function systemConfigureTool(deps: {
       action: systemConfigureAction,
       describe: (args) => {
         const request = args as SystemConfigureArgs;
-        checkChanges(request);
-        return describeChanges(deps.config(), request);
+        const changes = checkChanges(request);
+        const config = deps.config();
+        if (changes.length) {
+          const draft = structuredClone(config);
+          applyChanges(draft, changes);
+          try {
+            deps.validate(draft);
+          } catch (error) {
+            throw new ToolFailure(
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        }
+        return describeChanges(config, request);
       },
       resource: () => ({ type: 'global' }),
     },

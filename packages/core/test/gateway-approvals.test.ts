@@ -5784,3 +5784,99 @@ test('owner and operator status cards show agent quota and rate limits', async (
   assert.match(status, /Agent/);
   assert.match(status, /Quota.*27%.*limit reached/);
 });
+
+test('system.configure turns reply review on after approval without a restart, rejects an invalid value and turns it off', async (t) => {
+  const results: unknown[] = [];
+  const requests: Record<string, unknown> = {
+    on: {
+      summary: 'Turn on reply review',
+      changes: [
+        {
+          path: ['replyReview'],
+          value: { model: 'second', ticket: 149, weeklyBudgetUsd: 65 },
+        },
+      ],
+    },
+    invalid: {
+      summary: 'A negative budget',
+      changes: [{ path: ['replyReview', 'weeklyBudgetUsd'], value: -1 }],
+    },
+    off: {
+      summary: 'Turn off reply review',
+      changes: [{ path: ['replyReview'], delete: true }],
+    },
+  };
+  const f = await fixture(
+    t,
+    async function* (request) {
+      // Background review runs carry no system.configure tool.
+      const tool = request.tools.find(
+        ({ name }) => name === 'system.configure',
+      );
+      if (!tool) return;
+      const text = request.context.at(-1)!.content;
+      try {
+        results.push(await tool.run(requests[text]));
+      } catch (error) {
+        results.push((error as Error).message);
+      }
+    },
+    true,
+    { approvalWaitMs: 50 },
+  );
+  const saved = async () => JSON.parse(await readFile(f.path, 'utf8'));
+  const approve = async (text: string) => {
+    const before = f.platform.sent.length;
+    await f.platform.emit(inbound(`configure-${text}`, text));
+    await f.gateway.idle();
+    const card = f.platform.sent.slice(before).find(({ approval }) => approval);
+    assert.ok(card?.buttons, `card for ${text}`);
+    await f.platform.emit({
+      type: 'callback',
+      chatId: card.chatId,
+      callbackId: card.buttons[0]!.id,
+      messageId: card.messageId,
+      userId: 'owner',
+    });
+    await f.gateway.idle();
+    return card;
+  };
+
+  const card = await approve('on');
+  assert.match(card.text, /replyReview: \(unset\) → \{"model":"second"/);
+  for (
+    let attempt = 0;
+    f.store.getChat(chat)?.reviewThroughSeq == null;
+    attempt++
+  ) {
+    assert.ok(attempt < 300, 'reply review did not start without a restart');
+    await delay(10);
+  }
+  // The running gateway's reviewer read the new setting: it started a
+  // cursor for the chat where the approval's outcome was posted.
+  assert.deepEqual((await saved()).replyReview, {
+    model: 'second',
+    ticket: 149,
+    weeklyBudgetUsd: 65,
+  });
+
+  // An invalid value fails against the schema before any card is sent.
+  const sentBefore = f.platform.sent.length;
+  await f.platform.emit(inbound('configure-invalid', 'invalid'));
+  await f.gateway.idle();
+  assert.match(
+    String(results.at(-1)),
+    /Invalid tsugimori\.json: \/replyReview\/weeklyBudgetUsd/u,
+  );
+  assert.equal(
+    f.platform.sent.slice(sentBefore).filter(({ approval }) => approval).length,
+    0,
+  );
+  assert.equal((await saved()).replyReview.weeklyBudgetUsd, 65);
+
+  await approve('off');
+  for (let attempt = 0; 'replyReview' in (await saved()); attempt++) {
+    assert.ok(attempt < 200, 'reply review was not turned off');
+    await delay(10);
+  }
+});
