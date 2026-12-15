@@ -3144,7 +3144,7 @@ test(
     );
     await f.platform.emit(inbound('quiet', 'Quiet', group));
     await f.gateway.idle();
-    assert.equal(f.store.getChat(chat)?.triggerMode, null);
+    assert.equal(f.store.getChat(chat)?.triggerMode, 'mention');
     assert.equal(f.store.listChatTasks(chat).length, 2);
   },
 );
@@ -3247,7 +3247,7 @@ test(
     );
 
     await platform.emit(inbound('restore-mention', '/trigger mention', group));
-    assert.equal(store.getChat(chat)?.triggerMode, null);
+    assert.equal(store.getChat(chat)?.triggerMode, 'mention');
     await platform.emit(inbound('still-quiet', 'Unaddressed message', member));
     await platform.emit(
       inbound('mention', 'Mention after restoring', {

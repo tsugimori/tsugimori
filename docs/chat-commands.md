@@ -20,6 +20,16 @@ The owner triggers the agent in a direct message or by mentioning the bot. In an
 
 Ordinary messages enter chat history even when they do not trigger a turn. Group chats can change these rules with [`/trigger`](#control-group-triggers).
 
+### Threads and topics
+
+A thread, such as a Telegram forum topic or a Discord thread, is a conversation of its own: it has its own history, agent session, workdir and memory. On platforms whose adapter declares `threadsFollowParent`, currently Telegram and Discord, a thread also uses its parent chat's allowlist and chat settings:
+
+- A thread is allowlisted when it or its parent chat is. A new thread in an allowlisted group or channel needs no `/allowlist add`. `/allowlist remove` in a thread removes only the thread's own entry, so the parent chat's allowlist still applies. To keep the agent from replying in one thread, send `/trigger off` in that thread.
+- The chat settings `/trigger`, `/model`, `/thinking`, `/fast`, `/dev`, `/parallel` and `/memory on|off` set come from the parent chat until the thread sets its own. The commands sent in a thread change only that thread. `/model default` clears the thread's own model, so the thread follows its parent chat again.
+- Each turn in a thread also reads the parent chat's memory, read-only. Memory tools in a thread change the thread's own notes; an edit or deletion of a parent chat bullet fails and tells the agent to change it from the parent chat. Turns in the parent chat do not read a thread's notes.
+
+A thread keeps the allowlist entry and settings it already has; only the values it never set come from the parent chat. On other platforms, each thread has its own allowlist and settings.
+
 ## Command reference
 
 "Members" means members of an allowlisted chat. An operator item in backticks, such as `/model`, is the grant the operator needs; see [Grant items](#grant-items).

@@ -99,7 +99,7 @@ export interface AdminChat extends ChatRef {
   threadId: string | null;
   title: string | null;
   /** Group trigger mode: `always`, `off`, or absent for mention mode. */
-  triggerMode?: 'always' | 'off' | null;
+  triggerMode?: 'always' | 'mention' | 'off' | null;
 }
 
 export interface AdminModelGap {

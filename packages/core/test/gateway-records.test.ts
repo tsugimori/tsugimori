@@ -211,7 +211,11 @@ test(
       }),
     );
     await until(t, () => f.platform.reactions.length === 1);
-    const original = { chatId: chat.chatId, messageId: 'original' };
+    const original = {
+      chatId: chat.chatId,
+      messageId: 'original',
+      threadId: topic.threadId,
+    };
     assert.deepEqual(f.platform.reactions, [
       { ...original, status: 'pending' },
     ]);

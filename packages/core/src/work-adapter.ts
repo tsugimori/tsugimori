@@ -625,6 +625,7 @@ export class WorkAdapter implements PlatformAdapter {
     const relayed = {
       ...feedback,
       chatId: address.chatId,
+      threadId: address.threadId,
       messageId: origin.origin.messageId,
     };
     // The origin chat records the messages the feedback sent.
@@ -644,14 +645,18 @@ export class WorkAdapter implements PlatformAdapter {
   }
 
   async setStatusReaction(
-    message: Pick<InboundMessage, 'chatId' | 'messageId'>,
+    message: Pick<InboundMessage, 'chatId' | 'messageId' | 'threadId'>,
     reaction: StatusReaction,
     signal: AbortSignal,
   ) {
     const origin = this.#origin(message);
     if (!origin?.adapter.setStatusReaction) return;
     await origin.adapter.setStatusReaction(
-      { chatId: origin.address.chatId, messageId: origin.origin.messageId },
+      {
+        chatId: origin.address.chatId,
+        threadId: origin.address.threadId,
+        messageId: origin.origin.messageId,
+      },
       reaction,
       signal,
     );

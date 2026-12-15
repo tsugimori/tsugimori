@@ -322,9 +322,13 @@ interface Dependencies {
   now(): number;
   /** Detects chat memory that another running task changed before a write. */
   parallelWrites?: Pick<ParallelWrites, 'check' | 'saw'>;
+  /** The parent chat whose notes a thread reads but cannot change. */
+  parentChat?(chat: ChatRef): ChatRef | undefined;
   /** Removes configured secrets from logged errors. */
   redact(text: string): string;
   store: Store;
+  /** The threads that read a chat's notes as their parent chat's. */
+  threads?(chat: ChatRef): readonly ChatRef[];
   /** The workspace time zone, which decides when a dated bullet expires. */
   timezone(): string;
   workspace: string;
@@ -341,7 +345,10 @@ const memoryFilePrefix = 'Memory file ';
 
 /** Tells the agent how memory blocks of a continued session relate. */
 export const memoryGuidance =
-  'Global notes and Chat memory blocks each hold the complete notes of one scope: global, the chat, or one person. A continued conversation sends a scope again only after it changes, and the latest block of a scope replaces every earlier one.';
+  "Global notes and Chat memory blocks each hold the complete notes of one scope: global, the chat, the parent chat of a thread, or one person. A thread reads its parent chat's notes (scope parent-chat) but cannot change them; memory tools in a thread change the thread's own notes, and the parent chat's notes are changed from the parent chat. A continued conversation sends a scope again only after it changes, and the latest block of a scope replaces every earlier one.";
+
+const parentMemoryFailure =
+  'That bullet is in the parent chat’s memory, which this thread reads but cannot change. Tell the user to change it from the parent chat.';
 
 /** The person whose entries a recorded memory context block holds, if any. */
 export function memoryPerson(content: string) {
@@ -363,7 +370,8 @@ export function memoryScope(content: string) {
       scope?: unknown;
       userId?: unknown;
     };
-    if (entry.scope === 'chat') return 'chat';
+    if (entry.scope === 'chat' || entry.scope === 'parent-chat')
+      return entry.scope;
     return entry.scope === 'person' && typeof entry.userId === 'string'
       ? `person:${entry.userId}`
       : undefined;
@@ -635,6 +643,11 @@ export class Memory {
           : undefined;
       }),
     );
+    const parent =
+      chat && (await this.#parentNotes(chat).catch(skipped('parent-chat', [])));
+    const parentContent = this.#render(parent ?? []);
+    if (parentContent && Buffer.byteLength(parentContent) <= chatBytes)
+      entries.push({ scope: 'parent-chat', content: parentContent });
     for (const entry of entries)
       if (entry)
         blocks.push({
@@ -644,6 +657,13 @@ export class Memory {
           content: `${chatMemoryPrefix}${JSON.stringify(entry)}`,
         });
     return blocks;
+  }
+
+  /** The current notes of a thread's parent chat, which the thread reads but cannot change. */
+  async #parentNotes(chat: ChatRef): Promise<readonly MemoryEntry[]> {
+    const parent = this.#deps.parentChat?.(chat);
+    const workdir = parent && (await this.#chatDirectory(parent));
+    return workdir ? ((await this.#load(workdir))?.entries ?? []) : [];
   }
 
   tools(turn?: Turn): ToolDefinition[] {
@@ -911,6 +931,23 @@ export class Memory {
       const previous = file?.entries ?? [];
       const next = [...previous];
       const matches = args.drop ?? [];
+      // A bullet of the parent chat's notes is the parent chat's to change.
+      const unmatched = [
+        ...(args.match === undefined ? [] : [args.match]),
+        ...matches,
+      ].filter(
+        (match) =>
+          !previous.some(({ line }) => line === match || untag(line) === match),
+      );
+      if (!global && userId === undefined && unmatched.length) {
+        const parent = await this.#parentNotes(record);
+        if (
+          unmatched.some((match) =>
+            parent.some(({ line }) => line === match || untag(line) === match),
+          )
+        )
+          throw new ToolFailure(parentMemoryFailure);
+      }
       const removed =
         operation === 'delete'
           ? new Set(
@@ -976,6 +1013,14 @@ export class Memory {
           if (!global || (chat.incognitoId === null && !chat.migratedToChatId))
             this.#deps.invalidate(chat);
         }
+      // Threads that read these notes as their parent chat's start anew too.
+      if (
+        !global &&
+        userId === undefined &&
+        previous.some(({ line }) => !lines.has(line))
+      )
+        for (const thread of this.#deps.threads?.(record) ?? [])
+          this.#deps.invalidate(thread);
       if (changed && !global)
         await recordWorkspace(workdir, source.userId, relative, {
           chat: { adapterId: record.adapterId, chatId: record.chatId },
@@ -1276,7 +1321,9 @@ export class Memory {
                   ({ incognitoId, migratedToChatId }) =>
                     incognitoId === null && !migratedToChatId,
                 )
-            : [file.chat])
+            : file.scope === 'chat'
+              ? [file.chat, ...(this.#deps.threads?.(file.chat) ?? [])]
+              : [file.chat])
             this.#deps.invalidate(chat);
         if (file.scope !== 'global')
           await recordWorkspace(file.workdir, 'tsugimori', relative, {

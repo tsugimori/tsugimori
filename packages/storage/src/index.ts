@@ -37,7 +37,7 @@ export interface ChatRecord extends ChatRef {
   agentId: string | null;
   allowlisted: boolean;
   /** `/dev on`: turns list open tickets and file messages into them. */
-  devMode?: boolean;
+  devMode?: boolean | null;
   incognitoId: number | null;
   kind: 'dm' | 'group' | 'supergroup';
   memoryEnabled?: boolean | null;
@@ -52,11 +52,11 @@ export interface ChatRecord extends ChatRef {
   sessionAgentId?: string | null;
   thinking: string | null;
   title: string | null;
-  /** Group trigger mode. `null` means mention mode. */
+  /** Group trigger mode. `null` means unset: mention mode, or the parent chat's mode for a thread that follows it. */
   triggerMode?: TriggerMode | null;
 }
 
-export type TriggerMode = 'always' | 'off';
+export type TriggerMode = 'always' | 'mention' | 'off';
 
 export type ChatRoute = Partial<
   Pick<ChatRecord, 'agentId' | 'model' | 'serviceTier' | 'thinking'>
