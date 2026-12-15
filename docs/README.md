@@ -24,5 +24,5 @@ These guides cover topics that span several packages and plugins. Each package a
 - **Running a group chat**: [Chat commands](chat-commands.md), especially [Operators and grants](chat-commands.md#operators-and-grants).
 - **Shaping the agent's behavior**: [Memory and context](memory-and-context.md).
 - **Tracking development and operations work**: [Tickets](tickets.md).
-- **Adding a platform or agent**: the plugin's README, for example [Telegram](../plugins/platform-telegram/README.md) or [Codex](../plugins/agent-codex/README.md).
+- **Adding a platform or agent**: the plugin's README, for example [Telegram](../plugins/platform-telegram/README.md), [Discord](../plugins/platform-discord/README.md) or [Codex](../plugins/agent-codex/README.md).
 - **Writing a plugin**: [Plugin SDK](../packages/plugin-sdk/README.md) and [Contributing](../CONTRIBUTING.md).

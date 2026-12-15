@@ -227,6 +227,27 @@
             "if": {
               "properties": {
                 "kind": {
+                  "const": "discord"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "required": ["tokenEnv"]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
                   "const": "teams-personal"
                 }
               }

@@ -90,6 +90,7 @@ export function platformName(kind: string) {
     telegram: 'Telegram',
     line: 'LINE',
     'teams-personal': 'Teams',
+    discord: 'Discord',
   };
   return names[kind] ?? kind;
 }

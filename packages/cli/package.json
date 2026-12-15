@@ -19,6 +19,7 @@
     "@tsugimori/runner": "workspace:*",
     "@tsugimori/storage-sqlite": "workspace:*",
     "@tsugimori/auth": "workspace:*",
+    "@tsugimori/platform-discord": "workspace:*",
     "@tsugimori/platform-line": "workspace:*",
     "@tsugimori/platform-teams-personal": "workspace:*",
     "@tsugimori/platform-telegram": "workspace:*",
