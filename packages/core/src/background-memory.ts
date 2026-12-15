@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
+import type { ChatSettings } from './chat-settings.ts';
 import type { HookRunner, Logger } from './hooks.ts';
 import type { Memory, MemoryPass, MemoryPassFile } from './memory.ts';
 import type { Runtime } from './runtime.ts';
@@ -46,6 +47,7 @@ export function spoken(chat: ChatRef, row: MemoryMessage) {
 interface Dependencies {
   auth: Pick<Auth, 'isAllowlisted' | 'isOwner'>;
   canStart(): boolean;
+  chatSettings: Pick<ChatSettings, 'inherit'>;
   hooks: HookRunner;
   log: Logger;
   memory: Memory;
@@ -107,7 +109,7 @@ export class BackgroundMemory {
 
   #eligible(chat: ChatRecord) {
     return (
-      chat.memoryEnabled !== false &&
+      this.#deps.chatSettings.inherit(chat, chat).memoryEnabled !== false &&
       chat.incognitoId == null &&
       !chat.migratedToChatId &&
       this.#deps.auth.isAllowlisted(chat)

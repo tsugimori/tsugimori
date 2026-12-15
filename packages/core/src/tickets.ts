@@ -41,6 +41,7 @@ import {
 } from '@tsugimori/plugin-sdk';
 import { isWorkChat, parseMirrorId, workAdapterId } from '@tsugimori/storage';
 
+import type { ChatSettings } from './chat-settings.ts';
 import type {
   DecisionFinding,
   DecisionReviewInput,
@@ -361,6 +362,7 @@ export interface TicketDependencies {
   /** Every running platform adapter. */
   adapters(): readonly PlatformAdapter[];
   auth: Auth;
+  chatSettings: Pick<ChatSettings, 'get'>;
   config(): Config;
   /** Keeps running turns of a chat from saving a session that missed older messages. */
   invalidateSessions?(chat: ChatRef): void;
@@ -758,7 +760,7 @@ export class Tickets {
     const target = isWorkChat(chat) ? this.originChat(chat) : chat;
     return (
       target !== undefined &&
-      store.getChat(store.resolveChat(target))?.devMode === true
+      this.#deps.chatSettings.get(store.resolveChat(target))?.devMode === true
     );
   }
 

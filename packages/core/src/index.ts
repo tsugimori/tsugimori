@@ -140,6 +140,7 @@ import {
   systemCommandItem,
 } from './chat-commands.ts';
 import { ChatRemoval } from './chat-removal.ts';
+import { ChatSettings } from './chat-settings.ts';
 import { ChatSetup } from './chat-setup.ts';
 import { EnvironmentChecks, failureText } from './checks.ts';
 import { CommandMenus } from './command-menus.ts';
@@ -432,6 +433,7 @@ export class Gateway {
   readonly #routes: RouteTunnels;
   readonly #hooks: HookRunner;
   readonly #auth: Auth;
+  readonly #chatSettings: ChatSettings;
   readonly #operators: Operators;
   readonly #outbound: Outbound;
   readonly #pushApprovals: PushApprovals;
@@ -564,6 +566,8 @@ export class Gateway {
         store.clearSession(chat);
         this.#tasks.invalidateSession(chat);
       },
+      parentChat: (chat) => this.#chatSettings.parent(chat),
+      threads: (chat) => this.#chatSettings.threads(chat),
     });
     this.admin = adminReader({
       store,
@@ -727,6 +731,11 @@ export class Gateway {
           );
       },
     });
+    this.#chatSettings = new ChatSettings({
+      store,
+      followsParent: (id) =>
+        this.#runtime.getAdapter(id)?.capabilities.threadsFollowParent === true,
+    });
     this.#auth = new Auth({
       store,
       // The gateway owner owns ticket work chats.
@@ -743,6 +752,7 @@ export class Gateway {
         chat: (chat) => this.#tickets.originChat(chat),
         principal: (principal) => this.#tickets.originPrincipal(principal),
       },
+      parentChat: (chat) => this.#chatSettings.parent(chat),
     });
     this.#pushApprovals = new PushApprovals({
       auth: this.#auth,
@@ -999,6 +1009,7 @@ export class Gateway {
       trace: this.#trace,
     });
     this.#tickets = new Tickets({
+      chatSettings: this.#chatSettings,
       adapter: (id) =>
         id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
       adapters: () =>
@@ -1401,7 +1412,7 @@ export class Gateway {
         }),
       mentionSyntax: (id) => this.#runtime.mentionSyntax(id),
       model: (chat) => {
-        const current = store.getChat(chat);
+        const current = this.#chatSettings.get(chat);
         const settings = store.getWorkspaceSettings(chat)?.agent;
         const agentId = current?.agentId ?? settings?.id;
         const selected =
@@ -1449,6 +1460,7 @@ export class Gateway {
       maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
     });
     this.#tasks = new Tasks({
+      chatSettings: this.#chatSettings,
       approvalWithdrawn: (id, replaced) =>
         void this.#closeWithdrawnApproval(id, replaced),
       revision: updates?.connection.hello.sha ?? '',
@@ -1805,6 +1817,7 @@ export class Gateway {
       ],
     });
     this.#backgroundMemory = new BackgroundMemory({
+      chatSettings: this.#chatSettings,
       revision: updates?.connection.hello.sha ?? '',
       auth: this.#auth,
       canStart: () => !this.#updatesBlocked(),
@@ -4066,7 +4079,8 @@ export class Gateway {
     const getTriggerMode = () =>
       event.chatKind === 'dm'
         ? null
-        : (store.getChat(store.resolveChat(chat))?.triggerMode ?? null);
+        : (this.#chatSettings.get(store.resolveChat(chat))?.triggerMode ??
+          null);
     const triggerMode = getTriggerMode();
     const { triggered, reason } =
       (event.chatKind === 'dm' || triggerMode === 'always') &&
@@ -4498,6 +4512,7 @@ export class Gateway {
       await this.#outbound
         .respondToApproval(adapter, {
           chatId: event.chatId,
+          ...(event.threadId !== undefined && { threadId: event.threadId }),
           messageId: event.messageId,
           queryId: event.queryId,
           notice,
@@ -4971,7 +4986,7 @@ export class Gateway {
         owner: false,
         reason: 'manual',
         triggered: true,
-        triggerMode: origin.triggerMode,
+        triggerMode: this.#chatSettings.inherit(chat, origin).triggerMode,
         incognitoThreadId: messageIncognitoThreadId(stored),
         ownerStarted: true,
         recordDecision: (reason, triggered, messageSeq, id) => {
@@ -6913,6 +6928,7 @@ export class Gateway {
       await this.#trace.span('approval.feedback', { ...chat }, () =>
         this.#outbound.respondToApproval(adapter, {
           ...feedback,
+          ...(threadId !== undefined && { threadId }),
           ...approvalDecisionText(locale, feedback.decision),
           ...(decisionText && { notice: decisionText, decisionText }),
           ...(ownerRequired && { notice: m.ownerRequired }),
@@ -8128,7 +8144,7 @@ export class Gateway {
           await send(m.memory[args]);
         } else if (args) await send(m.memory.usage);
         else {
-          const enabled = store.getChat(target)?.memoryEnabled;
+          const enabled = this.#chatSettings.get(target)?.memoryEnabled;
           await send(
             m.memory[enabled == null ? 'default' : enabled ? 'on' : 'off'],
             isCurrentAuthorized()
@@ -8147,12 +8163,14 @@ export class Gateway {
         const target = store.resolveChat(chat);
         const mode = triggerModes.find((value) => value === args);
         if (mode) {
-          store.setTriggerMode(target, mode === 'mention' ? null : mode);
+          store.setTriggerMode(target, mode);
           await send(m.trigger[mode]);
         } else if (args) await send(m.trigger.usage);
         else
           await send(
-            m.trigger.current[store.getChat(target)?.triggerMode ?? 'mention'],
+            m.trigger.current[
+              this.#chatSettings.get(target)?.triggerMode ?? 'mention'
+            ],
             triggerModes.map((value) => ({ label: value, value })),
           );
         break;
@@ -8494,7 +8512,7 @@ export class Gateway {
         } else if (args) await send(m.usage);
         else
           await send(
-            m[store.getChat(target)?.devMode ? 'on' : 'off'],
+            m[this.#chatSettings.get(target)?.devMode ? 'on' : 'off'],
             commandChoices(['on', 'off']),
             m.usage,
           );

@@ -4404,11 +4404,11 @@ test('/dev switches the chat mode, shows it without an argument, and is owner-on
   assert.equal(f.store.getChat(chat)?.devMode, true);
   assert.equal((await f.command('/dev')).text, m.on);
   // The mode is per chat.
-  assert.equal(f.store.getChat(groupChat)?.devMode, false);
+  assert.equal(f.store.getChat(groupChat)?.devMode, null);
   // A member cannot switch it.
   await f.platform.emit(inbound('g-dev', '/dev on', group()));
   await f.settled();
-  assert.equal(f.store.getChat(groupChat)?.devMode, false);
+  assert.equal(f.store.getChat(groupChat)?.devMode, null);
   assert.equal((await f.command('/dev off')).text, m.off);
   assert.equal(f.store.getChat(chat)?.devMode, false);
   // /help lists it.

@@ -99,7 +99,7 @@ export const chats = sqliteTable(
     triggerMode: text('trigger_mode').$type<TriggerMode>(),
     parallelLimit: integer('parallel_limit'),
     memoryEnabled: integer('memory_enabled', { mode: 'boolean' }),
-    devMode: integer('dev_mode', { mode: 'boolean' }).notNull().default(false),
+    devMode: integer('dev_mode', { mode: 'boolean' }),
     memoryThroughSeq: integer('memory_through_seq'),
     memoryForgetThrough: text('memory_forget_through', { mode: 'json' }).$type<
       Record<string, number>

@@ -32,6 +32,8 @@ interface AuthDependencies {
     chat(chat: ChatRef): ChatRef | undefined;
     principal(principal: PrincipalRef): PrincipalRef | undefined;
   };
+  /** The parent chat whose allowlist also applies to a thread, when the platform declares that threads follow it. */
+  parentChat?(chat: ChatRef): ChatRef | undefined;
   store: Store;
 }
 
@@ -128,14 +130,17 @@ export class Auth {
   readonly #configuredOwners: NonNullable<AuthDependencies['configuredOwners']>;
   readonly #now: () => number;
   readonly #origin: AuthDependencies['origin'];
+  readonly #parentChat: AuthDependencies['parentChat'];
 
   constructor({
     store,
     configuredOwners = () => undefined,
     now = Date.now,
     origin,
+    parentChat,
   }: AuthDependencies) {
     this.#origin = origin;
+    this.#parentChat = parentChat;
     this.#store = store;
     this.#configuredOwners = configuredOwners;
     this.#now = now;
@@ -165,9 +170,15 @@ export class Auth {
     return this.owners(adapterId).includes(userId);
   }
 
+  /** A thread that follows its parent chat is allowed when it or the parent chat is allowlisted. */
   isAllowlisted(chat: ChatRef) {
     chat = this.#origin?.chat(chat) ?? chat;
-    return this.#store.getChat(chat)?.allowlisted ?? false;
+    if (this.#store.getChat(chat)?.allowlisted) return true;
+    const parent = this.#parentChat?.(chat);
+    return (
+      parent !== undefined &&
+      (this.#store.getChat(parent)?.allowlisted ?? false)
+    );
   }
 
   createPairingCode(adapterId: string) {

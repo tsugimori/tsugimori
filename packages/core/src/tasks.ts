@@ -70,6 +70,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FullContentLocation } from './approval-messages.ts';
 import type { ApprovalReview } from './approval-review.ts';
 import type { QuotedAttachmentSources } from './attachments.ts';
+import type { ChatSettings } from './chat-settings.ts';
 import type { ContentWriteOutcome } from './content-write.ts';
 import type { Executions, SandboxRequest } from './executions.ts';
 import type { HookRunner, Logger } from './hooks.ts';
@@ -206,6 +207,7 @@ interface TaskDependencies {
   backend(): SandboxBackend | undefined;
   canCompact(chat: ChatRef, userId: string): boolean;
   canManageMemory(chat: ChatRef, userId: string): boolean;
+  chatSettings: ChatSettings;
   /** How long the classifier may take; tests shorten it. */
   classifierTimeoutMs?: number;
   context: ContextAssembler;
@@ -584,7 +586,9 @@ export class Tasks {
     }
     const running = this.#chats.get(chatKey(chat))?.running ?? [];
     return {
-      limit: store.getChat(chat)?.parallelLimit ?? defaultParallelLimit,
+      limit:
+        this.#deps.chatSettings.get(chat)?.parallelLimit ??
+        defaultParallelLimit,
       running: activeWork(running).length,
     };
   }
@@ -674,6 +678,8 @@ export class Tasks {
     // A ticket work chat uses the agent settings of its origin chat.
     const origin = this.#deps.platformOf?.(chat)?.chat;
     if (origin) current = store.getChat(origin);
+    if (current)
+      current = this.#deps.chatSettings.inherit(origin ?? chat, current);
     const settings = store.getWorkspaceSettings(origin ?? chat)?.agent;
     const agentId = current?.agentId ?? settings?.id;
     const configuredId = agentId ?? runtime.config.defaultAgent;
@@ -2400,7 +2406,7 @@ export class Tasks {
       });
       const current = store.getChat(chat);
       work.incognitoId = incognitoThreadId ?? current?.incognitoId ?? undefined;
-      const allowlisted = current?.allowlisted ?? false;
+      const allowlisted = auth.isAllowlisted(chat);
       // A turn the owner started from the console needs no trigger rights.
       if (
         !input.ownerStarted &&
@@ -4011,7 +4017,7 @@ export class Tasks {
       .span('context.assembled', attrs, async () => {
         const triggerMode =
           input.triggerMode === undefined
-            ? store.getChat(chat)?.triggerMode
+            ? this.#deps.chatSettings.get(chat)?.triggerMode
             : input.triggerMode;
         // A ticket work chat follows its origin chat's rules and skills, and
         // the platform it replies on.
@@ -4070,7 +4076,8 @@ export class Tasks {
         // changes the instructions once, while every turn in one mode shares it.
         if (incognitoId === undefined) {
           const work = ticketOfWorkChat(chat) !== undefined;
-          const dev = !work && store.getChat(chat)?.devMode === true;
+          const dev =
+            !work && this.#deps.chatSettings.get(chat)?.devMode === true;
           guidance.push({
             kind: 'system',
             name: work ? 'ticket-work' : dev ? 'tickets-dev' : 'tickets',

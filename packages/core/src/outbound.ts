@@ -418,7 +418,13 @@ export class Outbound {
             const signal = AbortSignal.timeout(5_000);
             await untilAborted(signal, () =>
               setReaction(
-                { chatId: address.chatId, messageId: sourceMessageId },
+                {
+                  chatId: address.chatId,
+                  messageId: sourceMessageId,
+                  ...(address.threadId !== undefined && {
+                    threadId: address.threadId,
+                  }),
+                },
                 reaction,
                 signal,
               ),

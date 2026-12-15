@@ -413,6 +413,7 @@ export class ChatChoices {
       const shown = await this.#deps.trace.span('choice.feedback', attrs, () =>
         this.#deps.outbound.respondToApproval(adapter, {
           chatId,
+          ...(threadId !== undefined && { threadId }),
           messageId,
           ...feedback,
         }),

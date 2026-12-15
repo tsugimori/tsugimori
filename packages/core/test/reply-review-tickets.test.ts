@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import type { Logger } from '../src/hooks.ts';
 import type { TicketDependencies } from '../src/tickets.ts';
 
+import { ChatSettings } from '../src/chat-settings.ts';
 import { taskTickets, Tickets } from '../src/tickets.ts';
 
 const dm: ChatRef = { adapterId: 'tg', chatId: 'owner-dm' };
@@ -29,6 +30,7 @@ function setup(t: TestContext, replyReview?: Config['replyReview']) {
   store.ensureChat({ ...other, kind: 'group', title: 'Other' }, true);
   const config = { locale: 'en', timezone: 'UTC', replyReview } as Config;
   const tickets = new Tickets({
+    chatSettings: new ChatSettings({ store, followsParent: () => false }),
     adapter: () => undefined,
     adapters: () => [],
     auth: {
