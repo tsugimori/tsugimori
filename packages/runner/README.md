@@ -351,7 +351,14 @@ Artifacts need a claude.ai account login. With a setup token or API key the lead
 
 ## Claude login
 
-On the gateway host the runner shares the gateway's own Claude login. Elsewhere a job needs a stored setup token, API
+On the gateway host the runner follows the gateway's Claude login: for each new job it reads the gateway's
+`claude-sdk` agent whose Claude home it shares (`apiKeyEnv`, `tokenEnv` and `workspaceId` in `tsugimori.json`, the
+values from that agent's `credentials.json`) and passes an API key or setup token as below; with neither it keeps the
+shared login file. Its own `token` or `api-key` login overrides the gateway's, `/setup login <runner> gateway`
+(`login.start` with `method: 'gateway'`) deletes it again, and a browser `login` is refused with `login_shared`. It
+reports the login it uses as `auth` in its agents' state and in each job's `job.accepted` event, and logs
+`runner.job_login`: the source (`gateway` or `runner`), the type, the `sk-ant-xxx` prefix of a key and the workspace
+ID, never the key. Elsewhere a job needs a stored setup token, API
 key or `claude auth login` credentials (kept in the `/root` volume or, with `host`, the user's Claude config). When a
 runner without a login connects or holds a job for it, the gateway starts a login once and sends the link or the
 question to the owner's DM; `/setup login <runner> [login|token|api-key]` starts one by hand, for example after a

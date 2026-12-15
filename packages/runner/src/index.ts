@@ -36,7 +36,8 @@ import { containerPaths } from './backends.ts';
 import {
   claudeSecretEnv,
   claudeStatus,
-  readClaudeSecrets,
+  gatewayClaudeHomes,
+  jobClaudeLogin,
 } from './claude-auth.ts';
 import { readHostIdentity } from './commit-identity.ts';
 import {
@@ -69,6 +70,7 @@ import {
   stablePath,
 } from './update.ts';
 
+export { gatewayClaudeHomes } from './claude-auth.ts';
 export { RunnerLoop } from './loop.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -145,26 +147,6 @@ export async function exchangeCode(
       request.end(payload);
     },
   );
-}
-
-/** Claude homes of the gateway's `claude-sdk` agents, from `tsugimori.json`. */
-export async function gatewayClaudeHomes(workspace: string) {
-  const config = JSON.parse(
-    await readFile(join(workspace, 'tsugimori.json'), 'utf8'),
-  ) as {
-    agents?: { id: string; kind: string; options?: { claudeHome?: unknown } }[];
-  };
-  return (config.agents ?? [])
-    .filter((agent) => agent.kind === 'claude-sdk')
-    .map((agent) => ({
-      id: agent.id,
-      home: resolve(
-        workspace,
-        typeof agent.options?.claudeHome === 'string'
-          ? agent.options.claudeHome
-          : join('agents', agent.id, 'home'),
-      ),
-    }));
 }
 
 /** The host journal directory, persistent first, then volatile. */
@@ -730,27 +712,28 @@ async function runLoop(
   }
   const agentStatus = () =>
     claudeStatus(backend, paths, {
-      ...(config.local && {
-        sharedHome: resolve(config.local.workspace, config.local.claudeHome),
-      }),
-    });
-  // The gateway-host runner shares the gateway's own Claude login.
-  const login = shared
-    ? undefined
-    : new ClaudeLogin({
-        agentStatus,
-        backend,
-        log: (level, event, fields) =>
-          logLine(
-            redactor.redact,
-            level,
-            event,
-            fields as Record<string, unknown>,
-          ),
-        model: config.agent.model,
-        paths,
-        secret: (value) => redactor.add(value),
+      ...(config.local && { local: config.local }),
+    }).catch((error: unknown) => {
+      // An unreadable gateway config or credential file: jobs cannot tell
+      // which login to use, so none is reported; a job dispatched meanwhile
+      // fails with the same error.
+      logLine(redactor.redact, 'error', 'runner.login_status_failed', {
+        detail: errorDetail(error),
       });
+      return { login: 'missing' as const };
+    });
+  // The gateway-host runner follows the gateway's Claude login unless it has
+  // its own API key or setup token; it never runs a browser login of its own,
+  // which would replace the gateway's shared login file.
+  const login = new ClaudeLogin({
+    agentStatus,
+    backend,
+    log: (level, event, fields) =>
+      logLine(redactor.redact, level, event, fields as Record<string, unknown>),
+    model: config.agent.model,
+    paths,
+    secret: (value) => redactor.add(value),
+  });
   const updater = new RunnerUpdater({
     app: await installedApp(here),
     local: shared,
@@ -765,11 +748,16 @@ async function runLoop(
     production ? 'connect-proxy.js' : 'connect-proxy.ts',
   );
   const proxied = Boolean(proxy.https ?? proxy.http);
-  const jobEnv = async () => {
-    const secrets = claudeSecretEnv(await readClaudeSecrets(paths));
+  const jobSetup = async () => {
+    const login = await jobClaudeLogin(paths, config.local);
+    const secrets = claudeSecretEnv(login.secrets);
     redactor.add(...Object.values(secrets));
-    return { ...env, ...secrets };
+    return {
+      env: { ...env, ...secrets },
+      ...(login.auth && { login: login.auth }),
+    };
   };
+  const jobEnv = async () => (await jobSetup()).env;
   const checkLoggedInTools = async () => {
     const values = await jobEnv();
     return loggedInTools(tools, (script) =>
@@ -798,6 +786,7 @@ async function runLoop(
     onUpdate: (update) => updater.update(update),
     onWelcome: () => updater.welcomed(),
     jobEnv,
+    jobSetup,
     loggedInTools: checkLoggedInTools,
     // The lead fetches and pushes itself with the work key; in a container
     // the key and the proxy helper are mounted at these paths.
@@ -826,7 +815,7 @@ async function runLoop(
     version: await packageVersion(),
     ...(claudeConfigDir && { claudeConfigDir }),
     ...(gatewayHost && { gatewayHost }),
-    ...(login && { login }),
+    login,
     ...(ghLogin && { ghLogin }),
   });
   const cleanup = runnerCleanupCommands(

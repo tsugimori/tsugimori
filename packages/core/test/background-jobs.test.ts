@@ -1279,6 +1279,80 @@ test('/jobs lists runner jobs with their reasons first and /status shows runners
   assert.match(plain(), /There is no runner\W+nope/u);
 });
 
+test('/runner shows which Claude login a gateway-host runner follows, with the key kind and workspace but never the key', async (t) => {
+  const f = await jobsFixture(t);
+  const plain = () => f.lastText()!.replace(/\\(.)/gu, '$1');
+  const save = (id: string, auth: Record<string, unknown> | undefined) =>
+    f.store.saveRunner({
+      id,
+      tokenHash: 'hash',
+      pairingDigest: null,
+      pairingExpiresAt: null,
+      local: true,
+      createdByAdapterId: chat.adapterId,
+      createdByUserId: 'owner',
+      setupChat: null,
+      createdAt: Date.now(),
+      pairedAt: Date.now(),
+      lastConnectedAt: Date.parse('2026-12-01T08:00:00Z'),
+      lastSeenAt: Date.parse('2026-12-01T09:00:00Z'),
+      sha: '0123456789abcdef',
+      protocol: 1,
+      capabilities: {
+        agents: [
+          {
+            kind: 'claude',
+            login: auth?.source === 'runner' ? 'ok' : 'shared',
+            ...(auth && { auth }),
+          },
+        ],
+        arch: 'x64',
+        backend: 'host',
+        backendErrors: [],
+        git: { email: 'bot@example.com', name: 'Bot' },
+        hostname: 'here',
+        maxJobs: 1,
+        os: 'linux',
+        proxy: { https: false },
+        sshPublicKey: 'ssh-ed25519 AAAA here',
+        tools: [],
+        loggedInTools: [],
+      },
+    });
+  save('here', { source: 'gateway', type: 'api-key', prefix: 'sk-ant-api' });
+  await f.ask('auth-list', '/runner list');
+  assert.match(
+    plain(),
+    /Claude login follows the gateway: `sk-ant-api` · tools none/u,
+  );
+  await f.ask('auth-show', '/runner show here');
+  assert.match(
+    plain(),
+    /Claude shared · Claude login follows the gateway: `sk-ant-api` · tools none/u,
+  );
+  save('here', {
+    source: 'runner',
+    type: 'api-key',
+    prefix: 'sk-ant-usr',
+    workspaceId: 'wrkspc_abc01',
+  });
+  await f.ask('auth-own', '/runner show here');
+  assert.match(
+    plain(),
+    /Claude ok · Claude login is the runner's own: `sk-ant-usr`, workspace `wrkspc_abc01`/u,
+  );
+  save('here', { source: 'gateway', type: 'token' });
+  await f.ask('auth-token', '/runner show here');
+  assert.match(plain(), /Claude login follows the gateway: `setup-token`/u);
+  save('here', { source: 'gateway', type: 'subscription' });
+  await f.ask('auth-subscription', '/runner show here');
+  assert.match(plain(), /Claude login follows the gateway: subscription/u);
+  // A runner that reports no login source (any remote runner) shows none.
+  save('here', undefined);
+  await f.ask('auth-none', '/runner show here');
+  assert.doesNotMatch(plain(), /Claude login/u);
+});
+
 test('/runner lists runners and shows one with its SSH key to the owner only', async (t) => {
   const f = await jobsFixture(t);
   // The fake platform escapes Markdown; compare the plain text.

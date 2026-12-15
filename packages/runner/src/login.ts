@@ -15,7 +15,11 @@ import type { Backend } from './backends.ts';
 import type { RunnerPaths } from './config.ts';
 import type { AgentStatus } from './loop.ts';
 
-import { readClaudeSecrets, writeClaudeSecrets } from './claude-auth.ts';
+import {
+  clearClaudeSecrets,
+  readClaudeSecrets,
+  writeClaudeSecrets,
+} from './claude-auth.ts';
 import { proxyAgent, proxySettings } from './proxy.ts';
 import { errorDetail } from './redact.ts';
 
@@ -123,6 +127,21 @@ export class ClaudeLogin {
       throw new LoginError('no_login', 'No login is waiting for this code');
     this.#deps.secret(code.trim());
     pending.resolve(code.trim());
+  }
+
+  /**
+   * Removes the runner's own API key or setup token, so a gateway-host
+   * runner's jobs follow the gateway's login again (`/setup login <runner>
+   * gateway`).
+   */
+  async clear() {
+    if (this.#running)
+      throw new LoginError(
+        'login_running',
+        'A Claude login is already running',
+      );
+    await clearClaudeSecrets(this.#deps.paths);
+    this.#deps.log('info', 'runner.login_cleared', { source: 'gateway' });
   }
 
   /** Resolves once the login ends; the result goes to the gateway. */

@@ -254,9 +254,25 @@ export interface RunnerError {
   message: string;
 }
 
+/**
+ * The Claude login a gateway-host runner's jobs use, without the secret:
+ * `source` is the gateway's `claude-sdk` agent login or the runner's own
+ * (`/setup login <runner> api-key|token`), `type` an API key (with its
+ * `sk-ant-xxx` `prefix` and `workspaceId` when set), a setup token, or the
+ * shared browser login file (`subscription`).
+ */
+export interface RunnerClaudeAuth {
+  prefix?: string;
+  source: 'gateway' | 'runner';
+  type: 'api-key' | 'subscription' | 'token';
+  workspaceId?: string;
+}
+
 export interface RunnerCapabilities {
   agents: {
     account?: string;
+    /** Which login jobs use; reported by a gateway-host runner only. */
+    auth?: RunnerClaudeAuth;
     kind: 'claude';
     login: 'expired' | 'missing' | 'ok' | 'shared';
     /**
@@ -410,7 +426,11 @@ export interface RunnerJobResultMessage {
 
 /** Job events: stored in the runner's outbox until the gateway acknowledges them. */
 export type RunnerJobEvent = { jobId: string; seq: number } & (
-  | { type: 'job.accepted' }
+  | {
+      /** The Claude login the job runs with, on a gateway-host runner. */
+      login?: RunnerClaudeAuth;
+      type: 'job.accepted';
+    }
   | { reason: RunnerQueuedReason; type: 'job.queued' }
   | {
       baseSha: null | string;
@@ -697,7 +717,11 @@ export type GatewayMessage =
    * `gh auth login` waits on the runner, also one a lead started.
    */
   | {
-      method: 'api-key' | 'login' | 'token';
+      /**
+       * `gateway` clears a gateway-host runner's own Claude login, so its
+       * jobs follow the gateway's login again; answered with `done`.
+       */
+      method: 'api-key' | 'gateway' | 'login' | 'token';
       requestId: string;
       tool: RunnerLoginTool;
       type: 'login.start';

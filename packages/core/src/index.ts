@@ -5074,6 +5074,20 @@ export class Gateway {
                   ),
                 )
               : []),
+            // Which login a gateway-host runner's jobs use, in both views.
+            ...capabilities.agents.flatMap(({ auth }) =>
+              auth
+                ? [
+                    m.status.claudeAuth(
+                      auth.source,
+                      auth.type === 'api-key'
+                        ? setupCode(auth.prefix ?? 'sk-ant')
+                        : m.status.claudeKeyType[auth.type],
+                      auth.workspaceId,
+                    ),
+                  ]
+                : [],
+            ),
             m.status.tools(
               capabilities.tools
                 .map((tool) =>

@@ -908,6 +908,48 @@ test('reconnect reconciles keep, cancel and missing-on-runner; grace expiry inte
   assert.match(f.woken.at(-1)!.text, /arrived after interruption/);
 });
 
+test("a job's accepted event keeps the Claude login it runs with, without the key", async (t) => {
+  const f = await hubFixture(t);
+  const token = await f.register();
+  const runner = await f.connect(token);
+  runner.send({
+    type: 'capacity',
+    free: 1,
+    maxJobs: 1,
+    resources: { cpus: 2, diskFreeBytes: 1e10, memAvailableBytes: 1e10 },
+  });
+  const job = f.startJob();
+  await runner.next('job.dispatch');
+  runner.send({
+    type: 'job.accepted',
+    jobId: job.id,
+    seq: 1,
+    login: {
+      source: 'gateway',
+      type: 'api-key',
+      prefix: 'sk-ant-api',
+      workspaceId: 'wrkspc_abc01',
+    },
+  });
+  await f.until(() =>
+    f.store
+      .jobEvents(job.id, { kinds: ['state'] })
+      .some((event) => event.data?.login),
+  );
+  const [accepted] = f.store
+    .jobEvents(job.id, { kinds: ['state'] })
+    .filter((event) => event.data?.runner === 'job.accepted');
+  assert.deepEqual(accepted?.data, {
+    runner: 'job.accepted',
+    login: {
+      source: 'gateway',
+      type: 'api-key',
+      prefix: 'sk-ant-api',
+      workspaceId: 'wrkspc_abc01',
+    },
+  });
+});
+
 test('a queued job the runner no longer lists on reconnect is dispatched again', async (t) => {
   const f = await hubFixture(t);
   const token = await f.register();

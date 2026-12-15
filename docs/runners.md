@@ -537,7 +537,19 @@ offline runner is reported as offline and keeps its identity.
 
 ## Claude login
 
-The gateway-host runner shares the gateway's Claude login. Another machine needs its own: when it connects without a
+The gateway-host runner follows the gateway's Claude login. It reads the gateway's `claude-sdk` agent (the one whose
+Claude home it shares) for every new job: `apiKeyEnv`, `tokenEnv` and `workspaceId` from `tsugimori.json`, and their
+values from the agent's `credentials.json`. An API key goes to the job as `ANTHROPIC_API_KEY` (with the
+`anthropic-workspace-id` header when a workspace is set), a setup token as `CLAUDE_CODE_OAUTH_TOKEN`; with neither, jobs
+use the shared browser login file as before. A changed gateway login applies from the next job. The owner can give it a
+login of its own with `/setup login <runner> api-key` or `token`, which overrides the gateway's, and
+`/setup login <runner> gateway` removes that login so it follows the gateway again. It takes no browser login of its
+own, which would replace the gateway's login file. `/runner list` and `/runner show` name the login it uses: following
+the gateway or its own, the key kind (only the `sk-ant-xxx` part, `setup-token` or subscription) and the workspace ID
+when set; each job's accepted event in its history records the same, never the key. With an API key, Claude Design
+artifacts are not available to its jobs, as for any runner with a key.
+
+Another machine needs its own: when it connects without a
 login, or holds a job for one, the gateway starts a login once and sends the link (or the question for a token) to the
 owner's DM. The owner replies to that message with the code, setup token or API key; the reply is not kept in
 history. `/setup login <runner> [login|token|api-key]` starts a login by hand, for example after a failed one.

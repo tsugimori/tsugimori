@@ -1135,6 +1135,8 @@ export class RunnerHub {
           {
             runner: event.type,
             ...('reason' in event && { reason: event.reason }),
+            // The login a gateway-host runner job runs with, never the key.
+            ...('login' in event && event.login && { login: event.login }),
           },
           event.seq,
         );
@@ -1904,13 +1906,19 @@ export class RunnerHub {
     this.#deps.trace.record('runner.agents', {
       runnerId: connection.runnerId,
       logins: agents.map(({ login }) => login).join(','),
+      // Which login a gateway-host runner's jobs use; never the key.
+      auth: agents
+        .map(({ auth }) =>
+          auth ? `${auth.source}:${auth.prefix ?? auth.type}` : '',
+        )
+        .join(','),
     });
   }
 
   /** Asks the runner to start a login for its agent (`/setup login <runner>`). */
   async startLogin(
     runnerId: string,
-    method: 'api-key' | 'login' | 'token' = 'login',
+    method: 'api-key' | 'gateway' | 'login' | 'token' = 'login',
   ) {
     await this.request(runnerId, {
       type: 'login.start',
