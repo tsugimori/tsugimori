@@ -57,7 +57,7 @@
         "weeklyBudgetUsd": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "US dollars of review runs over the last 7 days at which reviews pause; they resume once the last 7 days fall below it. Checked only before each run, so the total can exceed it by up to one run."
+          "description": "US dollars of review runs over the last 7 days at which reviews pause; they resume once the last 7 days fall below it. Checked before each batch of replies, so the total can exceed it by up to one batch (20 replies or about 150,000 input tokens)."
         }
       }
     },

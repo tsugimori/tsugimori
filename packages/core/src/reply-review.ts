@@ -562,7 +562,7 @@ export class ReplyReviewer {
         return;
       }
       for (const batch of batches) {
-        if (!this.#withinBudget(settings, chat)) return;
+        if (!(await this.#withinBudget(settings, chat))) return;
         const agent = settings.agent
           ? runtime.getAgent(settings.agent)
           : runtime.defaultAgent();
@@ -615,17 +615,38 @@ export class ReplyReviewer {
   }
 
   /**
-   * Whether the last 7 days of review runs cost less than the weekly budget.
-   * It is checked only before a review task starts, so the 7-day total can
-   * exceed the budget by up to one run. When the cost reaches the budget, or
-   * cannot be computed, no review starts until a later check finds it below.
+   * Whether the last 7 days of review runs cost less than the weekly budget,
+   * checked before every batch, including the later batches of one trigger.
+   * A batch that has started runs to its end, so the 7-day total can exceed
+   * the budget by up to one batch (`replyReviewBatchReplies` replies or about
+   * `replyReviewBatchTokens` input tokens). When the cost reaches the budget,
+   * or cannot be computed, no batch starts until a later check finds it below;
+   * the replies not reviewed yet stay behind the cursor.
    */
-  #withinBudget(settings: NonNullable<Config['replyReview']>, chat: ChatRef) {
+  async #withinBudget(
+    settings: NonNullable<Config['replyReview']>,
+    chat: ChatRef,
+  ) {
     const budget = settings.weeklyBudgetUsd;
     if (budget === undefined) return true;
     const { log, now, store, tickets, trace } = this.#deps;
+    if (now() < this.#pausedUntil) return false;
+    // The usage of a batch that just ended may still wait in the tracer.
+    try {
+      await trace.flush();
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'review.usage_unavailable',
+        ...chat,
+        reason:
+          'The review spend could not be read, so no review starts until the next check',
+        error: describeError(error, this.#deps.toolDetails.redactor()),
+      });
+      this.#wakeAt(chat, quietMs);
+      return false;
+    }
     const time = now();
-    if (time < this.#pausedUntil) return false;
     const rows = store.reviewUsage(time - weekMs);
     const spent = reviewCostUsd(rows);
     if (spent !== undefined && spent < budget) {

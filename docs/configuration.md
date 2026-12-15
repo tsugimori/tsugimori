@@ -199,7 +199,7 @@ See [Automatic approval review](../plugins/exec-local-sandbox/README.md#automati
 
 ## Reply review
 
-A `replyReview` block turns on the background review of the agent's replies; without it nothing is reviewed. `agent` (default: the default agent) and `model` (default: that agent's default model) pick the reviewer, `ticket` names the ticket that collects gateway problems no reply ties to, and `weeklyBudgetUsd` pauses reviews once review runs cost that much over the last 7 days. It is checked only before each run, so the total can exceed it by up to one run. See [Reply review](reply-review.md).
+A `replyReview` block turns on the background review of the agent's replies; without it nothing is reviewed. `agent` (default: the default agent) and `model` (default: that agent's default model) pick the reviewer, `ticket` names the ticket that collects gateway problems no reply ties to, and `weeklyBudgetUsd` pauses reviews once review runs cost that much over the last 7 days. It is checked before each batch of replies, so the total can exceed it by up to one batch (20 replies or about 150,000 input tokens). See [Reply review](reply-review.md).
 
 ## Sandbox backend
 
