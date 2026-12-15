@@ -1055,3 +1055,53 @@ test('the guidance forbids quoting messages or mentioning events of any chat or 
   );
   assert.match(trusted.content, /ticket event or ticket title/u);
 });
+
+// A review once proposed adding to a research skill a premise rule whose examples were the reviewed
+// question's own kinds of fact, while AGENTS.md already had the general rule on the same topic.
+test('the guidance keeps case content out of rule text and rewrites the existing sentence on the topic', async (t) => {
+  const r = await setup(t);
+  await writeFile(
+    join(r.workspace, 'AGENTS.md'),
+    '# Agent\n\nEvery factual sentence needs evidence from this turn.\n',
+  );
+  await mkdir(join(r.workspace, 'skills', 'research'), { recursive: true });
+  await writeFile(
+    join(r.workspace, 'skills', 'research', 'SKILL.md'),
+    '# Research\n\nList only sources you opened.\n',
+  );
+  r.open(group);
+  await r.check(group);
+  r.turn(group);
+  r.advance(quietMs + 1);
+  await r.check(group);
+  const trusted = r.requests[0]!.context.find(
+    ({ trust }) => trust === 'trusted',
+  )!;
+  // Both files are offered, so the review can find the general sentence as well as the skill.
+  assert.match(trusted.content, /"AGENTS\.md"/u);
+  assert.match(trusted.content, /"skills\/research\/SKILL\.md"/u);
+  assert.match(
+    trusted.content,
+    /first find every guideline sentence on the same topic, in AGENTS\.md, WORDING\.md, the skills and this chat’s rules alike/u,
+  );
+  assert.match(
+    trusted.content,
+    /even in general words in a broader file such as AGENTS\.md, it is the sentence that failed to stop it/u,
+  );
+  assert.match(
+    trusted.content,
+    /add no sentence, clause or example on the same topic anywhere else, such as in the skill the turn used/u,
+  );
+  assert.match(
+    trusted.content,
+    /Write the rule for the error type, not for the case that showed it/u,
+  );
+  assert.match(
+    trusted.content,
+    /never carries the case's subject, question, names, organisations, products, places, numbers or dates/u,
+  );
+  assert.match(
+    trusted.content,
+    /a general kind that holds across topics .*never a list of the kinds of fact the reviewed reply was about/u,
+  );
+});
