@@ -674,8 +674,8 @@ const tasksInChat = computed(() =>
             <CopyIcon :label="m.td.copyId" :text="task.id" />
           </h1>
           <span class="line wrap">
-            <span v-if="task.purpose === 'memory'" class="tg tone-primary">{{
-              m.tasks.memory
+            <span v-if="task.purpose" class="tg tone-primary">{{
+              m.tasks[task.purpose]
             }}</span>
             <span class="tg" :class="'tone-' + taskTone(task.status)">{{
               statusLabel
@@ -1666,7 +1666,7 @@ const tasksInChat = computed(() =>
                   }}<code class="cd">{{ data.trigger.reason }}</code>
                 </span>
                 <span v-else class="muted">{{
-                  task.purpose === 'memory' ? m.tasks.memory : '—'
+                  task.purpose ? m.tasks[task.purpose] : '—'
                 }}</span>
                 <NuxtLink
                   v-if="task.sourceSeq"

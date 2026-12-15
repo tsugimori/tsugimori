@@ -75,6 +75,7 @@ async function oldWorkspace(t: TestContext) {
     JSON.stringify({
       defaultAgent: agent.old,
       approvals: { review: { agent: agent.old } },
+      replyReview: { agent: agent.old },
       owner: { [telegram.old]: '42', line: 'U1' },
       storage: { kind: 'sqlite', path: 'data/tsugimori.db' },
       platforms: [
@@ -500,6 +501,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
   );
   assert.equal(config.defaultAgent, agent.id);
   assert.equal(config.approvals?.review?.agent, agent.id);
+  assert.equal(config.replyReview?.agent, agent.id);
   assert.equal(
     config.agents[0]?.options?.tokenEnv,
     credentialKey('CLAUDE_TOKEN', agent.id),

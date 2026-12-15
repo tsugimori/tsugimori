@@ -30,6 +30,8 @@ import type {
   TaskOutcome,
   TaskRefs,
   TaskToolContext,
+  TextEntity,
+  TextRange,
   ToolContext,
   ToolDefinition,
 } from '@tsugimori/plugin-sdk';
@@ -120,6 +122,7 @@ import {
   contentWriteCard,
   isContentWrite,
   rulesWriteAction,
+  rulesWriteTarget,
 } from './content-write.ts';
 import { describeError } from './errors.ts';
 import {
@@ -197,7 +200,8 @@ interface TaskDependencies {
   /** How long a turn waits for an approval before it goes on with the approval pending; tests shorten it. */
   approvalWaitMs?: number;
   /** Close the card of an approval that was cancelled before anyone answered. */
-  approvalWithdrawn(id: string): void;
+  /** Edits a withdrawn approval's card; `replaced` says a newer review card took its place. */
+  approvalWithdrawn(id: string, replaced?: boolean): void;
   auth: Auth;
   backend(): SandboxBackend | undefined;
   canCompact(chat: ChatRef, userId: string): boolean;
@@ -5567,124 +5571,48 @@ export class Tasks {
       }
       let linked = false;
       try {
-        const { locale } = runtime.config;
-        const review = sandboxReview(approval);
-        const buttons = approvalButtons(approval, locale);
-        const useButtons =
-          cardAdapter.capabilities.inlineButtons === true &&
-          (!review ||
-            buttons.length <=
-              (cardAdapter.capabilities.maxInlineButtons ?? Infinity));
-        const { text, pre, entities, full } = review
-          ? {
-              ...sandboxApprovalPrompt(
-                review,
-                locale,
-                useButtons,
-                sandboxRequest?.review?.verdict === 'escalate'
-                  ? sandboxRequest.review.reason
-                  : undefined,
-              ),
-              full: undefined,
-            }
-          : approvalPrompt({
-              chat,
-              collapsible: cardAdapter.capabilities.collapsibleText === true,
-              fullContentIn: (content) =>
-                fullContentFile(cardAdapter, content) ? 'file' : 'messages',
-              locale,
-              mentionSyntax: runtime.mentionSyntax(chat.adapterId),
-              ownerId: owner,
-              request,
-              schedule,
-              hideScheduleDestination,
-              store,
-              useButtons,
-              workspace: cardWorkspace,
-              requester:
-                input.message.userDisplay ??
-                store.getUserDisplay({ ...chat, userId: input.message.userId }),
-            });
-        const format: NonNullable<ApprovalRecord['promptFormat']> = { pre };
-        const recording = {
-          incognitoId: work.incognitoId,
-          incognitoThreadId: input.incognitoThreadId,
-          signal,
-          sessionCommand: input.sessionCommand?.mode,
-          threadReplyTo: input.message.messageId,
-        };
-        if (full)
-          await this.#sendFullContent(
-            work,
-            cardAdapter,
-            address ?? reply(input.message, ''),
-            { ...full, approvalId: approval.id, action: request.action },
-            recording,
-          );
-        const receipt = await this.#sendApprovalCard(
-          work,
+        const receipt = await this.#sendApproval({
+          approval,
           cardAdapter,
-          {
-            ...(address ? { ...address, text } : reply(input.message, text)),
-            approval: true,
-            parseTextMentions: false,
-            entities: entities.length ? entities : undefined,
-            buttons: useButtons ? buttons : undefined,
+          chat,
+          destination: (text) =>
+            address ? { ...address, text } : reply(input.message, text),
+          escalation:
+            sandboxRequest?.review?.verdict === 'escalate'
+              ? sandboxRequest.review.reason
+              : undefined,
+          hideScheduleDestination,
+          onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
+          onLinked: () => {
+            linked = true;
+            if (
+              adapter.setStatusReaction &&
+              !input.scheduled &&
+              store.getApproval(approval.id)?.status === 'pending'
+            )
+              void outbound.setStatusReaction(
+                adapter,
+                { ...chat, id, sourceMessageId: input.message.messageId },
+                'pending',
+                'approval.reaction',
+              );
           },
-          request.image,
-          {
-            ...recording,
-            onDelivery: (ids, error) => this.#recordDelivery(work, ids, error),
-            onReceipt: ({ messageId, parts, approvalEntities }, image) => {
-              if (image) format.image = true;
-              if (approvalEntities) {
-                format.entities = approvalEntities;
-                const rendered = approvalEntities.find(
-                  ({ type }) => type === 'pre',
-                );
-                format.pre = rendered && {
-                  offset: rendered.offset,
-                  length: rendered.length,
-                };
-              } else if (
-                (entities.filter(({ type }) => type === 'pre').length > 1 ||
-                  entities.some(({ type }) => type === 'expandableQuote')) &&
-                (!parts || parts.length <= 1)
-              ) {
-                // A card with several code blocks or a collapsed section keeps them.
-                format.entities = entities;
-              } else if (pre && parts) {
-                let start = 0;
-                for (const part of parts) {
-                  const end = start + part.text.length;
-                  if (part.messageId === messageId) {
-                    const from = Math.max(start, pre.offset);
-                    const to = Math.min(end, pre.offset + pre.length);
-                    format.pre =
-                      to > from
-                        ? { offset: from - start, length: to - from }
-                        : undefined;
-                    break;
-                  }
-                  start = end;
-                }
-              }
-              store.linkApproval(approval.id, messageId, format);
-              linked = true;
-              if (
-                adapter.setStatusReaction &&
-                !input.scheduled &&
-                store.getApproval(approval.id)?.status === 'pending'
-              )
-                void outbound.setStatusReaction(
-                  adapter,
-                  { ...chat, id, sourceMessageId: input.message.messageId },
-                  'pending',
-                  'approval.reaction',
-                );
-            },
+          owner,
+          recording: {
+            incognitoId: work.incognitoId,
+            incognitoThreadId: input.incognitoThreadId,
+            signal,
+            sessionCommand: input.sessionCommand?.mode,
+            threadReplyTo: input.message.messageId,
           },
-        );
+          request,
+          requester: () =>
+            input.message.userDisplay ??
+            store.getUserDisplay({ ...chat, userId: input.message.userId }),
+          schedule,
+          sender: work,
+          workspace: cardWorkspace,
+        });
         const deliveredChatId = receipt.parts?.find(
           ({ messageId }) => messageId === receipt.messageId,
         )?.chatId;
@@ -5709,6 +5637,319 @@ export class Tasks {
   }
 
   /**
+   * Builds an approval card and sends it, with the complete content it
+   * shortens before it when needed, then links the card to the approval.
+   * `lead` lines go above the card text.
+   */
+  async #sendApproval({
+    approval,
+    cardAdapter,
+    chat,
+    destination,
+    escalation,
+    hideScheduleDestination = false,
+    lead = [],
+    onDelivery,
+    onLinked,
+    owner,
+    recording,
+    request,
+    requester,
+    schedule,
+    sender,
+    workspace,
+  }: {
+    approval: ApprovalRecord;
+    cardAdapter: PlatformAdapter;
+    /** The requesting chat, which the card names. */
+    chat: ChatRef;
+    /** Where the card goes, with its text. */
+    destination(text: string): {
+      chatId: string;
+      replyTo?: string;
+      text: string;
+      threadId?: string;
+    };
+    /** Why the sandbox reviewer escalated the request. */
+    escalation?: string;
+    hideScheduleDestination?: boolean;
+    lead?: readonly string[];
+    onDelivery(ids: readonly string[], error?: unknown): void;
+    onLinked(): void;
+    owner: string | undefined;
+    recording: {
+      incognitoId?: number;
+      incognitoThreadId?: number;
+      sessionCommand?: SessionCommand['mode'];
+      signal: AbortSignal;
+      threadReplyTo?: string;
+    };
+    request: ApprovalRequest;
+    requester(): string | undefined;
+    schedule?: ScheduleApprovalRequest;
+    sender: Pick<Work, 'chat' | 'id'>;
+    workspace: string;
+  }): Promise<SendReceipt> {
+    const { runtime, store } = this.#deps;
+    const { locale } = runtime.config;
+    const review = sandboxReview(approval);
+    const buttons = approvalButtons(approval, locale);
+    const useButtons =
+      cardAdapter.capabilities.inlineButtons === true &&
+      (!review ||
+        buttons.length <=
+          (cardAdapter.capabilities.maxInlineButtons ?? Infinity));
+    const prompt = review
+      ? {
+          ...sandboxApprovalPrompt(review, locale, useButtons, escalation),
+          full: undefined,
+        }
+      : approvalPrompt({
+          chat,
+          collapsible: cardAdapter.capabilities.collapsibleText === true,
+          fullContentIn: (content) =>
+            fullContentFile(cardAdapter, content) ? 'file' : 'messages',
+          locale,
+          mentionSyntax: runtime.mentionSyntax(chat.adapterId),
+          ownerId: owner,
+          request,
+          schedule,
+          hideScheduleDestination,
+          store,
+          useButtons,
+          workspace,
+          requester: requester(),
+        });
+    const { text, pre, entities, full } = withLeadLines(prompt, lead);
+    const format: NonNullable<ApprovalRecord['promptFormat']> = { pre };
+    if (full)
+      await this.#sendFullContent(
+        sender,
+        cardAdapter,
+        destination(''),
+        { ...full, approvalId: approval.id, action: request.action },
+        { ...recording, onDelivery },
+      );
+    return this.#sendApprovalCard(
+      sender,
+      cardAdapter,
+      {
+        ...destination(text),
+        approval: true,
+        parseTextMentions: false,
+        entities: entities.length ? entities : undefined,
+        buttons: useButtons ? buttons : undefined,
+      },
+      request.image,
+      {
+        ...recording,
+        onDelivery,
+        onReceipt: ({ messageId, parts, approvalEntities }, image) => {
+          if (image) format.image = true;
+          if (approvalEntities) {
+            format.entities = approvalEntities;
+            const rendered = approvalEntities.find(
+              ({ type }) => type === 'pre',
+            );
+            format.pre = rendered && {
+              offset: rendered.offset,
+              length: rendered.length,
+            };
+          } else if (
+            (entities.filter(({ type }) => type === 'pre').length > 1 ||
+              entities.some(({ type }) => type === 'expandableQuote')) &&
+            (!parts || parts.length <= 1)
+          ) {
+            // A card with several code blocks or a collapsed section keeps them.
+            format.entities = entities;
+          } else if (pre && parts) {
+            let start = 0;
+            for (const part of parts) {
+              const end = start + part.text.length;
+              if (part.messageId === messageId) {
+                const from = Math.max(start, pre.offset);
+                const to = Math.min(end, pre.offset + pre.length);
+                format.pre =
+                  to > from
+                    ? { offset: from - start, length: to - from }
+                    : undefined;
+                break;
+              }
+              start = end;
+            }
+          }
+          store.linkApproval(approval.id, messageId, format);
+          onLinked();
+        },
+      },
+    );
+  }
+
+  /**
+   * Opens an approval card for a change that a background reply review
+   * proposes for the reviewed chat: a `workspace.edit` or a `rules.write`
+   * with the arguments the tool takes, requested by the primary owner of the
+   * reviewed chat's platform, so the deferred apply path runs it once the
+   * owner approves. The card always goes to the owner's DM, never to the
+   * reviewed chat. A pending card from an earlier review for the same file is
+   * withdrawn and marked as replaced; a pending card for the same file from
+   * anyone else stays, and the new card says that it exists.
+   */
+  async openReviewApproval(input: {
+    action: typeof workspaceEditAction | typeof rulesWriteAction;
+    args: unknown;
+    /** The reviewed chat. */
+    chat: ChatRecord;
+    /** The review task (purpose `review`) in the reviewed chat. */
+    source: TaskRecord;
+    /** One line on the change, without message text. */
+    summary: string;
+  }): Promise<
+    | { approvalId: string; otherPending: boolean; replaced: string[] }
+    | { skipped: string }
+  > {
+    const { action, args, chat, source, summary } = input;
+    const { auth, log, store, trace, runtime, workspace } = this.#deps;
+    const attrs = { ...chat, taskId: source.id, action };
+    return trace.span('approval.review_card', attrs, async () => {
+      const skip = (reason: string) => {
+        log({
+          level: 'info',
+          event: 'approval.review_card_skipped',
+          adapterId: chat.adapterId,
+          chatId: chat.chatId,
+          taskId: source.id,
+          kind: action,
+          reason,
+        });
+        return { skipped: reason };
+      };
+      const owner = auth.primaryOwner(chat.adapterId);
+      if (!owner) return skip('no-owner');
+      const target = this.#deps.ownerDirectMessage(chat);
+      if (!target) return skip('no-owner-dm');
+      const { locale } = runtime.config;
+      const redact = this.#deps.toolDetails.redactor();
+      let request: ApprovalRequest;
+      let continuation: ApprovalContinuation;
+      let touches: (approval: ApprovalRecord) => boolean;
+      if (action === workspaceEditAction) {
+        const { files, review } = prepareWorkspaceEdit(workspace, args);
+        const paths = new Set(files.map(({ path }) => path));
+        request = {
+          action,
+          resource: { type: 'global' },
+          ...workspaceEditCard(args, files, locale),
+        };
+        continuation = {
+          kind: 'tool',
+          name: action,
+          args,
+          workspaceEdit: review,
+        };
+        touches = ({ continuation }) =>
+          continuation?.kind === 'tool' &&
+          workspaceEditPaths(continuation.args).some((path) => paths.has(path));
+      } else {
+        const write = rulesWriteTarget(workspace, chat, args);
+        if (!write) return skip('invalid-path');
+        request = {
+          action,
+          resource: { type: 'path', path: write.target },
+          ...contentWriteCard(workspace, chat, action, args, locale, redact),
+        };
+        continuation = { kind: 'tool', name: action, args };
+        touches = ({ resource }) =>
+          resource.type === 'path' && resource.path === write.target;
+      }
+      const now = Date.now();
+      const sameFile = store
+        .listApprovals(now, 0)
+        .filter(
+          (approval) =>
+            approval.status === 'pending' &&
+            approval.action === action &&
+            touches(approval),
+        );
+      const fromReview = sameFile.filter(
+        ({ taskId }) => store.getTask(taskId)?.purpose === 'review',
+      );
+      const otherPending = sameFile.length > fromReview.length;
+      const { address, adapter: cardAdapter } = target;
+      const cardWorkspace = await realpath(workspace);
+      const approvalSummaryText = approvalSummary({
+        chat,
+        reason: undefined,
+        request,
+        workspace: cardWorkspace,
+      });
+      const approval = auth.createApproval(
+        { adapterId: cardAdapter.id, chatId: conversationId(address) },
+        source.id,
+        owner,
+        request,
+        {
+          continuation,
+          summary: approvalSummaryText && redact(approvalSummaryText),
+        },
+      );
+      const m = approvalMessages(locale).replyReviewCard;
+      const lead = [
+        m.proposed(redact(summary.replace(/\s+/gu, ' ').trim())),
+        ...(action === rulesWriteAction
+          ? [m.rulesOf(store.getChat(chat)?.title ?? m.unnamedChat)]
+          : []),
+        ...(otherPending ? [m.otherPending] : []),
+      ];
+      let linked = false;
+      try {
+        await this.#sendApproval({
+          approval,
+          cardAdapter,
+          chat,
+          destination: (text) => ({
+            chatId: address.chatId,
+            threadId: address.threadId,
+            text,
+          }),
+          lead,
+          onDelivery: () => {},
+          onLinked: () => {
+            linked = true;
+          },
+          owner,
+          recording: { signal: AbortSignal.timeout(120_000) },
+          request,
+          requester: () => store.getUserDisplay({ ...chat, userId: owner }),
+          sender: { chat, id: source.id },
+          workspace: cardWorkspace,
+        });
+      } catch (error) {
+        if (!linked) store.cancelApproval(approval.id, Date.now());
+        throw error;
+      }
+      // The new card is out; the earlier review cards for the file go.
+      const replaced = fromReview.flatMap(({ id }) => {
+        if (!store.cancelApproval(id, Date.now())) return [];
+        this.#deps.approvalWithdrawn(id, true);
+        return [id];
+      });
+      log({
+        level: 'info',
+        event: 'approval.review_card_opened',
+        adapterId: chat.adapterId,
+        chatId: chat.chatId,
+        taskId: source.id,
+        approvalId: approval.id,
+        cardAdapterId: cardAdapter.id,
+        kind: action,
+        attrs: { replaced: replaced.join(','), otherPending },
+      });
+      return { approvalId: approval.id, otherPending, replaced };
+    });
+  }
+
+  /**
    * Send the complete content that an approval card shortens, to the card's
    * destination before the card: as one UTF-8 text file where the platform
    * takes files, otherwise as text that the adapter splits at its message
@@ -5716,7 +5957,7 @@ export class Tasks {
    * so the caller cancels it and the tool call fails.
    */
   async #sendFullContent(
-    work: Work,
+    { chat, id: taskId }: Pick<Work, 'chat' | 'id'>,
     adapter: PlatformAdapter,
     { chatId, replyTo, threadId }: MediaDestination,
     {
@@ -5730,18 +5971,19 @@ export class Tasks {
       content: string;
       in: FullContentLocation;
     },
-    options: {
+    {
+      onDelivery,
+      ...options
+    }: {
       incognitoId?: number;
       incognitoThreadId?: number;
+      onDelivery(ids: readonly string[], error?: unknown): void;
       sessionCommand?: SessionCommand['mode'];
       signal: AbortSignal;
       threadReplyTo?: string;
     },
   ) {
     const { log, outbound, toolDetails } = this.#deps;
-    const { chat, id: taskId } = work;
-    const onDelivery = (ids: readonly string[], error?: unknown) =>
-      this.#recordDelivery(work, ids, error);
     // The full content is part of the approval prompt, so it is sent like the
     // card: unformatted and, on metered platforms, pushed.
     const message = {
@@ -5803,7 +6045,7 @@ export class Tasks {
    * and sends the text card.
    */
   async #sendApprovalCard(
-    { chat, id: taskId }: Work,
+    { chat, id: taskId }: Pick<Work, 'chat' | 'id'>,
     adapter: PlatformAdapter,
     card: OutboundMessage,
     image: ApprovalImage | undefined,
@@ -5914,5 +6156,36 @@ export function reply(message: TaskInput['message'], text: string) {
       message.migratedFromChatId === undefined ? message.messageId : undefined,
     threadId: message.threadId,
     text,
+  };
+}
+
+/** The paths a `workspace.edit` call's arguments change. */
+function workspaceEditPaths(args: unknown) {
+  const changes = (args as { changes?: unknown } | null)?.changes;
+  return Array.isArray(changes)
+    ? changes.flatMap((change: unknown) => {
+        const path = (change as { path?: unknown } | null)?.path;
+        return typeof path === 'string' ? [path] : [];
+      })
+    : [];
+}
+
+/** A card prompt with `lines` above its text; entities move with the text. */
+function withLeadLines<
+  T extends { entities: TextEntity[]; pre?: TextRange; text: string },
+>(prompt: T, lines: readonly string[]): T {
+  if (!lines.length) return prompt;
+  const lead = lines.join('\n') + '\n\n';
+  return {
+    ...prompt,
+    text: lead + prompt.text,
+    entities: prompt.entities.map((entity) => ({
+      ...entity,
+      offset: entity.offset + lead.length,
+    })),
+    pre: prompt.pre && {
+      ...prompt.pre,
+      offset: prompt.pre.offset + lead.length,
+    },
   };
 }

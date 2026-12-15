@@ -237,6 +237,33 @@ test('validates approval reviewer settings', () => {
     assert.throws(() => review(invalid), /\/approvals\/review/);
 });
 
+test('validates reply review settings', () => {
+  const replyReview = (settings: unknown) =>
+    parseConfig(JSON.stringify({ replyReview: settings })).replyReview;
+  assert.equal(parseConfig('{}').replyReview, undefined);
+  assert.deepEqual(replyReview({}), {});
+  const settings = {
+    agent: 'claude-review',
+    model: 'haiku',
+    ticket: 12,
+    weeklyBudgetUsd: 2.5,
+  };
+  assert.deepEqual(replyReview(settings), settings);
+  for (const invalid of [
+    { agent: '' },
+    { agent: 'claude:review' },
+    { model: '' },
+    { ticket: 0 },
+    { ticket: 1.5 },
+    { ticket: '12' },
+    { weeklyBudgetUsd: 0 },
+    { weeklyBudgetUsd: -1 },
+    { weeklyBudgetUsd: '5' },
+    { other: true },
+  ])
+    assert.throws(() => replyReview(invalid), /\/replyReview/);
+});
+
 test('validates the ordered sandbox backend list and Podman settings', () => {
   const sandbox = (exec: object) => parseConfig(JSON.stringify({ exec })).exec;
   assert.deepEqual(sandbox({})?.kind, ['podman', 'local-sandbox']);

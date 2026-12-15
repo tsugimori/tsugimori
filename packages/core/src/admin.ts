@@ -30,7 +30,7 @@ import type {
 import { defaultRecordsMaxBytes } from '@tsugimori/config';
 import { pathId } from '@tsugimori/plugin-sdk';
 import { scheduleActionText, scheduleRecordTime } from '@tsugimori/scheduler';
-import { isWorkChat, taskTraceLimit } from '@tsugimori/storage';
+import { taskTraceLimit } from '@tsugimori/storage';
 
 import type { Tasks } from './tasks.ts';
 
@@ -42,6 +42,7 @@ import {
 import { cliAdditionsView } from './cli-additions.ts';
 import { isConsoleMessage } from './console-adapter.ts';
 import { reconstructContext } from './record-context.ts';
+import { taskTickets } from './tickets.ts';
 import { capToolDetail } from './tool-details.ts';
 import { workspaceEditAction } from './workspace-edit.ts';
 
@@ -179,7 +180,9 @@ function taskDetails(
         .filter(
           ({ attrs, name }) =>
             name === 'agent.run' &&
-            (!attrs.purpose || attrs.purpose === 'memory'),
+            (!attrs.purpose ||
+              attrs.purpose === 'memory' ||
+              attrs.purpose === 'review'),
         )
         .map((run) => agentRunDetails(run, usages)),
     }),
@@ -305,40 +308,6 @@ function summarizeCall({
       argsPreview: preview.length > 160 ? preview.slice(0, 159) + '…' : preview,
     }),
   };
-}
-
-/** Ticket references in recorded `ticket.*` arguments, which may be truncated. */
-const ticketArgPattern = /"(?:ticket|from|into|parent)"\s*:\s*"?#?([1-9]\d*)/g;
-
-/**
- * The tickets a task belongs to: its work chat, the runner jobs it started,
- * its triggering message, and the ticket references in its `ticket.*` calls.
- */
-function taskTickets(
-  store: Store,
-  task: TaskRecord,
-  calls: readonly ToolCallRecord[],
-) {
-  const ids = new Set<number>(store.taskJobTickets(task.id));
-  if (isWorkChat(task) && /^[1-9]\d*$/.test(task.chatId))
-    ids.add(Number(task.chatId));
-  const source = store.getMessage(
-    task,
-    task.sourceMessageId,
-    task.sourceChatId ?? '',
-    false,
-  );
-  if (source?.ticketId != null) ids.add(source.ticketId);
-  for (const { args, name } of calls) {
-    if (!name.startsWith('ticket.') || args === null) continue;
-    for (const [, id] of args.matchAll(ticketArgPattern)) ids.add(Number(id));
-  }
-  return [...ids]
-    .sort((a, b) => a - b)
-    .flatMap((id) => {
-      const ticket = Number.isSafeInteger(id) ? store.getTicket(id) : undefined;
-      return ticket ? [{ id, title: ticket.title }] : [];
-    });
 }
 
 /** The display name of the person who sent the task's triggering message. */
@@ -1009,11 +978,13 @@ export function adminReader({
         ...execution,
         task: detailedTask,
         pruned: execution?.pruned ?? false,
-        tickets: taskTickets(store, task, calls),
+        tickets: taskTickets(store, task, calls).map((id) => ({
+          id,
+          title: store.getTicket(id)!.title,
+        })),
         sender: taskSender(store, task),
         events,
-        trigger:
-          task.purpose === 'memory' ? undefined : store.triggerForTask(task),
+        trigger: task.purpose ? undefined : store.triggerForTask(task),
         context: execution
           ? await reconstructContext(store, workspace, task, execution)
           : [],

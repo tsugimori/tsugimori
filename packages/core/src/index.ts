@@ -221,6 +221,7 @@ import { pushApprovalAction, PushApprovals } from './push-approvals.ts';
 import { PluginRegistry, pluginRuntimeDir } from './registry.ts';
 import { removalMessages } from './removal-messages.ts';
 import { defaultAgent, Removal } from './removal.ts';
+import { ReplyReviewer } from './reply-review.ts';
 import { hostGhToken, RunnerGh } from './runner-gh.ts';
 import { formatGitIdentity, parseGitIdentity } from './runner-protocol.ts';
 import { runnerLoginFailure, RunnerRelay } from './runner-relay.ts';
@@ -458,6 +459,7 @@ export class Gateway {
   readonly #memory: Memory;
   readonly #parallelWrites: ParallelWrites;
   readonly #backgroundMemory: BackgroundMemory;
+  readonly #replyReviewer: ReplyReviewer;
   readonly #chatSetup: ChatSetup;
   readonly #chatRemoval: ChatRemoval;
   readonly #runnerSetup: RunnerSetup;
@@ -656,6 +658,7 @@ export class Gateway {
           target?.category === 'agent' ? target.id : undefined,
         );
         await this.#backgroundMemory.interrupt(adapters, agents);
+        await this.#replyReviewer.interrupt(adapters, agents);
         await this.#stickers.interrupt(adapters, agents);
         if (target) await this.#summaries.interrupt(target);
         await this.#previews.detach(adapters);
@@ -766,9 +769,11 @@ export class Gateway {
         this.#tasks.migrateChat(adapter.id, chatId, newChatId);
         const destination = { adapterId: adapter.id, chatId: newChatId };
         this.#backgroundMemory.cancel({ adapterId: adapter.id, chatId });
+        this.#replyReviewer.cancel({ adapterId: adapter.id, chatId });
         if (store.getChat(destination)?.incognitoId != null) {
           this.#summaries.cancelChat(destination);
           this.#backgroundMemory.cancel(destination);
+          this.#replyReviewer.cancel(destination);
         } else this.#backgroundMemory.observe(destination);
         this.#restoreApprovalPrompts([adapter]);
       },
@@ -1442,7 +1447,8 @@ export class Gateway {
       maxTtlMinutes: () => this.#runtime.config.preview?.maxTtlMinutes ?? 60,
     });
     this.#tasks = new Tasks({
-      approvalWithdrawn: (id) => void this.#closeWithdrawnApproval(id),
+      approvalWithdrawn: (id, replaced) =>
+        void this.#closeWithdrawnApproval(id, replaced),
       revision: updates?.connection.hello.sha ?? '',
       now,
       schedule,
@@ -1809,6 +1815,23 @@ export class Gateway {
       trace: this.#trace,
       workspace,
     });
+    this.#replyReviewer = new ReplyReviewer({
+      revision: updates?.connection.hello.sha ?? '',
+      auth: this.#auth,
+      canStart: () => !this.#updatesBlocked(),
+      config: () => this.#runtime.config,
+      hooks: this.#hooks,
+      log,
+      now,
+      runtime: this.#runtime,
+      store,
+      tasks: this.#tasks,
+      tickets: this.#tickets,
+      timezone: () => this.#runtime.config.timezone,
+      toolDetails,
+      trace: this.#trace,
+      workspace,
+    });
   }
 
   async start(initial?: WorkspaceConfig) {
@@ -1926,6 +1949,7 @@ export class Gateway {
       }),
     );
     this.#backgroundMemory.start();
+    this.#replyReviewer.start();
     this.#webhooks.start();
     // Failures are logged by the hub and retried on the next pairing.
     void this.#runners
@@ -3303,6 +3327,7 @@ export class Gateway {
     while (this.#inbound.size) await Promise.allSettled(this.#inbound.keys());
     await this.#tasks.idle();
     await this.#backgroundMemory.idle();
+    await this.#replyReviewer.idle();
     await this.#commandMenus.idle();
     while (this.#migratedPrompts.size)
       await Promise.allSettled(this.#migratedPrompts.values());
@@ -3360,6 +3385,7 @@ export class Gateway {
         await this.#stickers.stop();
         await this.#summaries.stop();
         await this.#backgroundMemory.stop();
+        await this.#replyReviewer.stop();
         await this.#expiry;
         await this.#tickets.stop();
         await this.#runtime.stop();
@@ -6252,14 +6278,7 @@ export class Gateway {
               return this.#canApplyWorkspaceEdit(approval);
             return (
               !isContentWrite(approval.action) ||
-              Boolean(
-                contentWriteApproval(
-                  this.#deps.workspace,
-                  input,
-                  approval,
-                  approval.continuation,
-                ),
-              )
+              this.#contentWriteApplies(approval)
             );
           },
           (approval, choice) => {
@@ -6339,8 +6358,10 @@ export class Gateway {
           )
         : undefined;
     const sourceAdapter = source && this.#runtime.getAdapter(source.adapterId);
+    // A background task's source message is not a request; it gets no reaction.
     const reaction =
       source &&
+      !source.purpose &&
       sourceAdapter &&
       record.action !== deploymentAction &&
       record.action !== pushApprovalAction
@@ -6386,6 +6407,25 @@ export class Gateway {
     );
   }
 
+  /**
+   * Whether a content write approval still names the file its arguments
+   * resolve to in the requesting task's chat, which differs from the card's
+   * chat when the card went to the owner's DM.
+   */
+  #contentWriteApplies(record: ApprovalRecord) {
+    const { store, workspace } = this.#deps;
+    const source = store.getTask(record.taskId);
+    return Boolean(
+      source &&
+      contentWriteApproval(
+        workspace,
+        store.resolveChat(source),
+        record,
+        record.continuation,
+      ),
+    );
+  }
+
   async #applyContentApproval(
     adapter: PlatformAdapter,
     source: TaskRecord | undefined,
@@ -6399,12 +6439,7 @@ export class Gateway {
         this.#runtime.getAdapter(record.adapterId) === adapter &&
         (record.action === workspaceEditAction
           ? this.#canApplyWorkspaceEdit(record)
-          : contentWriteApproval(
-              this.#deps.workspace,
-              record,
-              record,
-              record.continuation,
-            )) &&
+          : this.#contentWriteApplies(record)) &&
         authorized(),
       );
     try {
@@ -6474,8 +6509,11 @@ export class Gateway {
             );
           this.#pushApprovals.discard(record);
           const source = store.getTask(taskId);
+          // A background review's card is all the owner sees of it: its
+          // reviewed chat gets no reaction and no notice.
           if (
             !source ||
+            source.purpose ||
             record.action === deploymentAction ||
             record.action === pushApprovalAction
           )
@@ -6503,8 +6541,8 @@ export class Gateway {
   }
 
   // Remove the buttons from a card whose request was withdrawn before anyone
-  // answered it.
-  async #closeWithdrawnApproval(id: string) {
+  // answered it, or that a newer reply review card replaced.
+  async #closeWithdrawnApproval(id: string, replaced = false) {
     const { store } = this.#deps;
     const record = store.getApproval(id);
     if (record?.status !== 'cancelled') return;
@@ -6525,7 +6563,13 @@ export class Gateway {
         messageId: promptMessageId,
         decision: 'cancelled',
       },
-      { threadId: address.threadId },
+      {
+        threadId: address.threadId,
+        ...(replaced && {
+          decisionText: approvalMessages(this.#runtime.config.locale)
+            .replyReviewCard.replaced,
+        }),
+      },
     );
   }
 
@@ -6571,6 +6615,25 @@ export class Gateway {
       record.action === sandboxRequestAction
     )
       return;
+    const m = approvalMessages(this.#runtime.config.locale).outcomes;
+    const outcomeText = (outcome: ContentWriteOutcome) =>
+      'error' in outcome
+        ? m.failed
+        : 'stale' in outcome
+          ? m.workspaceEditStale(outcome.stale)
+          : m.applied('paths' in outcome ? outcome.paths : [outcome.path]);
+    // A background review's card lives in the owner's DM and nothing reaches
+    // the reviewed chat: the result of an applied change answers the card.
+    if (source.purpose) {
+      if (result.contentOutcome)
+        await this.#answerCard(
+          cardAdapter,
+          record,
+          outcomeText(await result.contentOutcome),
+          message,
+        );
+      return;
+    }
     // A ticket's private card is decided in the owner's DM; its outcome goes to the ticket.
     const sameAdapter = source.adapterId === cardAdapter.id;
     const adapter = sameAdapter
@@ -6579,17 +6642,11 @@ export class Gateway {
     if (!adapter) return;
     if (!sameAdapter) message = undefined;
     const { locale } = this.#runtime.config;
-    const m = approvalMessages(locale).outcomes;
     if (result.contentOutcome) {
-      const outcome = await result.contentOutcome;
       await this.#notifyApproval(
         adapter,
         source,
-        'error' in outcome
-          ? m.failed
-          : 'stale' in outcome
-            ? m.workspaceEditStale(outcome.stale)
-            : m.applied('paths' in outcome ? outcome.paths : [outcome.path]),
+        outcomeText(await result.contentOutcome),
         record,
         message,
       );
@@ -6706,6 +6763,49 @@ export class Gateway {
   }
 
   /**
+   * Sends an approval's outcome into the card's own chat as a reply to the
+   * card, or to the decision message where pushes are metered.
+   */
+  async #answerCard(
+    adapter: PlatformAdapter,
+    card: ApprovalRecord,
+    text: string,
+    responseTo?: InboundMessage,
+  ) {
+    const { store, log } = this.#deps;
+    if (
+      responseTo &&
+      store.resolveChat({ ...card, chatId: conversationId(responseTo) })
+        .chatId !== store.resolveChat(card).chatId
+    )
+      responseTo = undefined;
+    if (!responseTo && (adapter.capabilities.outboundPush ?? 'free') !== 'free')
+      return;
+    const address = responseTo ?? store.deliveryAddress(card);
+    if (!address) return;
+    try {
+      await this.#outbound.send(adapter, {
+        ...(responseTo
+          ? reply(responseTo, '')
+          : {
+              chatId: address.chatId,
+              threadId: address.threadId,
+              replyTo: card.promptMessageId ?? undefined,
+            }),
+        ...chatSetupText(text),
+      });
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'approval.outcome_failed',
+        taskId: card.taskId,
+        approvalId: card.id,
+        error: this.#describe(error),
+      });
+    }
+  }
+
+  /**
    * Marks a decided card that only the console shows as decided in its stored
    * text, keeping the pending text as an edit.
    */
@@ -6742,6 +6842,7 @@ export class Gateway {
     chat: ChatRef,
     feedback: Omit<ApprovalFeedback, 'decisionText' | 'notice' | 'prompt'>,
     {
+      decisionText: shownDecision,
       edit = true,
       ownerRequired = false,
       sandbox = false,
@@ -6750,6 +6851,8 @@ export class Gateway {
       sandboxStale = false,
       threadId,
     }: {
+      /** What the card says instead of the decision's usual wording. */
+      decisionText?: string;
       edit?: boolean;
       ownerRequired?: boolean;
       sandbox?: boolean;
@@ -6767,7 +6870,8 @@ export class Gateway {
     }
     const m = systemMessages(locale).sandbox;
     const decisionText =
-      sandboxGrant === 'failed'
+      shownDecision ??
+      (sandboxGrant === 'failed'
         ? m.grantFailed
         : sandboxStale
           ? m.networkMode.stale
@@ -6784,7 +6888,7 @@ export class Gateway {
                       expired: m.expired,
                       cancelled: undefined,
                     }[feedback.decision]
-                  : undefined;
+                  : undefined);
     if (!adapter.respondToApproval) {
       const text = ownerRequired ? m.ownerRequired : decisionText;
       if (text)
@@ -7184,6 +7288,7 @@ export class Gateway {
     if (active || desired) {
       this.#summaries.cancelChat(chat);
       this.#backgroundMemory.cancel(chat);
+      this.#replyReviewer.cancel(chat);
       if (!desired) this.#backgroundMemory.observe(chat);
     }
     return desired

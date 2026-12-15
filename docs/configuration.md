@@ -71,6 +71,7 @@ To check a file, run `corepack pnpm exec tsugimori doctor <workspace>`. It loads
 | `tickets`       | `staleDays: 7`                                      | Idle days after which `/tickets stale` lists an open ticket.                                                                                  | [Tickets](#tickets), [Tickets guide](tickets.md#cross-ticket-views)                                                                       |
 | `update`        | `{ "checkMinutes": 60 }`                            | Interval between update checks for a managed gateway.                                                                                         | [Update](#update), [Launcher](../packages/launcher/README.md)                                                                             |
 | `tasks`         | classifier on, progress deleted                     | Model that classifies mentions during running tasks, and whether progress messages stay after a task.                                         | [Tasks](#tasks)                                                                                                                           |
+| `replyReview`   | none (off)                                          | Background review of the agent's replies, with its agent, model, ticket and weekly budget.                                                    | [Reply review](#reply-review), [Reply review guide](reply-review.md)                                                                      |
 
 Unknown top-level keys are rejected.
 
@@ -195,6 +196,10 @@ Pruning order and what is kept are described in [Memory and context](memory-and-
 | `approvals.review.timeoutMs` | `30000`                           | Time limit for one review.                                                                       |
 
 See [Automatic approval review](../plugins/exec-local-sandbox/README.md#automatic-approval-review).
+
+## Reply review
+
+A `replyReview` block turns on the background review of the agent's replies; without it nothing is reviewed. `agent` (default: the default agent) and `model` (default: that agent's default model) pick the reviewer, `ticket` names the ticket that collects gateway problems no reply ties to, and `weeklyBudgetUsd` pauses reviews once review runs cost that much over the last 7 days. It is checked only before each run, so the total can exceed it by up to one run. See [Reply review](reply-review.md).
 
 ## Sandbox backend
 

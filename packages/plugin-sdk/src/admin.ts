@@ -155,7 +155,7 @@ export interface AdminTask extends ChatRef {
   inputTokens?: number;
   model: string | null;
   outputTokens?: number;
-  purpose?: 'memory' | null;
+  purpose?: 'memory' | 'review' | null;
   silent?: boolean;
   sourceSeq?: number | null;
   startedAt: number | null;
@@ -848,7 +848,7 @@ export interface AdminTaskSummary extends ChatRef {
   model: string | null;
   outputTokens: number | null;
   platform: string;
-  purpose?: 'memory' | null;
+  purpose?: 'memory' | 'review' | null;
   /** The display name of the person who sent the triggering message, when known. */
   sender: string | null;
   silent: boolean;

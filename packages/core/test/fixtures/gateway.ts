@@ -210,6 +210,7 @@ export async function fixture(
     preview?: Config['preview'];
     reactions?: true | PlatformAdapter['setStatusReaction'];
     readCliAdditions?: AgentConnector['readCliAdditions'];
+    replyReview?: Config['replyReview'];
     /** Answers the summary of a stopped attempt before its task reruns. */
     rerunSummary?: AgentConnector['run'];
     reviewerModel?: AgentConnector['reviewerModel'];
@@ -358,6 +359,7 @@ export async function fixture(
     agentOptions,
     stickers: stickerSettings,
     tasks: taskSettings,
+    replyReview,
   } = options;
   const exec =
     options.exec ??
@@ -416,6 +418,7 @@ export async function fixture(
         web: fixtureWeb,
         stickers: stickerSettings,
         tasks: taskSettings,
+        replyReview,
       }),
     );
   }

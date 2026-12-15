@@ -35,6 +35,32 @@
         }
       }
     },
+    "replyReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Background review of the agent's replies in idle chats. A present block turns it on; leave it out to keep it off.",
+      "properties": {
+        "agent": {
+          "$ref": "#/definitions/agentId",
+          "description": "Agent that runs the review. Defaults to the chat's agent."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Model the review runs on. Defaults to the agent's configured model."
+        },
+        "ticket": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Ticket that collects the framework problems the review finds. When it is closed, the review opens a new ticket in the same project."
+        },
+        "weeklyBudgetUsd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "US dollars of review runs over the last 7 days at which reviews pause; they resume once the last 7 days fall below it. Checked only before each run, so the total can exceed it by up to one run."
+        }
+      }
+    },
     "name": {
       "type": "string",
       "minLength": 1,

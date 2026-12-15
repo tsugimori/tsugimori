@@ -1322,6 +1322,7 @@ export interface AgentRequest {
     | 'decision-review'
     | 'memory'
     | 'rerun-summary'
+    | 'review'
     | 'summary'
     | 'sticker-index'
     | 'task-classifier';

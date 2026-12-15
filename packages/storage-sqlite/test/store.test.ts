@@ -1822,3 +1822,199 @@ test('console chat lists leave out ticket work chats in SQL and keep migrated pl
     store.close();
   }
 });
+
+test('reply review reads a chat’s cursor, bot replies, runs and delivering tasks', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    const ref = { adapterId: 'fake-main', chatId: 'room' };
+    const other = { adapterId: 'fake-main', chatId: 'other' };
+    store.ensureChat({ ...ref, kind: 'group', title: 'Room' }, true);
+    store.ensureChat({ ...other, kind: 'group', title: 'Other' }, true);
+    assert.equal(store.newestMessageAt(ref), undefined);
+    store.initializeReviewCursor(ref);
+    assert.equal(store.getChat(ref)?.reviewThroughSeq, 0);
+    const message = (messageId: string, at: typeof ref) => ({
+      ...at,
+      messageId,
+      replyTo: null,
+      threadId: null,
+      text: `text of ${messageId}`,
+      raw: null,
+    });
+    const sent = (messageId: string, at = ref, incognitoId?: number) => {
+      const seq = store.recordOutbound({
+        ...message(messageId, at),
+        direction: 'outbound',
+        userId: null,
+        incognitoId,
+        metadata: { botMessage: true, forwarded: false },
+      });
+      assert.ok(seq !== undefined);
+      return seq;
+    };
+    store.recordInbound(
+      { ...ref, kind: 'group', title: null },
+      { adapterId: ref.adapterId, userId: 'u1', display: 'U' },
+      {
+        ...message('in-1', ref),
+        direction: 'inbound',
+        userId: 'u1',
+        metadata: { botMessage: false, forwarded: false },
+      },
+    );
+    const first = sent('out-1');
+    const elsewhere = sent('out-other', other);
+    const second = sent('out-2');
+    sent('out-secret', ref, 1);
+    const third = sent('out-3');
+    store.setMessageDeleted(second, true);
+
+    // An initialized cursor stays until it is set.
+    store.initializeReviewCursor(ref);
+    assert.equal(store.getChat(ref)?.reviewThroughSeq, 0);
+    store.setReviewCursor(ref, first);
+    assert.equal(store.getChat(ref)?.reviewThroughSeq, first);
+    store.initializeReviewCursor(other);
+    assert.equal(store.getChat(other)?.reviewThroughSeq, elsewhere);
+
+    assert.deepEqual(
+      store
+        .outboundAfter(ref, 0, 10)
+        .map(({ deleted, messageId, migratedFromChatId, seq, text }) => ({
+          deleted,
+          messageId,
+          migratedFromChatId,
+          seq,
+          text,
+        })),
+      [
+        {
+          deleted: false,
+          messageId: 'out-1',
+          migratedFromChatId: null,
+          seq: first,
+          text: 'text of out-1',
+        },
+        {
+          deleted: true,
+          messageId: 'out-2',
+          migratedFromChatId: null,
+          seq: second,
+          text: 'text of out-2',
+        },
+        {
+          deleted: false,
+          messageId: 'out-3',
+          migratedFromChatId: null,
+          seq: third,
+          text: 'text of out-3',
+        },
+      ],
+    );
+    assert.deepEqual(
+      store.outboundAfter(ref, first, 1).map(({ messageId }) => messageId),
+      ['out-2'],
+    );
+    assert.equal(typeof store.newestMessageAt(ref), 'number');
+
+    const task = (id: string, createdAt: number, purpose?: 'review') =>
+      store.createTask({
+        ...ref,
+        id,
+        purpose: purpose ?? null,
+        sourceMessageId: 'in-1',
+        status: 'completed',
+        createdAt,
+        startedAt: createdAt,
+        finishedAt: createdAt + 1,
+        agentId: null,
+        model: null,
+      });
+    for (let index = 0; index < 14; index++)
+      task(`review-${index}`, 100 + index, 'review');
+    task('reply-a', 10);
+    task('reply-b', 20);
+    const runs = store.reviewRuns(ref);
+    assert.equal(runs.length, 12);
+    assert.deepEqual(runs[0], {
+      createdAt: 113,
+      finishedAt: 114,
+      status: 'completed',
+    });
+    assert.deepEqual(store.reviewRuns(other), []);
+
+    const deliver = (taskId: string, messageIds: string[]) =>
+      store.appendTaskEvents(
+        taskId,
+        messageIds.map((messageId, index) => ({
+          seq: index + 1,
+          kind: 'delivery' as const,
+          at: 1,
+          data: { messageId, text: 'reply' },
+        })),
+      );
+    deliver('reply-a', ['out-1']);
+    deliver('reply-b', ['out-2', 'out-3']);
+    const delivering = store.deliveringTasks(ref, [
+      'out-1',
+      'out-3',
+      'missing',
+    ]);
+    assert.deepEqual(
+      [...delivering].map(([messageId, { id }]) => [messageId, id]),
+      [
+        ['out-3', 'reply-b'],
+        ['out-1', 'reply-a'],
+      ],
+    );
+    assert.equal(store.deliveringTasks(ref, []).size, 0);
+    assert.equal(store.deliveringTasks(other, ['out-1']).size, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('reply review usage lists only the review runs’ agent.usage spans since a time', () => {
+  const store = new SqliteStore(':memory:');
+  try {
+    const usage = (startedAt: number, attrs: Record<string, unknown>) => ({
+      name: 'agent.usage',
+      attrs: { taskId: 't', model: 'm', ...attrs } as never,
+      startedAt,
+      endedAt: startedAt,
+      durationMs: 0,
+      status: 'ok' as const,
+    });
+    store.writeTraceSpans([
+      usage(100, { purpose: 'review', costUsd: 0.5, inputTokens: 10 }),
+      usage(200, {
+        purpose: 'review',
+        costUsd: null,
+        inputTokens: 20,
+        outputTokens: 5,
+        cachedInputTokens: 3,
+        cacheWriteTokens: 2,
+      }),
+      usage(250, { purpose: 'memory', costUsd: 9 }),
+      usage(260, { costUsd: 9 }),
+      { ...usage(270, { purpose: 'review' }), name: 'agent.run' },
+    ]);
+    assert.deepEqual(store.reviewUsage(150), [
+      {
+        at: 200,
+        model: 'm',
+        costUsd: null,
+        inputTokens: 20,
+        outputTokens: 5,
+        cachedInputTokens: 3,
+        cacheWriteTokens: 2,
+      },
+    ]);
+    assert.deepEqual(
+      store.reviewUsage(0).map(({ costUsd }) => costUsd),
+      [0.5, null],
+    );
+  } finally {
+    store.close();
+  }
+});
