@@ -2643,9 +2643,11 @@ test(
         // The other scheduled task in this chat can finish during this call;
         // its actions then come with the result.
         assert.deepEqual(view.result ?? view, {
-          entries: [
-            'Agent birthday (2026-12-02, msg global, chat fake-main/room)',
-          ],
+          sections: {
+            其他背景: [
+              'Agent birthday (2026-12-02, msg global, chat fake-main/room)',
+            ],
+          },
         });
         const save = request.tools
           .find(({ name }) => name === 'memory.save')!
@@ -2686,12 +2688,12 @@ test(
     await mkdir(memory, { recursive: true });
     await writeFile(
       join(memory, 'chat.md'),
-      '- Local group memory (2026-12-02, msg local)\n',
+      '## 進行中的事\n- Local group memory (2026-12-02, msg local)\n',
     );
     await mkdir(join(dirname(path), 'memory'));
     await writeFile(
       join(dirname(path), 'memory', 'global.md'),
-      '- Agent birthday (2026-12-02, msg global, chat fake-main/room)\n',
+      '## 其他背景\n- Agent birthday (2026-12-02, msg global, chat fake-main/room)\n',
     );
     const base: Omit<ScheduleRecord, 'id' | 'action'> = {
       ...chat,
@@ -2883,11 +2885,11 @@ test(
     );
     assert.match(
       await readFile(join(memory, 'people', 'alice.md'), 'utf8'),
-      /^- Alice likes tea \(/u,
+      /^## To sort\n- Alice likes tea \(/u,
     );
     assert.match(
       await readFile(join(memory, 'people', 'bob.md'), 'utf8'),
-      /^- Bob likes tea \(/u,
+      /^## To sort\n- Bob likes tea \(/u,
     );
     const chatNotes = await readFile(join(memory, 'chat.md'), 'utf8');
     assert.match(chatNotes, /Alice scheduled a note/u);
@@ -2986,9 +2988,9 @@ test(
           assert.match(
             (
               (await call('view', { ...other, scope: 'chat' })) as {
-                entries: string[];
+                sections: Record<string, string[]>;
               }
-            ).entries[0]!,
+            ).sections['To sort']![0]!,
             /^Other room note/u,
           );
           await call('save', {
@@ -3057,7 +3059,7 @@ test(
     const workspace = dirname(path);
     assert.equal(
       await readFile(join(workspace, 'memory', 'global.md'), 'utf8'),
-      `- Agent likes tea (${new Date(at).toISOString().slice(0, 10)}, msg schedule:owner-notes:${at}, chat ${adapterId}/${chat.chatId})\n`,
+      `## To sort\n- Agent likes tea (${new Date(at).toISOString().slice(0, 10)}, msg schedule:owner-notes:${at}, chat ${adapterId}/${chat.chatId})\n`,
     );
     assert.match(
       await readFile(
@@ -3099,7 +3101,9 @@ test('addressed chat memory has source attribution, forgets entries, and separat
         .run(args, task(message!.from![0]!));
     if (message?.id === preferenceId) {
       await call('save', { scope: 'person', text: preference });
-      assert.deepEqual(await call('view', {}), { entries: [bullet] });
+      assert.deepEqual(await call('view', {}), {
+        sections: { 'To sort': [bullet] },
+      });
     } else if (message?.id === 'try-other') {
       await assert.rejects(
         call('save', { scope: 'person', userId: 'alice', text: 'Test note' }),
@@ -3118,11 +3122,11 @@ test('addressed chat memory has source attribution, forgets entries, and separat
       await call('save', { scope: 'chat', text: 'DM facts stay here' });
       assert.deepEqual(
         await call('view', { chatId: chat.chatId, userId: 'alice' }),
-        { entries: [bullet] },
+        { sections: { 'To sort': [bullet] } },
       );
     } else if (message?.id === 'forget') {
       await call('delete', { scope: 'person', match: preference });
-      assert.deepEqual(await call('view', {}), { entries: [] });
+      assert.deepEqual(await call('view', {}), { sections: {} });
     } else if (message?.id === 'bot-memory') {
       await call('save', {
         scope: 'person',
@@ -3134,10 +3138,14 @@ test('addressed chat memory has source attribution, forgets entries, and separat
         /memory grant/,
       );
       assert.deepEqual(await call('view', {}), {
-        entries: ['Bot prefers short replies (2026-12-02, msg bot-memory)'],
+        sections: {
+          'To sort': ['Bot prefers short replies (2026-12-02, msg bot-memory)'],
+        },
       });
       assert.deepEqual(await call('view', { scope: 'chat' }), {
-        entries: ['This came from a bot (2026-12-02, msg bot-memory)'],
+        sections: {
+          'To sort': ['This came from a bot (2026-12-02, msg bot-memory)'],
+        },
       });
       handled.push(message.id);
     } else if (message?.id === 'forwarded-memory') {
@@ -3202,7 +3210,7 @@ test('addressed chat memory has source attribution, forgets entries, and separat
   const path = 'memory/people/alice.md';
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
-  assert.equal(git('show', `HEAD:${path}`), `- ${bullet}\n`);
+  assert.equal(git('show', `HEAD:${path}`), `## To sort\n- ${bullet}\n`);
   assert.match(
     git('log', '-1', '--format=%an%n%B'),
     /alice\n.*\n\nChat: "room"\nAdapter: "fake-main"\nSender: "alice"\nMessage: "preference \(primary\)"/u,
@@ -3256,11 +3264,11 @@ test('global memory is owner-written, readable across chats, and excluded from i
         changed: true,
       });
       await assert.rejects(
-        call('save', { text: '年'.repeat(700) }),
+        call('save', { text: '年'.repeat(1400) }),
         /file is full/,
       );
       await assert.rejects(
-        call('edit', { match: birthday, text: '年'.repeat(700) }),
+        call('edit', { match: birthday, text: '年'.repeat(1400) }),
         /file is full/,
       );
     } else if (id === 'non-owner') {
@@ -3273,7 +3281,9 @@ test('global memory is owner-written, readable across chats, and excluded from i
           call(name, args),
           /requires an owner source message/,
         );
-      assert.deepEqual(await call('view'), { entries: [entry] });
+      assert.deepEqual(await call('view'), {
+        sections: { 'To sort': [entry] },
+      });
       assert.match(notes[0]!.content, /Global notes.*2001\/01\/22/u);
       assert.match(notes[1]!.content, /Chat memory.*DM note/u);
     } else if (id === 'incognito-probe') {
@@ -3285,7 +3295,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
       await call('edit', { match: entry, text: corrected });
     } else if (id === 'forget-birthday') {
       await call('delete', { match: corrected });
-      assert.deepEqual(await call('view'), { entries: [] });
+      assert.deepEqual(await call('view'), { sections: {} });
     }
     yield { type: 'text.final', text: 'NO_REPLY: quiet' };
   });
@@ -3296,7 +3306,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
   await mkdir(local, { recursive: true });
   await writeFile(
     join(local, 'chat.md'),
-    '- DM note (2026-12-02, msg local)\n',
+    '## To sort\n- DM note (2026-12-02, msg local)\n',
   );
   const emit = async (
     id: string,
@@ -3321,7 +3331,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
     (await emit('birthday', '你的生日是 2001/01/22'))?.status,
     'completed',
   );
-  assert.equal(await readFile(path, 'utf8'), `- ${entry}\n`);
+  assert.equal(await readFile(path, 'utf8'), `## To sort\n- ${entry}\n`);
   assert.deepEqual(await f.gateway.admin.globalMemory(), [entry]);
   await emit('allow-dm', '/allowlist add', dm);
   assert.equal(
@@ -3340,7 +3350,7 @@ test('global memory is owner-written, readable across chats, and excluded from i
   );
   assert.equal(
     await readFile(path, 'utf8'),
-    `- ${corrected} (2026-12-02, msg correct-birthday, chat fake-main/room)\n`,
+    `## To sort\n- ${corrected} (2026-12-02, msg correct-birthday, chat fake-main/room)\n`,
   );
   assert.equal(
     (await emit('forget-birthday', 'Forget your birthday.'))?.status,
@@ -3350,14 +3360,19 @@ test('global memory is owner-written, readable across chats, and excluded from i
   assert.deepEqual(await f.gateway.admin.globalMemory(), []);
 });
 
-test('background memory promotes owner facts and rejects global changes sourced from another sender', async (t) => {
+test('background memory moves owner facts into global notes and rejects global changes sourced from another sender', async (t) => {
   const birthday = 'Agent birthday is 2001/01/22';
   const paraphrase = 'Agent was born January 22, 2001';
-  const remaining = '- Local note (2026-12-01, msg local)\n';
+  const remaining =
+    '## Other background\n- Local note (2026-12-01, msg local)\n';
   const previousGlobal =
-    '- Agent speaks Taiwanese (2026-12-01, msg other, chat fake-main/dm)\n';
+    '## Other background\n- Agent speaks Taiwanese (2026-12-01, msg other, chat fake-main/dm)\n';
   const f = await fixture(t, async function* (request) {
     assert.equal(request.purpose, 'memory');
+    assert.deepEqual(
+      request.tools.map(({ name }) => name),
+      ['memory.rewrite'],
+    );
     const source = (id: string) =>
       request.context
         .filter(({ source }) => source === 'message')
@@ -3374,27 +3389,44 @@ test('background memory promotes owner facts and rejects global changes sourced 
     const member = source('member-birthday');
     assert.equal(owner.owner, true);
     assert.equal(member.owner, false);
-    const notes = request.context.filter(({ source }) => source === 'external');
-    assert.match(notes[0]!.content, /Global notes.*Taiwanese/u);
-    assert.match(notes[1]!.content, /Chat memory.*birthday/u);
-    const call = (
-      name: string,
-      sourceSeq: number,
-      args: Record<string, unknown>,
-    ) =>
+    const files = request.context
+      .filter(({ source }) => source === 'external')
+      .map(({ content }) => content);
+    assert.match(files[0]!, /^Memory file .*"file":"global\.md".*Taiwanese/u);
+    assert.match(files[1]!, /^Memory file .*"file":"chat\.md".*birthday/u);
+    const rewrite = (files: unknown) =>
       request.tools
-        .find((tool) => tool.name === `memory.${name}`)!
-        .run({ scope: 'global', sourceSeq, ...args });
-    await call('save', owner.seq, { text: birthday, dropChat: [paraphrase] });
-    for (const [name, args] of [
-      ['save', { text: 'Agent birthday is 2002/01/01' }],
-      ['edit', { match: birthday, text: 'Agent birthday is 2002/01/01' }],
-      ['delete', { match: birthday }],
-    ] as const)
-      await assert.rejects(
-        call(name, member.seq, args),
-        /requires an owner source message/,
-      );
+        .find(({ name }) => name === 'memory.rewrite')!
+        .run({ files });
+    await assert.rejects(
+      rewrite([
+        {
+          file: 'global.md',
+          sections: {
+            background: [
+              { text: 'Agent birthday is 2002/01/01', sourceSeq: member.seq },
+            ],
+          },
+        },
+      ]),
+      /requires an owner source message/,
+    );
+    // One call moves the fact: global notes gain it, the chat notes drop both wordings.
+    await rewrite([
+      {
+        file: 'global.md',
+        sections: {
+          background: [
+            { text: 'Agent speaks Taiwanese', from: [1] },
+            { text: birthday, sourceSeq: owner.seq },
+          ],
+        },
+      },
+      {
+        file: 'chat.md',
+        sections: { background: [{ text: 'Local note', from: [3] }] },
+      },
+    ]);
     yield { type: 'text.final', text: 'NO_REPLY: quiet' };
   });
   const workspace = dirname(f.path);
@@ -3403,7 +3435,7 @@ test('background memory promotes owner facts and rejects global changes sourced 
   const localPath = join(local, 'chat.md');
   await writeFile(
     localPath,
-    `- ${birthday} (2026-12-01, msg birthday)\n- ${paraphrase} (2026-12-01, msg paraphrase)\n${remaining}`,
+    `## To sort\n- ${birthday} (2026-12-01, msg birthday)\n- ${paraphrase} (2026-12-01, msg paraphrase)\n- Local note (2026-12-01, msg local)\n`,
   );
   const global = join(workspace, 'memory');
   await mkdir(global);
@@ -3477,12 +3509,10 @@ test('background memory defaults on with triggering off, excludes incognito, and
       if (request.purpose === 'memory') {
         passes.push(request);
         assert.equal(request.ephemeral, true);
-        assert.deepEqual(request.tools.map(({ name }) => name).sort(), [
-          'memory.delete',
-          'memory.edit',
-          'memory.save',
-          'memory.view',
-        ]);
+        assert.deepEqual(
+          request.tools.map(({ name }) => name),
+          ['memory.rewrite'],
+        );
         const excerpts = request.context
           .filter(({ source }) => source === 'message')
           .map(
@@ -3494,12 +3524,12 @@ test('background memory defaults on with triggering off, excludes incognito, and
         );
         if (preference) {
           const tool = request.tools.find(
-            ({ name }) => name === 'memory.save',
+            ({ name }) => name === 'memory.rewrite',
           )!;
-          const args = {
-            scope: 'person',
-            sourceSeq: preference.seq,
-            text: 'Uses Taipei time',
+          const sections = {
+            preferences: [
+              { sourceSeq: preference.seq, text: 'Uses Taipei time' },
+            ],
           };
           const context = {
             taskId: 'mock',
@@ -3507,11 +3537,15 @@ test('background memory defaults on with triggering off, excludes incognito, and
             principal: { adapterId, userId: '' },
             signal: t.signal,
           };
+          // Only the people whose messages the pass reads have files in it.
           await assert.rejects(
-            tool.run({ ...args, userId: 'bob' }, context),
-            /must come from that person/,
+            tool.run({ files: [{ file: 'people/bob.md', sections }] }, context),
+            /file must be equal to one of the allowed values/,
           );
-          await tool.run(args, context);
+          await tool.run(
+            { files: [{ file: 'people/alice.md', sections }] },
+            context,
+          );
         }
       }
       yield { type: 'text.final', text: 'NO_REPLY: quiet' };
@@ -3567,7 +3601,11 @@ test('background memory defaults on with triggering off, excludes incognito, and
   assert.equal(rows.length, 1);
   const detail = await f.gateway.admin.task(rows[0]!.id);
   assert.equal(detail?.task.purpose, 'memory');
-  assert.equal(detail?.task.status, 'completed');
+  assert.equal(
+    detail?.task.status,
+    'completed',
+    JSON.stringify(detail?.events.filter(({ kind }) => kind === 'error')),
+  );
   const memory = join(
     dirname(f.path),
     'chats',
@@ -3579,11 +3617,11 @@ test('background memory defaults on with triggering off, excludes incognito, and
   );
   assert.match(
     await readFile(memory, 'utf8'),
-    /^- Uses Taipei time \(2025-04-07, msg message-0\)\n$/u,
+    /^## Preferences and agreements\n- Uses Taipei time \(2025-04-07, msg message-0\)\n$/u,
   );
   assert.ok(
     detail.task.tools.some(
-      ({ name, status }) => name === 'memory.save' && status === 'ok',
+      ({ name, status }) => name === 'memory.rewrite' && status === 'ok',
     ),
   );
 
@@ -3613,6 +3651,7 @@ test('background memory defaults on with triggering off, excludes incognito, and
       ...chat,
       id: `earlier-memory-${i}`,
       purpose: 'memory',
+      memoryBatch: { priorFailures: 0, throughSeq: 0 },
       agentId: 'test',
       model: 'first',
       sourceMessageId: 'enable',
@@ -3996,10 +4035,10 @@ test('memory tools skip malformed bullets and delete from files above both size 
   );
   const path = join(dir, 'owner.md');
   await mkdir(dir, { recursive: true });
-  await writeFile(path, malformed + '\n' + keptLine);
+  await writeFile(path, '## To sort\n' + malformed + '\n' + keptLine);
   await f.platform.emit(inbound('view-memory', 'What do you remember?'));
   await f.gateway.idle();
-  assert.deepEqual(views, [{ entries: [kept] }]);
+  assert.deepEqual(views, [{ sections: { 'To sort': [kept] } }]);
   assert.match(JSON.stringify(contexts.at(-1)?.context), /Keep this note/u);
   assert.doesNotMatch(
     JSON.stringify(contexts.at(-1)?.context),
@@ -4008,15 +4047,18 @@ test('memory tools skip malformed bullets and delete from files above both size 
   assert.ok(
     f.logs.some(
       ({ event, reason }) =>
-        event === 'memory.malformed_bullet' && reason === 'Line 1',
+        event === 'memory.malformed_bullet' && reason === 'Line 2',
     ),
   );
 
   assert.ok(Buffer.byteLength(oversized) > 64 * 1024);
-  await writeFile(path, forgottenLine + malformed + '\n' + oversized);
+  await writeFile(
+    path,
+    '## To sort\n' + forgottenLine + malformed + '\n' + oversized,
+  );
   await f.platform.emit(inbound('delete-bullet', 'Forget one note'));
   await f.gateway.idle();
-  assert.equal(await readFile(path, 'utf8'), oversized);
+  assert.equal(await readFile(path, 'utf8'), '## To sort\n' + oversized);
   assert.deepEqual(deletes, [
     { path: 'memory/people/owner.md', changed: true },
   ]);
@@ -4079,7 +4121,7 @@ test('long native user IDs use the same hashed memory file for tools and context
   );
   assert.equal(
     await readFile(path, 'utf8'),
-    '- ' + saved + ' (2026-12-02, msg save-long-id)\n',
+    '## To sort\n- ' + saved + ' (2026-12-02, msg save-long-id)\n',
   );
 
   await say('edit-long-id', 'Correct my language');
@@ -4090,16 +4132,16 @@ test('long native user IDs use the same hashed memory file for tools and context
   );
   assert.equal(
     await readFile(path, 'utf8'),
-    '- ' + updated + ' (2026-12-02, msg edit-long-id)\n',
+    '## To sort\n- ' + updated + ' (2026-12-02, msg edit-long-id)\n',
   );
 
   await say('delete-long-id', 'Forget my language');
   await f.gateway.idle();
   await assert.rejects(readFile(path), { code: 'ENOENT' });
   assert.deepEqual(views, [
-    { entries: [saved + ' (2026-12-02, msg save-long-id)'] },
-    { entries: [updated + ' (2026-12-02, msg edit-long-id)'] },
-    { entries: [] },
+    { sections: { 'To sort': [saved + ' (2026-12-02, msg save-long-id)'] } },
+    { sections: { 'To sort': [updated + ' (2026-12-02, msg edit-long-id)'] } },
+    { sections: {} },
   ]);
   assert.deepEqual(
     writes,

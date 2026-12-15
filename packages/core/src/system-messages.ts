@@ -678,7 +678,35 @@ const messages = {
       default: 'Background memory consolidation is on in this chat (default).',
       off: 'Background memory consolidation is off in this chat.',
       on: 'Background memory consolidation is on in this chat.',
-      usage: `Usage: ${c('/memory')} [on|off]`,
+      usage: `Usage: ${c('/memory')} [on|off], or ${c('/memory reorganize')} for the owner`,
+      sections: {
+        people: 'People and relationships',
+        preferences: 'Preferences and agreements',
+        ongoing: 'Ongoing',
+        background: 'Other background',
+        pending: 'To sort',
+      },
+      reorganize: {
+        ownerOnly: 'Only the owner can reorganize memory.',
+        busy: `Memory is already being reorganized. Send ${c('/memory reorganize stop')} to stop it.`,
+        idle: 'No memory reorganization is running.',
+        stopping:
+          'Stopping memory reorganization after the current file. I will report what was done.',
+        snapshotFailed:
+          'Could not save the memory snapshot, so no memory was reorganized. The log has the error.',
+        started: (stamp: string, files: number) =>
+          `Saved memory snapshot ${c(stamp)}. Reorganizing ${files} memory ${files === 1 ? 'file' : 'files'} one at a time; I will report when it finishes. Send ${c('/memory reorganize stop')} to stop.`,
+        finished: (
+          stamp: string,
+          done: number,
+          failed: readonly string[],
+          stopped: boolean,
+        ) =>
+          [
+            `${stopped ? 'Memory reorganization stopped' : 'Memory reorganization finished'}. Snapshot: ${c(stamp)}. Reorganized: ${done}. Failed: ${failed.length}.`,
+            ...failed.map((file) => `- ${c(file)}`),
+          ].join('\n'),
+      },
     },
     trigger: {
       always: `I now read every message in this group and reply when it helps. Use ${c('/trigger mention')} to reply only when mentioned.`,
@@ -1602,7 +1630,34 @@ const messages = {
       default: '這個對話的背景記憶整理為開啟（預設）。',
       off: '這個對話的背景記憶整理已關閉。',
       on: '這個對話的背景記憶整理已開啟。',
-      usage: `用法：${c('/memory')} [on|off]`,
+      usage: `用法：${c('/memory')} [on|off]，owner 可用 ${c('/memory reorganize')}`,
+      sections: {
+        people: '人物與關係',
+        preferences: '偏好與約定',
+        ongoing: '進行中的事',
+        background: '其他背景',
+        pending: '待整理',
+      },
+      reorganize: {
+        ownerOnly: '只有 owner 可以重整記憶。',
+        busy: `記憶重整正在進行。傳 ${c('/memory reorganize stop')} 可停止。`,
+        idle: '目前沒有進行中的記憶重整。',
+        stopping: '目前這份整理完就停止記憶重整，之後回報完成了哪些。',
+        snapshotFailed:
+          '無法儲存記憶快照，所以沒有重整任何記憶。錯誤已記在 log。',
+        started: (stamp: string, files: number) =>
+          `已儲存記憶快照 ${c(stamp)}。接著逐份重整 ${files} 份記憶，完成後回報。傳 ${c('/memory reorganize stop')} 可停止。`,
+        finished: (
+          stamp: string,
+          done: number,
+          failed: readonly string[],
+          stopped: boolean,
+        ) =>
+          [
+            `${stopped ? '記憶重整已停止' : '記憶重整完成'}。快照：${c(stamp)}。已重整：${done} 份。失敗：${failed.length} 份。`,
+            ...failed.map((file) => `- ${c(file)}`),
+          ].join('\n'),
+      },
     },
     trigger: {
       always: `之後我會看這個群組的每則訊息，需要時回應。用 ${c('/trigger mention')} 可改回只在被提及時回應。`,

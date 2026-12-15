@@ -21,6 +21,7 @@ import {
   EnvironmentChecks,
   Gateway,
   GuidedSetup,
+  memorySectionsMigration,
   migrateExecKindList,
   migrateWorkspaceLayout,
   platformGuidesDirectory,
@@ -588,7 +589,11 @@ async function initialize(
     await loadSettings(workspace, registry),
   );
   // A new workspace starts in the current layout and chat settings files.
-  for (const name of [workspaceLayoutMigration, chatSettingsFileMigration])
+  for (const name of [
+    workspaceLayoutMigration,
+    chatSettingsFileMigration,
+    memorySectionsMigration,
+  ])
     if (!store.dataMigrationApplied(name))
       store.recordDataMigration(name, Date.now());
   store.close();

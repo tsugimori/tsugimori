@@ -4941,7 +4941,14 @@ export class SqliteStore implements Store {
         status: tasks.status,
       })
       .from(tasks)
-      .where(and(chatScope(tasks, ref), eq(tasks.purpose, 'memory')))
+      .where(
+        and(
+          chatScope(tasks, ref),
+          eq(tasks.purpose, 'memory'),
+          // Only batch passes; a /memory reorganize pass has no batch.
+          isNotNull(tasks.memoryBatch),
+        ),
+      )
       .orderBy(desc(tasks.createdAt), sql`${tasks}.rowid desc`)
       .limit(12)
       .all();
@@ -4962,6 +4969,7 @@ export class SqliteStore implements Store {
         messageId: messages.messageId,
         recordedAt: messages.recordedAt,
         migratedFromChatId: messages.migratedFromChatId,
+        replyTo: messages.replyTo,
         revision: messages.revision,
         text: messages.text,
       })

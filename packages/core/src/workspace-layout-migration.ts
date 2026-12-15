@@ -56,6 +56,10 @@ import {
 } from './chat-settings-migration.ts';
 import { describeError } from './errors.ts';
 import { logToStderr } from './hooks.ts';
+import {
+  memorySectionsMigration,
+  migrateMemorySections,
+} from './memory-sections-migration.ts';
 import { grantIdentity, permissionsFilename, userKey } from './operators.ts';
 import { sandboxEgressFilename } from './sandbox-egress.ts';
 import {
@@ -394,7 +398,8 @@ export function migratedAgentId(id: string) {
  *
  * Afterwards, and recorded separately as `chat-settings-file`, each chat's
  * `.config/agents.json` becomes `.config/settings.json`; see
- * `migrateChatSettingsFiles`.
+ * `migrateChatSettingsFiles`. Then, recorded as `memory-sections`, memory
+ * files without section headings get one; see `migrateMemorySections`.
  *
  * The caller must hold the workspace gateway socket, so no current gateway
  * runs. A gateway of an earlier release listens on `data/.remove/`; the
@@ -430,6 +435,10 @@ export async function migrateWorkspaceLayout(
         await migrateChatSettingsFiles(workspace, log);
         store.recordDataMigration(chatSettingsFileMigration, now());
         log({ level: 'info', event: 'workspace.chat_settings_migrated' });
+      }
+      if (!store.dataMigrationApplied(memorySectionsMigration)) {
+        await migrateMemorySections(workspace, localeOf(config), log);
+        store.recordDataMigration(memorySectionsMigration, now());
       }
     } finally {
       store.close();

@@ -152,7 +152,7 @@ test('rewriting or forgetting memory starts a new session without the old conten
   await mkdir(memory, { recursive: true });
   await writeFile(
     join(memory, 'owner.md'),
-    '- Likes tea (2026-12-01, msg tea)\n',
+    '## Preferences and agreements\n- Likes tea (2026-12-01, msg tea)\n',
   );
   const say = async (id: string) => {
     await f.platform.emit(inbound(id, id, { at }));
@@ -195,12 +195,16 @@ test('a background memory pass that only adds keeps the session and the next tur
         )
         .find(({ messageId }) => messageId === 'tea')!;
       await request.tools
-        .find((tool) => tool.name === 'memory.save')!
+        .find((tool) => tool.name === 'memory.rewrite')!
         .run({
-          scope: 'person',
-          userId: 'alice',
-          sourceSeq: source.seq,
-          text: 'Likes tea',
+          files: [
+            {
+              file: 'people/alice.md',
+              sections: {
+                preferences: [{ sourceSeq: source.seq, text: 'Likes tea' }],
+              },
+            },
+          ],
         });
       yield { type: 'text.final', text: 'NO_REPLY: quiet' };
       return;

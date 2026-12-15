@@ -362,6 +362,7 @@ export type MemoryMessage = Pick<
   | 'userId'
   | 'text'
   | 'migratedFromChatId'
+  | 'replyTo'
   | 'revision'
 > & { at: number | null };
 
@@ -1540,6 +1541,7 @@ export interface Store {
     limit: number,
     throughSeq?: number,
   ): MemoryMessage[];
+  /** The chat's latest background consolidation passes over message batches. */
   memoryRuns(
     ref: ChatRef,
   ): Pick<TaskRecord, 'createdAt' | 'finishedAt' | 'memoryBatch' | 'status'>[];

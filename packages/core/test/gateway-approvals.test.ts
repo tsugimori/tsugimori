@@ -3359,7 +3359,11 @@ for (const locale of ['en', 'zh-TW'] as const) {
           `/operator system remove <${target}> [${items}…]`,
         ],
       ],
-      ['/memory unknown', ['/memory'], ['/memory [on|off]']],
+      [
+        '/memory unknown',
+        ['/memory', '/memory reorganize'],
+        ['/memory [on|off]'],
+      ],
       ['/trigger unknown', ['/trigger'], ['/trigger [always|mention|off]']],
       ['/thinking unknown', ['/thinking'], ['/thinking <low|default>']],
       ['/fast unknown', ['/fast'], ['/fast <on|off|default>']],

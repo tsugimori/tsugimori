@@ -3007,7 +3007,7 @@ test('a member’s scoped turn does not load the work chat’s memory notes', as
   await mkdir(memory, { recursive: true });
   await writeFile(
     join(memory, 'chat.md'),
-    '- Secret ticket note (2026-12-02, msg note)\n',
+    '## To sort\n- Secret ticket note (2026-12-02, msg note)\n',
   );
   const sees = (request: AgentRequest) =>
     request.context.some(({ content }) =>
@@ -4046,7 +4046,7 @@ test('review5 #1: a scoped member turn cannot reach other chats through memory o
   await mkdir(memory, { recursive: true });
   await writeFile(
     join(memory, 'chat.md'),
-    '- Customer X uses a private endpoint (2026-12-02, msg note)\n',
+    '## To sort\n- Customer X uses a private endpoint (2026-12-02, msg note)\n',
   );
   // The owner adds a DM screenshot, and moves another DM message out again.
   await f.send('d0', 'screenshot', {

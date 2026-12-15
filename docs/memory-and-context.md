@@ -105,19 +105,47 @@ The agent keeps short Markdown notes at three scopes. Each entry is a single bul
 
 | Scope  | File                                                 | Limit          | Use it for                                                                       |
 | ------ | ---------------------------------------------------- | -------------- | -------------------------------------------------------------------------------- |
-| Global | `memory/global.md` in the workspace                  | 2 KiB          | The agent's identity, character details such as its birthday, standing defaults. |
-| Chat   | `chats/<adapter-id>/<chat-id>/memory/chat.md`        | 2 KiB          | Durable facts about the chat and open commitments.                               |
-| Person | `chats/<adapter-id>/<chat-id>/memory/people/<id>.md` | 1 KiB per user | Preferences and facts a person shared about themselves.                          |
+| Global | `memory/global.md` in the workspace                  | 4 KiB          | The agent's identity, character details such as its birthday, standing defaults. |
+| Chat   | `chats/<adapter-id>/<chat-id>/memory/chat.md`        | 4 KiB          | Durable facts about the chat, agreed ways of working, and open commitments.      |
+| Person | `chats/<adapter-id>/<chat-id>/memory/people/<id>.md` | 2 KiB per user | Preferences and facts a person shared about themselves.                          |
+
+Every file is one document in sections, in this order; empty sections are left out. The headings follow the workspace `locale`:
+
+| Section                    | `en` heading                 | `zh-TW` heading |
+| -------------------------- | ---------------------------- | --------------- |
+| People and relationships   | `People and relationships`   | `人物與關係`    |
+| Preferences and agreements | `Preferences and agreements` | `偏好與約定`    |
+| Ongoing matters            | `Ongoing`                    | `進行中的事`    |
+| Other background           | `Other background`           | `其他背景`      |
+| New bullets                | `To sort`                    | `待整理`        |
+
+```markdown
+## 人物與關係
+
+- 小明的女兒是小美 (2026-12-02, msg 512)
+
+## 進行中的事
+
+- 小明一家 12/18 出發去沖繩（到 2026-12-22） (2026-12-10, msg 540)
+
+## 待整理
+
+- 小美想學畫圖 (2026-12-14, msg 570)
+```
+
+A bullet is one fact in about 50 characters, with names instead of platform IDs and absolute dates instead of relative ones. A bullet that matters only until a date ends with `（到 YYYY-MM-DD）` or `(until YYYY-MM-DD)`. Once that date has passed in the workspace `timezone`, the gateway deletes the bullet without asking a model: it leaves the bullet out of the context at once and removes it from the file in the background, or with the next write. A line outside a known section, or without a source tag, is malformed: the gateway logs `memory.malformed_bullet` and ignores it.
 
 Person files are named by the encoded native user ID. When the encoded ID exceeds 200 bytes, the file name is `@sha256-<hex>.md`. A file over its limit is left out of the context until it is trimmed.
 
 ### What the agent saves
 
-In an addressed turn, the agent saves and consolidates durable preferences, chat facts, and open commitments with `memory.save` and `memory.edit`. It reuses existing bullets and drops obsolete ones. Chat and person bullets record the source date and message ID:
+In an addressed turn, the agent saves and consolidates durable preferences, chat facts, and open commitments with `memory.save` and `memory.edit`. It reuses existing bullets and drops obsolete ones. `memory.save` adds a bullet to the `To sort` section, where it takes effect at once; the next background consolidation sorts it into the document. `memory.edit` keeps a bullet in its section, and `memory.view` returns the bullets by section. Chat and person bullets record the source date and message ID:
 
 ```markdown
 - Prefers answers in English (2026-12-02, msg 42)
 ```
+
+The text never repeats what the source tag holds, such as the date it was said or a message ID.
 
 Global notes come only from the owner's own statements or corrections. The gateway checks that the source message's platform sender ID is the owner's for every global write. Forwards, quotes, chat-specific details, other people's information, and private chat material unrelated to the agent stay out of global notes. A global bullet also names the source chat:
 
@@ -143,14 +171,14 @@ Each of these blocks holds the complete notes of one scope: global, the chat, or
 
 ### When a memory change starts a new session
 
-| Change                                                                                                                                             | Session                                                                    |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `memory.save` or `memory.edit` that keeps every earlier bullet of the file, such as a plain save, in an addressed turn or background consolidation | Continues; the next turn gets the scope's new version.                     |
-| `memory.save` or `memory.edit` that removes or rewrites an earlier bullet, including `drop` and an edit of an existing bullet                      | Starts anew on the next turn, so the old text is no longer in the context. |
-| Background consolidation that removes chat bullets after promoting a fact to global notes                                                          | Starts anew on the next turn.                                              |
-| `memory.delete`, including deleting a whole person file                                                                                            | Starts anew on the next turn.                                              |
+| Change                                                                                                                        | Session                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `memory.save` or `memory.edit` that keeps every earlier bullet of the file, such as a plain save, in an addressed turn        | Continues; the next turn gets the scope's new version.                     |
+| `memory.save` or `memory.edit` that removes or rewrites an earlier bullet, including `drop` and an edit of an existing bullet | Starts anew on the next turn, so the old text is no longer in the context. |
+| A background or `/memory reorganize` rewrite that drops or rewrites an earlier bullet                                         | Starts anew on the next turn.                                              |
+| `memory.delete`, including deleting a whole person file                                                                       | Starts anew on the next turn.                                              |
 
-A change to global notes that starts anew does so in every chat that is not incognito.
+A change to global notes that starts anew does so in every chat that is not incognito. Removing an expired bullet does not start anew: the scope's next block, without the bullet, replaces the earlier one.
 
 ### View and forget
 
@@ -169,19 +197,44 @@ Memory changes appear in the task record, which `/api/task` returns and the [adm
 
 ### Background consolidation
 
-Background consolidation reviews recent messages and saves durable facts without anyone addressing the agent. It is on by default in allowlisted chats. Send `/memory` to see its status. The owner and operators with the `/memory` command grant can change it with the buttons, `/memory on`, or `/memory off`.
+Background consolidation rewrites a chat's memory as whole documents without anyone addressing the agent. It is on by default in allowlisted chats. Send `/memory` to see its status. The owner and operators with the `/memory` command grant can change it with the buttons, `/memory on`, or `/memory off`.
 
-| Behavior        | Value                                                                                  |
-| --------------- | -------------------------------------------------------------------------------------- |
-| Trigger         | 50 new messages, or 30 minutes of quiet after the latest new message.                  |
-| Rate limit      | Up to 12 passes per chat in 24 hours.                                                  |
-| Time limit      | 2 minutes per pass.                                                                    |
-| Failed passes   | Retried after 30 minutes. After two failures, the gateway skips that batch.            |
-| Session         | Ephemeral, using the chat's routed agent, with access only to memory tools.            |
-| Skipped content | Incognito messages and threads. Only messages from chat participants can supply facts. |
-| Output          | Nothing is sent to the chat. Each pass is recorded as a memory task in `/api/tasks`.   |
+A pass reads the chat's complete notes, the notes of everyone who spoke in the batch, and the batch's messages, and writes back whole files with `memory.rewrite`. Each rewritten file is one coherent document: duplicates merged, long or chained bullets rewritten as short ones, outdated, expired and one-off bullets dropped, and the `To sort` section sorted into the other sections. A file that needs no change is not rewritten. Every bullet keeps a source: either the existing bullets it restates or merges, whose latest source tag it takes, or the new message that states it.
 
-A pass saves owner statements about the agent in global notes. After the global save succeeds, it removes equivalent bullets from the source chat's shared notes. Consolidation runs even with `/trigger off`. With consolidation off, addressed turns can still read, save, and forget memory.
+| Behavior        | Value                                                                                                                                                                                                                                                                                                 |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Trigger         | 50 new messages, or 30 minutes of quiet after the latest new message. A batch in which nobody spoke, such as one holding only the agent's replies, runs no pass; the gateway moves past it and logs `memory.batch_skipped`.                                                                           |
+| Rate limit      | Up to 12 passes per chat in 24 hours.                                                                                                                                                                                                                                                                 |
+| Time limit      | 2 minutes per pass.                                                                                                                                                                                                                                                                                   |
+| Failed passes   | Retried after 30 minutes. After two failures, the gateway skips that batch.                                                                                                                                                                                                                           |
+| Session         | Ephemeral, using the chat's routed agent, with access only to `memory.rewrite`.                                                                                                                                                                                                                       |
+| Messages read   | Messages from chat participants, each with its date in the workspace `timezone`. When a message replies to an agent message, that message comes along as context; it is never a source. In a ticket work chat, copies of other chats' messages are skipped, because their own chats consolidate them. |
+| Skipped content | Incognito messages and threads, forwards, and messages from other chats.                                                                                                                                                                                                                              |
+| Output          | Nothing is sent to the chat. Each pass is recorded as a memory task in `/api/tasks`.                                                                                                                                                                                                                  |
+
+A pass reads and may rewrite global notes only when the batch holds a message from the owner, and adds a global bullet only from an owner message about the agent itself. A way of working the owner adopts for this chat, including one for the whole chat from now on, goes into the chat's `Preferences and agreements`; a background pass never writes rules. A person's file takes only that person's own statements.
+
+Before it writes a file, a pass compares the file with the version it read. When the file changed in the meantime, for example because an addressed turn saved a bullet, the pass writes nothing to that file and gets the current version to rewrite again, so a bullet saved during the pass is never lost. Consolidation runs even with `/trigger off`. With consolidation off, addressed turns can still read, save, and forget memory.
+
+### Reorganizing all memory
+
+`/memory reorganize`, from the owner, rewrites every memory file in the workspace once: global notes and every chat and person file. It is meant for after an upgrade that changes how memory is written, and it can run again at any time.
+
+1. The gateway copies every memory file to `data/backups/memory/<stamp>/`, under its workspace-relative path, for example `data/backups/memory/2026-12-15T09-30-00Z/memory/global.md` and `data/backups/memory/2026-12-15T09-30-00Z/chats/line-main/C123/memory/chat.md`. The snapshot is outside every chat directory, the sandboxes and runner jobs cannot read `data/backups`, and update pruning leaves it alone. If the snapshot fails, nothing is reorganized.
+2. It replies with the stamp and the number of files, and rewrites the files one at a time. Each pass sees only its own file, with no messages, and uses the routed agent of the file's chat; global notes use the agent of the chat where the command was sent. Each pass is a memory task in `/api/tasks`.
+3. It replies with the stamp, how many files it rewrote, and which failed.
+
+`/memory reorganize stop` stops after the current file and reports what was done. Only one reorganization runs at a time.
+
+To undo a reorganization, copy the snapshot back on the gateway host, as the user that runs the gateway, from a shell or a `host` runner. Container runners cannot do it, because they cannot read `data/backups` or write the workspace. Replace the workspace path and the stamp:
+
+```sh
+workspace=/path/to/workspace
+stamp=2026-12-15T09-30-00Z
+cp -a "$workspace/data/backups/memory/$stamp/." "$workspace/"
+```
+
+This puts back every file in the snapshot, including files a later turn changed. A file created after the snapshot stays; delete it by hand if needed. Chat and person files also keep their history in each chat's Git repository; global notes have none, so the snapshot is their only earlier version. The restored notes reach a running session with its next turn, because a changed scope is sent again.
 
 ## Sessions
 

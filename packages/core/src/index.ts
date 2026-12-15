@@ -92,7 +92,7 @@ import { Tracer } from '@tsugimori/trace';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -125,7 +125,10 @@ import {
   sandboxApprovalOptions,
   scheduleSummaryText,
 } from './approval-messages.ts';
-import { BackgroundMemory } from './background-memory.ts';
+import {
+  BackgroundMemory,
+  type ReorganizeTarget,
+} from './background-memory.ts';
 import { ChatChoices, supportsChoices } from './chat-choices.ts';
 import {
   canRunCommand,
@@ -194,7 +197,7 @@ import {
   type LoginExpirySend,
   type LoginExpiryTarget,
 } from './login-expiry.ts';
-import { Memory } from './memory.ts';
+import { Memory, snapshotMemory } from './memory.ts';
 import {
   type BranchMerge,
   jobMerge,
@@ -545,6 +548,9 @@ export class Gateway {
     }));
     this.#memory = new Memory({
       log,
+      locale: () => this.#runtime.config.locale,
+      now,
+      timezone: () => this.#runtime.config.timezone,
       parallelWrites,
       redact: (text) => this.#runtime.redactSecrets(text),
       store,
@@ -1798,6 +1804,7 @@ export class Gateway {
       route: (chat, record) => this.#tasks.route(chat, record),
       runtime: this.#runtime,
       store,
+      timezone: () => this.#runtime.config.timezone,
       toolDetails,
       trace: this.#trace,
       workspace,
@@ -2466,6 +2473,72 @@ export class Gateway {
       });
     this.#activeRemoval = { plan, work };
     return work;
+  }
+
+  /**
+   * `/memory reorganize`: snapshots every memory file, then rewrites each
+   * one in its own pass and reports the snapshot, the count and failures.
+   */
+  async #reorganizeMemory(
+    chat: ChatRef,
+    send: CommandSend,
+    report: CommandSend,
+    locale: Config['locale'],
+  ) {
+    const r = systemMessages(locale).memory.reorganize;
+    const log = this.#deps.log;
+    const stamp = new Date(this.#now())
+      .toISOString()
+      .replaceAll(':', '-')
+      .replace(/\.\d+Z$/u, 'Z');
+    let files: string[];
+    try {
+      files = await snapshotMemory(this.#deps.workspace, stamp);
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'memory.snapshot_failed',
+        target: stamp,
+        error: this.#describe(error),
+      });
+      await send(r.snapshotFailed);
+      return;
+    }
+    log({
+      level: 'info',
+      event: 'memory.snapshot_saved',
+      target: stamp,
+      reason: `${files.length} files`,
+    });
+    const targets = files.map((path): ReorganizeTarget => {
+      const parts = path.split(sep);
+      if (parts[0] !== 'chats') return { path, global: true };
+      return {
+        path,
+        chat: {
+          adapterId: decodeURIComponent(parts[1]!),
+          chatId: decodeURIComponent(parts[2]!),
+        },
+        filename: parts.slice(4).join('/'),
+      };
+    });
+    await send(r.started(stamp, targets.length));
+    try {
+      const { done, failed, stopped } = await this.#backgroundMemory.reorganize(
+        targets,
+        chat,
+        stamp,
+      );
+      await report(r.finished(stamp, done, failed, stopped));
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'memory.reorganize_failed',
+        target: stamp,
+        error: this.#describe(error),
+      });
+      await report(r.finished(stamp, 0, files, true));
+    }
   }
 
   #removingPlatform(id: string) {
@@ -7914,6 +7987,29 @@ export class Gateway {
       }
       case 'memory': {
         const target = store.resolveChat(chat);
+        if (args === 'reorganize' || args === 'reorganize stop') {
+          const r = m.memory.reorganize;
+          if (!owner || !isCurrentOwner()) await send(r.ownerOnly);
+          else if (args === 'reorganize stop')
+            await send(
+              this.#backgroundMemory.stopReorganize() ? r.stopping : r.idle,
+            );
+          else if (this.#backgroundMemory.reorganizing) await send(r.busy);
+          else
+            void this.#reorganizeMemory(
+              target,
+              send,
+              respond(undefined, address),
+              locale,
+            ).catch((error: unknown) =>
+              this.#deps.log({
+                level: 'error',
+                event: 'memory.reorganize_failed',
+                error: this.#describe(error),
+              }),
+            );
+          break;
+        }
         if (args === 'on' || args === 'off') {
           if (!isCurrentAuthorized()) break;
           store.setMemoryEnabled(target, args === 'on');
@@ -8731,6 +8827,7 @@ export class Gateway {
 
 export { GuidedSetup, SetupCancelled } from './setup.ts';
 export { chatSettingsFileMigration } from './chat-settings-migration.ts';
+export { memorySectionsMigration } from './memory-sections-migration.ts';
 export {
   execKindListMigration,
   migrateExecKindList,

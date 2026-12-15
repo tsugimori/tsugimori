@@ -50,11 +50,11 @@ test('chat details read standing grants, members and memory scoped to the chat',
   await mkdir(join(memory, 'people'), { recursive: true });
   await writeFile(
     join(memory, 'chat.md'),
-    '- Dinner is at seven (2026-12-01, msg 1)\n',
+    '## Ongoing\n- Dinner is at seven (2026-12-01, msg 1)\n',
   );
   await writeFile(
     join(memory, 'people', 'member.md'),
-    '- Likes tea (2026-12-01, msg 2)\n',
+    '## To sort\n- Likes tea (2026-12-01, msg 2)\n',
   );
 
   const details = await f.gateway.admin.chatDetails(chat);

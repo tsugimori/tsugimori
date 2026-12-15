@@ -554,7 +554,8 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
   const telegramChat = join(workspace, 'chats', telegram.id, '-100');
   assert.equal(
     await readFile(join(telegramChat, 'memory', 'chat.md'), 'utf8'),
-    '- Group fact\n',
+    // The memory step then puts the unsectioned bullets under To sort.
+    '## To sort\n- Group fact\n',
   );
   assert.deepEqual(
     JSON.parse(
@@ -567,7 +568,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
       join(workspace, 'chats', '~work', '1', 'memory', 'chat.md'),
       'utf8',
     ),
-    '- Ticket fact (2026-12-04, msg telegram-main/-100/1)\n',
+    '## To sort\n- Ticket fact (2026-12-04, msg telegram-main/-100/1)\n',
   );
   // The settings file step runs after the layout step.
   assert.deepEqual(
@@ -585,7 +586,8 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
   );
   assert.equal(
     await readFile(join(workspace, 'memory', 'global.md'), 'utf8'),
-    '- Agent birthday (2026-12-02, msg 42, chat telegram-main/-100)\n' +
+    '## To sort\n' +
+      '- Agent birthday (2026-12-02, msg 42, chat telegram-main/-100)\n' +
       '- Agent likes tea (2026-12-03, msg m1, chat teams-personal-a1b2c3/19%3Aabc%40thread.v2)\n',
   );
 
@@ -594,6 +596,7 @@ test('an old workspace moves to the new layout with history, schedules, owners, 
   try {
     assert.ok(store.dataMigrationApplied(workspaceLayoutMigration));
     assert.ok(store.dataMigrationApplied('chat-settings-file'));
+    assert.ok(store.dataMigrationApplied('memory-sections'));
     const chat = { adapterId: telegram.id, chatId: '-100' };
     assert.equal(store.getChat(chat)?.allowlisted, true);
     assert.equal(
