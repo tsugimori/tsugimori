@@ -2161,7 +2161,7 @@
     },
     {
       "name": "ticket.ask",
-      "description": "Create open questions for the owner, one per point, each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.",
+      "description": "Create open questions for the owner, one per point, each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. Every question needs checked; before sending, a reviewer gives back the questions the records answer, whose answer would not change what you do, or whose category does not hold, under returned with the reason and where to look instead, and only the rest are sent. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.",
       "schema": {
         "type": "object",
         "additionalProperties": false,
@@ -2233,7 +2233,7 @@
                 "checked": {
                   "type": "string",
                   "maxLength": 2000,
-                  "description": "For missing_info: what you already checked."
+                  "description": "Required for every question: the sources you checked (messages, ticket and setup records, traces, code, logs, the database), what each showed, and why that still does not settle it. A reviewer reads it before the question is sent."
                 }
               },
               "required": [

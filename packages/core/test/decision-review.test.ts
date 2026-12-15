@@ -316,7 +316,7 @@ test('only a requirements review is told about the principles and how to cite', 
   );
   assert.match(
     instructions!.content,
-    /cites: what it rests on, each as its own entry: message IDs exactly as the id fields show them, ticket numbers such as #7, principle lines and requirement sections\./u,
+    /cites lists what it rests on, each as its own entry: message IDs exactly as the id fields show them, ticket numbers such as #7, principle lines and requirement sections\./u,
   );
   assert.match(record!.content, /"principles":/u);
   for (const action of [
@@ -414,4 +414,24 @@ test('a cancelled review ends only after its directory is created', async () => 
   const result = await review;
   assert.equal(result.status, 'failed');
   assert.equal(runs, 0);
+});
+
+test('a decision review fix that asks the owner must say why the records cannot show the answer', () => {
+  const [rules] = decisionReviewPrompt(
+    {
+      action: { kind: 'decision', autonomous: true, questions: [], text: 'x' },
+      chatMessages: { messages: [], olderOmitted: false },
+      decisionLog: { decisions: [], questions: [] },
+      handledFindings: [],
+      relatedTickets: [],
+      requirements: null,
+      ticket: { id: 1, kind: 'dev', status: 'discussing', title: 'x' },
+      ticketMessages: { messages: [], olderOmitted: false },
+    },
+    'en',
+  );
+  assert.match(
+    rules!.content,
+    /A fix that asks the owner says why the records the assistant can reach \(the ticket and chat records, traces, setup records, logs, the code and the database through a read-only query job\) cannot show the answer; when you cannot say why, the fix says which of them to check first instead of asking\./u,
+  );
 });

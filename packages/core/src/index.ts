@@ -156,7 +156,7 @@ import {
   rulesWriteAction,
   rulesWriteTool,
 } from './content-write.ts';
-import { reviewDecision } from './decision-review.ts';
+import { reviewDecision, reviewQuestions } from './decision-review.ts';
 import { developReader } from './develop.ts';
 import { describeError } from './errors.ts';
 import {
@@ -967,6 +967,24 @@ export class Gateway {
       store,
       trace: this.#trace,
     });
+    /** The gateway parts of a review of ticket `ticketId`: the default agent's main model, in a fresh context without tools. */
+    const reviewer = (ticketId: number) => ({
+      locale: this.#runtime.config.locale,
+      log,
+      redact: (text: string) => toolDetails.redactor()(text),
+      reviewer: () => {
+        const selected = this.#runtime.defaultAgent();
+        return (
+          selected && {
+            agent: selected.agent,
+            model: selected.config.model ?? 'default',
+          }
+        );
+      },
+      sandbox: async () =>
+        scope(await this.#context.workdir(workChat(ticketId))),
+      trace: this.#trace,
+    });
     this.#tickets = new Tickets({
       adapter: (id) =>
         id === workAdapterId ? undefined : this.#runtime.getAdapter(id),
@@ -987,27 +1005,14 @@ export class Gateway {
       ownerRoute: (origin) => this.#ownerRoute(origin),
       merged: (merge, ticketId) => this.#checkAfterMerge(merge, { ticketId }),
       projects: this.#projects,
-      // The default agent's main model, in a fresh context without tools.
       reviewDecision: (input, signal, timeoutMs) =>
         reviewDecision(input, {
-          timeoutMs,
-          locale: this.#runtime.config.locale,
-          log,
-          redact: (text) => toolDetails.redactor()(text),
-          reviewer: () => {
-            const selected = this.#runtime.defaultAgent();
-            return (
-              selected && {
-                agent: selected.agent,
-                model: selected.config.model ?? 'default',
-              }
-            );
-          },
-          sandbox: async () =>
-            scope(await this.#context.workdir(workChat(input.ticket.id))),
+          ...reviewer(input.ticket.id),
           signal,
-          trace: this.#trace,
+          timeoutMs,
         }),
+      reviewQuestions: (input, signal) =>
+        reviewQuestions(input, { ...reviewer(input.ticket.id), signal }),
       store,
       trace: this.#trace,
     });
