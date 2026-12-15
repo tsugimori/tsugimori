@@ -702,6 +702,8 @@ export class RunnerLoop {
         return this.#welcome(message);
       case 'ack':
         return this.#outbox.ack(message.jobId, message.seq);
+      case 'agents.check':
+        return this.#reportAgents();
       case 'job.dispatch':
         return this.#command(message, () => this.#dispatch(message));
       case 'job.reply':
@@ -983,8 +985,8 @@ export class RunnerLoop {
 
   /**
    * Tells the gateway when the agent's login state changed since the last
-   * report, such as a new login with a later expiry; checked hourly and
-   * after a relayed login.
+   * report, such as a new login with a later expiry; checked hourly, after a
+   * relayed login and when the gateway's own login changed (`agents.check`).
    */
   async #reportAgents() {
     if (!this.#ready) return;

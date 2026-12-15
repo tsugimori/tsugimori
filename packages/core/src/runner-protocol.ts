@@ -674,6 +674,13 @@ export type GatewayMessage =
       update?: { required: boolean; sha: string };
     }
   | { jobId: string; seq: number; type: 'ack' }
+  /**
+   * Asks a gateway-host runner to work out its Claude login again and send
+   * `agents` when it changed, because the gateway's own agent login it
+   * follows changed. No answer; a runner that is not connected reports at
+   * its next `hello` anyway.
+   */
+  | { type: 'agents.check' }
   | {
       by: 'lead' | 'owner';
       jobId: string;

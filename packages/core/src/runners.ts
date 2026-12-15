@@ -1929,6 +1929,22 @@ export class RunnerHub {
     });
   }
 
+  /**
+   * Asks every connected gateway-host runner to report its Claude login again,
+   * after the gateway's own agent login changed; runners elsewhere keep their
+   * own login and are not asked. Returns how many were asked.
+   */
+  checkLocalAgents() {
+    let asked = 0;
+    for (const connection of this.#connections.values()) {
+      if (!connection.ready) continue;
+      if (!this.#deps.store.getRunner(connection.runnerId)?.local) continue;
+      if (this.#send(connection, { type: 'agents.check' })) asked += 1;
+    }
+    this.#deps.trace.record('runner.agents_check', { asked });
+    return asked;
+  }
+
   /** Asks the runner to start a login for its agent (`/setup login <runner>`). */
   async startLogin(
     runnerId: string,

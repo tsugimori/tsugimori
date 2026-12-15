@@ -3442,6 +3442,53 @@ test('an agents report updates the runner’s stored login state without asking 
   );
 });
 
+test('a changed gateway login asks only the connected gateway-host runner to report again, and its new login is what /runner show reads', async (t) => {
+  const f = await hubFixture(t);
+  // Not connected: asking is skipped without an error.
+  await f.register('host', true);
+  assert.equal(f.hub.checkLocalAgents(), 0);
+  const host = await f.connect(await f.register('host', true), {
+    capabilities: {
+      ...capabilities,
+      agents: [
+        {
+          kind: 'claude',
+          login: 'shared',
+          auth: { source: 'gateway', type: 'api-key', prefix: 'sk-ant-api' },
+        },
+      ],
+    },
+  });
+  const far = await f.connect(await f.register('far'));
+  assert.equal(f.hub.checkLocalAgents(), 1);
+  await host.next('agents.check');
+  const agents = [
+    {
+      kind: 'claude' as const,
+      login: 'shared' as const,
+      auth: { source: 'gateway' as const, type: 'subscription' as const },
+    },
+  ];
+  host.send({ type: 'agents', agents });
+  await f.until(
+    () => f.hub.capabilities('host')?.agents[0]?.auth?.type === 'subscription',
+  );
+  assert.deepEqual(
+    (f.store.getRunner('host')?.capabilities as { agents?: unknown }).agents,
+    agents,
+  );
+  // A runner on another machine keeps its own login and is not asked.
+  assert.equal(
+    far.received.some(({ type }) => type === 'agents.check'),
+    false,
+  );
+  assert.ok(
+    f.trace.recent.some(
+      ({ attrs, name }) => name === 'runner.agents_check' && attrs.asked === 1,
+    ),
+  );
+});
+
 test('a job session records the CLI credential source in the job trace and log, never a key', async (t) => {
   const f = await hubFixture(t);
   const token = await f.register();
