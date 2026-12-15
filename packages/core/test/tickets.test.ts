@@ -100,6 +100,8 @@ async function ticketsFixture(
   const supplements: string[] = [];
   /** Decision review requests; they are not turns. */
   const reviews: AgentRequest[] = [];
+  /** Reviews of questions before ticket.ask sends them. */
+  const questionReviews: AgentRequest[] = [];
   const state = {
     gate: Promise.withResolvers<void>(),
     sessions: false,
@@ -107,6 +109,10 @@ async function ticketsFixture(
     review: '{"findings":[]}' as Error | string,
     /** When set, the reviewer answers only after it resolves. */
     reviewHold: undefined as Promise<void> | undefined,
+    /** The question reviewer's answer, or an error it fails with. */
+    questionReview: '{"returned":[]}' as Error | string,
+    /** When set, the question reviewer answers only after it resolves. */
+    questionReviewHold: undefined as Promise<void> | undefined,
     /** A tool and its arguments the next job wake-up turn runs. */
     wakeCall: undefined as [string, unknown] | undefined,
     /** Holds every turn after its tool calls while set. */
@@ -119,6 +125,19 @@ async function ticketsFixture(
   const f = await fixture(
     t,
     async function* (request, io) {
+      if (
+        request.purpose === 'decision-review' &&
+        request.context.some(({ content }) =>
+          content.includes('is about to ask the owner the questions'),
+        )
+      ) {
+        questionReviews.push(request);
+        const answer = state.questionReview;
+        if (state.questionReviewHold) await state.questionReviewHold;
+        if (answer instanceof Error) throw answer;
+        yield { type: 'text.final', text: answer };
+        return;
+      }
       if (request.purpose === 'decision-review') {
         reviews.push(request);
         const answer = state.review;
@@ -273,6 +292,7 @@ async function ticketsFixture(
     call,
     command,
     dev,
+    questionReviews,
     results,
     reviews,
     rewrite,
@@ -893,13 +913,24 @@ test('questions are listed in one message that is edited as answers are recorded
   const asked = await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
       {
         text: 'Include archived rows?',
         proposal: 'No',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
       },
-      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
+      {
+        text: 'Run nightly?',
+        proposal: 'Yes',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -1032,8 +1063,18 @@ test('a later ask replaces the questions message with one that lists every open 
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
-      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
+      {
+        text: 'Run nightly?',
+        proposal: 'Yes',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -1054,7 +1095,12 @@ test('a later ask replaces the questions message with one that lists every open 
   await f.call('m4', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Which time zone?', proposal: 'UTC', category: 'no_direction' },
+      {
+        text: 'Which time zone?',
+        proposal: 'UTC',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -1084,7 +1130,12 @@ test('a later ask replaces the questions message with one that lists every open 
   await f.call('m5', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Keep a log?', proposal: 'Yes', category: 'no_direction' },
+      {
+        text: 'Keep a log?',
+        proposal: 'Yes',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -1152,6 +1203,7 @@ test('a question’s Markdown shows as Telegram formatting when it is sent and w
         text: question,
         proposal: 'Add it with `echo`',
         category: 'security',
+        checked: 'Looked at the ticket record',
       },
     ],
   });
@@ -1227,7 +1279,12 @@ test('a platform that cannot edit keeps the questions message, and the agent is 
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -1257,8 +1314,18 @@ test('a member’s reply to several open questions is recorded for the owner; in
     {
       ticket: 2,
       questions: [
-        { text: 'Which day?', proposal: 'Friday', category: 'no_direction' },
-        { text: 'Which room?', proposal: 'A', category: 'no_direction' },
+        {
+          text: 'Which day?',
+          proposal: 'Friday',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
+        {
+          text: 'Which room?',
+          proposal: 'A',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     group({ userId: 'owner' }),
@@ -1314,6 +1381,7 @@ test('a follow-up question to a question waits for the agent and can be reopened
         text: 'SQLite or Postgres?',
         proposal: 'SQLite',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
       },
     ],
   });
@@ -1371,8 +1439,18 @@ test('a short ack without a reply target leaves questions open', async (t) => {
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'A?', proposal: 'a', category: 'no_direction' },
-      { text: 'B?', proposal: 'b', category: 'no_direction' },
+      {
+        text: 'A?',
+        proposal: 'a',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
+      {
+        text: 'B?',
+        proposal: 'b',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.send('m3', '好');
@@ -1633,7 +1711,7 @@ test('in the work chat only ticket.ask asks the owner, the general guideline sta
       content.includes('If a further step seems useful'),
     );
   const ticketOnly =
-    'In this chat, ticket.ask is the only way to put a decision to the owner: your reply does not ask the owner a question or for agreement. A next step outside the categories for the owner is your decision: do it and report what you did.';
+    'In this chat, ticket.ask is the only way to put a decision to the owner, and only after you checked the records, code and logs yourself: your reply does not ask the owner a question or for agreement, and each question says in checked what you looked at and why that does not settle it; a reviewer gives back, before the owner sees it, a question the records answer, one whose answer would not change what you do, and one in the wrong category. A next step outside the categories for the owner is your decision: do it and report what you did.';
   const irreversible =
     'irreversible (doing it loses something that cannot be got back, such as unpushed changes, an external message already sent or deleted data; an action that can be redone or undone without loss is not irreversible)';
   // An ordinary chat in chat mode.
@@ -1705,7 +1783,12 @@ test('ticket.ask needs one of the six categories, and missing_info what was chec
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Fine?', proposal: 'A', category: 'cost' },
+      {
+        text: 'Fine?',
+        proposal: 'A',
+        category: 'cost',
+        checked: 'Looked at the ticket record',
+      },
       { text: 'Which?', proposal: 'A' },
     ],
   });
@@ -1735,8 +1818,8 @@ test('ticket.ask needs one of the six categories, and missing_info what was chec
     categories.map((category, index) => [
       `#1-Q${index + 1}`,
       category,
-      // Only missing_info keeps what was checked.
-      category === 'missing_info' ? 'The config and the logs' : undefined,
+      // Every category keeps what was checked.
+      'The config and the logs',
     ]),
   );
   // The owner reads the category in the workspace language.
@@ -2260,7 +2343,14 @@ test('members are refused every ticket tool except reports, with the same tool l
       'ticket.ask',
       {
         ticket: 2,
-        questions: [{ text: 'Q?', proposal: 'A', category: 'no_direction' }],
+        questions: [
+          {
+            text: 'Q?',
+            proposal: 'A',
+            category: 'no_direction',
+            checked: 'Looked at the ticket record',
+          },
+        ],
       },
     ],
     ['ticket.artifact', { ticket: 2, kind: 'note', title: 'N', body: 'B' }],
@@ -2421,7 +2511,12 @@ test('a ticket opened from a work chat keeps its origin chat and owner-less tick
   const asked = await f.call('m3', 'ticket.ask', {
     ticket: bare.id,
     questions: [
-      { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+      {
+        text: 'Which colour?',
+        proposal: 'Blue',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -2463,7 +2558,12 @@ test('a ticket message is not delivered when no chat can receive it', async (t) 
     {
       ticket: bare.id,
       questions: [
-        { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+        {
+          text: 'Which colour?',
+          proposal: 'Blue',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     group({ userId: 'owner' }),
@@ -2725,7 +2825,12 @@ test('a ticket opened in a member’s DM belongs to that DM', async (t) => {
     {
       ticket: ticket.id,
       questions: [
-        { text: 'Never sent', proposal: 'No', category: 'no_direction' },
+        {
+          text: 'Never sent',
+          proposal: 'No',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     dm(),
@@ -2734,7 +2839,12 @@ test('a ticket opened in a member’s DM belongs to that DM', async (t) => {
   await f.call('m2', 'ticket.ask', {
     ticket: ticket.id,
     questions: [
-      { text: 'Which day?', proposal: 'Monday', category: 'no_direction' },
+      {
+        text: 'Which day?',
+        proposal: 'Monday',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -2786,7 +2896,12 @@ test('a member’s scoped turn hides answers and sessions from other chats; sing
   await f.call('m2', 'ticket.ask', {
     ticket: 2,
     questions: [
-      { text: 'Budget?', proposal: 'Small', category: 'no_direction' },
+      {
+        text: 'Budget?',
+        proposal: 'Small',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.call('m3', 'ticket.decide', {
@@ -2946,7 +3061,12 @@ async function mixSecrets(f: Awaited<ReturnType<typeof groupFixture>>) {
   await f.call('m2', 'ticket.ask', {
     ticket: 2,
     questions: [
-      { text: 'Budget?', proposal: 'Small', category: 'no_direction' },
+      {
+        text: 'Budget?',
+        proposal: 'Small',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.call('m3', 'ticket.decide', {
@@ -2980,7 +3100,12 @@ test('review2 #1: a child split from a group ticket belongs to the group', async
     {
       ticket: child.id,
       questions: [
-        { text: 'Ship it?', proposal: 'Yes', category: 'no_direction' },
+        {
+          text: 'Ship it?',
+          proposal: 'Yes',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     f.inThread({ userId: 'owner' }),
@@ -3015,7 +3140,12 @@ test('review2 #2: member text never reaches trusted ticket blocks', async (t) =>
     {
       ticket: 2,
       questions: [
-        { text: 'Colour?', proposal: 'Blue', category: 'no_direction' },
+        {
+          text: 'Colour?',
+          proposal: 'Blue',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     f.inThread({ userId: 'owner' }),
@@ -3271,7 +3401,12 @@ test('review2 #7: answered questions in member turns wait for the owner', async 
   await f.call('m1', 'ticket.ask', {
     ticket: id,
     questions: [
-      { text: 'Which day?', proposal: 'Monday', category: 'no_direction' },
+      {
+        text: 'Which day?',
+        proposal: 'Monday',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -3569,8 +3704,18 @@ test('review4 #2: a blanket answer after a forward still names the closed questi
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Restart?', proposal: 'Yes', category: 'no_direction' },
-      { text: 'Notify?', proposal: 'No', category: 'no_direction' },
+      {
+        text: 'Restart?',
+        proposal: 'Yes',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
+      {
+        text: 'Notify?',
+        proposal: 'No',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -3639,7 +3784,12 @@ test('a member’s ticket thread turn gets only the ticket number, title, status
     {
       ticket: 2,
       questions: [
-        { text: 'Colour?', proposal: 'Blue', category: 'no_direction' },
+        {
+          text: 'Colour?',
+          proposal: 'Blue',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     f.inThread({ userId: 'owner' }),
@@ -3675,7 +3825,12 @@ test('review3 #7: split refuses to promote a decided question', async (t) => {
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Delivery?', proposal: 'Polling', category: 'no_direction' },
+      {
+        text: 'Delivery?',
+        proposal: 'Polling',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.call('m3', 'ticket.decide', {
@@ -3778,7 +3933,12 @@ test('members never see answers and decisions, even from their own chat', async 
     {
       ticket: 2,
       questions: [
-        { text: 'Endpoint?', proposal: 'Public', category: 'no_direction' },
+        {
+          text: 'Endpoint?',
+          proposal: 'Public',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     f.inThread({ userId: 'owner' }),
@@ -3836,7 +3996,12 @@ test('review4 #3: merging carries answered questions to the target', async (t) =
   await f.call('m3', 'ticket.ask', {
     ticket: 2,
     questions: [
-      { text: 'Delivery?', proposal: 'Polling', category: 'no_direction' },
+      {
+        text: 'Delivery?',
+        proposal: 'Polling',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -4105,7 +4270,12 @@ test('review5 #5: a ticket turn gets the guidance of the platform it replies on'
   await f.call('m1', 'ticket.ask', {
     ticket: ticket.id,
     questions: [
-      { text: 'Which colour?', proposal: 'Blue', category: 'no_direction' },
+      {
+        text: 'Which colour?',
+        proposal: 'Blue',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -4356,7 +4526,12 @@ test('the ticket state lists waiting questions, and members never get it', async
     {
       ticket: 2,
       questions: [
-        { text: 'Which DB?', proposal: 'SQLite', category: 'no_direction' },
+        {
+          text: 'Which DB?',
+          proposal: 'SQLite',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+        },
       ],
     },
     group({ userId: 'owner' }),
@@ -4485,7 +4660,12 @@ test('dev mode: a reply is a hint, but a reply to a question still answers it', 
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Keep the old page?', proposal: 'No', category: 'no_direction' },
+      {
+        text: 'Keep the old page?',
+        proposal: 'No',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -4995,7 +5175,12 @@ test('decisions and requirements are reviewed without blocking, and findings rea
   await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'Which provider?', proposal: 'GitHub', category: 'no_direction' },
+      {
+        text: 'Which provider?',
+        proposal: 'GitHub',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -7299,7 +7484,12 @@ test('/tickets home moves a ticket’s discussion to the chat where the owner ru
   await f.call('m5', 'ticket.ask', {
     ticket: 2,
     questions: [
-      { text: 'Which day?', proposal: 'Friday', category: 'no_direction' },
+      {
+        text: 'Which day?',
+        proposal: 'Friday',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -8338,8 +8528,18 @@ test('a console answer records a question like a reply to its questions message'
   const asked = await f.call('m2', 'ticket.ask', {
     ticket: 1,
     questions: [
-      { text: 'CSV or JSON?', proposal: 'CSV', category: 'no_direction' },
-      { text: 'Run nightly?', proposal: 'Yes', category: 'no_direction' },
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
+      {
+        text: 'Run nightly?',
+        proposal: 'Yes',
+        category: 'no_direction',
+        checked: 'Looked at the ticket record',
+      },
     ],
   });
   await f.settled();
@@ -8457,7 +8657,14 @@ test('ticket.ask checks options, and a question without options needs a proposal
   ] as const) {
     const refused = await f.call(`r${++n}`, 'ticket.ask', {
       ticket: 1,
-      questions: [{ text: 'Which?', category: 'no_direction', ...question }],
+      questions: [
+        {
+          text: 'Which?',
+          category: 'no_direction',
+          checked: 'Looked at the ticket record',
+          ...question,
+        },
+      ],
     });
     assert.match(String(refused.error), pattern);
   }
@@ -8468,6 +8675,7 @@ test('ticket.ask checks options, and a question without options needs a proposal
       {
         text: 'Which format?',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
         options: [
           { label: '(A)', short: 'CSV', text: 'CSV, one row per order' },
           { label: 'b', short: 'JSON', text: 'JSON lines' },
@@ -8508,6 +8716,7 @@ test('options are listed in the questions message with a button each, and the ow
       {
         text: 'Which format?',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
         options: [
           { label: 'a', short: 'CSV', text: 'CSV, one row per order' },
           { label: 'b', short: 'JSON', text: 'JSON lines' },
@@ -8516,6 +8725,7 @@ test('options are listed in the questions message with a button each, and the ow
       {
         text: 'How often?',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
         options: [
           { label: 'a', short: 'Nightly', text: 'Every night' },
           { label: 'b', short: 'Weekly', text: 'Every Monday' },
@@ -8650,6 +8860,7 @@ test('the console answers a question with options by option', async (t) => {
       {
         text: 'Which format?',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
         options: [
           { label: 'a', short: 'CSV', text: 'CSV' },
           { label: 'b', short: 'JSON', text: 'JSON lines' },
@@ -8713,6 +8924,7 @@ test('a question without options keeps its text-only message and the reply flow'
         text: 'CSV or JSON? (a) CSV (b) JSON',
         proposal: '(a) CSV',
         category: 'no_direction',
+        checked: 'Looked at the ticket record',
       },
     ],
   });
@@ -9051,4 +9263,457 @@ test('the job pages list, filter and show runner jobs with their reasons, answer
   const local = job({ label: 'local', provider: 'local' });
   assert.equal(f.gateway.develop.job(local.id, now), undefined);
   assert.deepEqual(f.gateway.develop.runnerJobs(now).runners, []);
+});
+
+const questionSpans = (f: {
+  trace: {
+    recent: readonly {
+      attrs: Record<string, unknown>;
+      durationMs: number;
+      name: string;
+      status: string;
+    }[];
+  };
+}) => f.trace.recent.filter(({ name }) => name === 'ticket.question_review');
+
+/** The record and questions a question review request reads. */
+const questionReviewed = (request: AgentRequest) => {
+  const block = request.context.find(({ content }) =>
+    content.startsWith('<untrusted_ticket_record>'),
+  )!;
+  return JSON.parse(
+    block.content
+      .replace('<untrusted_ticket_record>\n', '')
+      .replace('\n</untrusted_ticket_record>', ''),
+  ) as {
+    chatMessages: { messages: { text: string }[] };
+    questions: {
+      category: string;
+      checked: string;
+      options?: string[];
+      question: number;
+      text: string;
+    }[];
+  };
+};
+
+const questionReviewRules = (request: AgentRequest) =>
+  request.context.find(
+    ({ source, trust }) => source === 'system' && trust === 'trusted',
+  )!.content;
+
+test('ticket.ask needs checked for every question, whatever its category, and refuses “none”', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Keys' });
+  await f.settled();
+  let n = 0;
+  for (const category of [
+    'irreversible',
+    'cost',
+    'security',
+    'deviation',
+    'no_direction',
+    'missing_info',
+  ])
+    for (const checked of [undefined, '  ', '無', 'none.', 'N/A', '-']) {
+      const refused = await f.call(`r${++n}`, 'ticket.ask', {
+        ticket: 1,
+        questions: [
+          {
+            text: 'Revoke the key?',
+            proposal: 'Keep it',
+            category,
+            ...(checked !== undefined && { checked }),
+          },
+        ],
+      });
+      assert.match(
+        String(refused.error),
+        // missing_info keeps its own wording, shared with job.escalate.
+        category === 'missing_info'
+          ? /Question 1 (is missing_info, which )?needs checked/u
+          : /Question 1 needs checked: the messages, records, traces, code, logs or database you looked at, what they showed, and why that still does not settle it/u,
+        `${category} ${String(checked)}`,
+      );
+    }
+  await f.settled();
+  assert.deepEqual(f.store.ticketQuestions({ ticketId: 1 }), []);
+  // Refused questions never reach the reviewer.
+  assert.equal(f.questionReviews.length, 0);
+  // What was checked is kept for every category.
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'Pay for the bigger plan?',
+        proposal: 'Yes',
+        category: 'cost',
+        checked: 'Billing page: the plan is at its limit',
+      },
+    ],
+  });
+  await f.settled();
+  assert.deepEqual(
+    f.store.ticketQuestions({ ticketId: 1 }).map(({ checked }) => checked),
+    ['Billing page: the plan is at its limit'],
+  );
+});
+
+/** Question options as ticket.ask takes them, labelled a, b, …. */
+const choices = (...texts: string[]) =>
+  texts.map((text, index) => ({
+    label: String.fromCharCode(97 + index),
+    short: text.slice(0, 12),
+    text,
+  }));
+
+/** The situation of #143-Q4: the key was changed by the owner in a DM, which the setup records show. */
+const q4 = {
+  text: '15:49 換 key 是你換的嗎？',
+  category: 'security',
+  checked: '看了這張單的訊息，沒看到誰換的',
+  options: choices('是我換的，維持現狀', '撤銷那把 key'),
+};
+
+test('#143-Q4 again: a question the setup records answer is given back with where to look, and the owner never sees it', async (t) => {
+  const f = await ticketsFixture(t, { locale: 'zh-TW' });
+  const { edits } = editable(f);
+  await f.call('m1', 'ticket.open', { kind: 'ops', title: 'Claude key' });
+  await f.settled();
+  f.state.questionReview = JSON.stringify({
+    returned: [
+      {
+        question: 1,
+        type: 'answerable',
+        reason: '誰在 15:49 換 key、在哪個聊天室換的，setup 紀錄查得到。',
+        instead: '查 15:49 前後的 setup.result 與 claude.key_check trace',
+      },
+    ],
+  });
+  const before = f.platform.sent.length;
+  const result = await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [q4],
+  });
+  await f.settled();
+  // The question as asked, option (b) included, went to the reviewer in one request.
+  assert.equal(f.questionReviews.length, 1);
+  const reviewed = questionReviewed(f.questionReviews[0]!);
+  assert.deepEqual(reviewed.questions, [
+    {
+      question: 1,
+      text: q4.text,
+      proposal: q4.options[0]!.text,
+      options: q4.options.map(({ text }) => text),
+      category: 'security',
+      checked: q4.checked,
+    },
+  ]);
+  const rules = questionReviewRules(f.questionReviews[0]!);
+  assert.match(rules, /setup\.result/u);
+  assert.match(
+    rules,
+    /A follow-up action inside an option that only applies once a fact is established, such as “if it was not you, revoke the key”, does not make the question such an approval/u,
+  );
+  // Given back, with where to look, and nothing was created or sent.
+  assert.deepEqual(result.questions, []);
+  assert.deepEqual(result.returned, [
+    {
+      question: 1,
+      text: q4.text,
+      type: 'answerable',
+      reason: '誰在 15:49 換 key、在哪個聊天室換的，setup 紀錄查得到。',
+      instead: '查 15:49 前後的 setup.result 與 claude.key_check trace',
+    },
+  ]);
+  assert.match(
+    String(result.note),
+    /were not sent and the owner does not see them/u,
+  );
+  assert.deepEqual(f.store.ticketQuestions({ ticketId: 1 }), []);
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text }) => text),
+    ['Done'],
+  );
+  assert.deepEqual(edits, []);
+  // The trace has the review's result and how long it took.
+  const [span] = questionSpans(f);
+  assert.equal(span?.status, 'ok');
+  assert.equal(span?.attrs.returnedCount, 1);
+  assert.match(String(span?.attrs.returned), /setup\.result/u);
+  assert.equal(typeof span?.durationMs, 'number');
+  const logged = f.logs.find(({ event }) => event === 'ticket.question_review');
+  assert.equal(logged?.outcome, '1 of 1 returned');
+});
+
+test('a question whose options do the same thing is given back, and only the questions that pass are sent', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  // Two earlier open questions stay in the message.
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'The requirements do not say',
+      },
+    ],
+  });
+  await f.settled();
+  const live = f.store.ticketQuestions({ ticketId: 1 })[0]!.messageRef;
+  f.state.questionReview = JSON.stringify({
+    returned: [
+      {
+        question: 1,
+        type: 'no_difference',
+        reason: 'Both options restart the export the same way.',
+        instead: 'Decide by the evidence and log it with ticket.decide.',
+      },
+    ],
+  });
+  const before = f.platform.sent.length;
+  const result = await f.call('m3', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'Restart the export now or in a minute?',
+        options: choices('Restart it now', 'Restart it in a minute'),
+        category: 'no_direction',
+        checked: 'The export log: it stopped at 12:00',
+      },
+      {
+        text: 'Include archived rows?',
+        proposal: 'No',
+        category: 'no_direction',
+        checked: 'The requirements and the owner’s messages do not say',
+      },
+    ],
+  });
+  await f.settled();
+  // One review request for both.
+  assert.equal(f.questionReviews.length, 2);
+  assert.equal(questionReviewed(f.questionReviews[1]!).questions.length, 2);
+  assert.deepEqual(result.questions, [{ id: '#1-Q2' }]);
+  assert.deepEqual(
+    (result.returned as { question: number; type: string }[]).map(
+      ({ question, type }) => [question, type],
+    ),
+    [[1, 'no_difference']],
+  );
+  // The open-questions message lists the earlier question and the one that passed, as before.
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text }) => visible(text)),
+    [
+      [
+        '#1 Export needs your decision',
+        '#1-Q1 CSV or JSON?\nProposal: CSV',
+        '#1-Q2 Include archived rows?\nProposal: No',
+        howToAnswer,
+      ].join('\n\n'),
+      'Done',
+    ],
+  );
+  assert.notEqual(
+    f.store.ticketQuestions({ ticketId: 1 })[0]!.messageRef,
+    live,
+  );
+  assert.deepEqual(
+    f.store.ticketQuestions({ ticketId: 1 }).map(({ text }) => text),
+    ['CSV or JSON?', 'Include archived rows?'],
+  );
+});
+
+test('when every question is given back, the open-questions message is neither resent nor replaced', async (t) => {
+  const f = await ticketsFixture(t);
+  const { edits } = editable(f);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  await f.call('m2', 'ticket.ask', {
+    ticket: 1,
+    questions: [
+      {
+        text: 'CSV or JSON?',
+        proposal: 'CSV',
+        category: 'no_direction',
+        checked: 'The requirements do not say',
+      },
+    ],
+  });
+  await f.settled();
+  const live = f.store.ticketQuestions({ ticketId: 1 })[0]!.messageRef;
+  const editsBefore = edits.length;
+  f.state.questionReview = JSON.stringify({
+    returned: [
+      { question: 1, type: 'wrong_category', reason: 'Not security.' },
+    ],
+  });
+  const before = f.platform.sent.length;
+  await f.call('m3', 'ticket.ask', { ticket: 1, questions: [q4] });
+  await f.settled();
+  assert.deepEqual(
+    f.platform.sent.slice(before).map(({ text }) => text),
+    ['Done'],
+  );
+  assert.equal(edits.length, editsBefore);
+  assert.deepEqual(
+    f.store
+      .ticketQuestions({ ticketId: 1 })
+      .map(({ messageRef, text }) => [text, messageRef]),
+    [['CSV or JSON?', live]],
+  );
+});
+
+for (const [name, question] of [
+  [
+    '#145-Q2, a new third-party package (security)',
+    {
+      text: '要不要接受第三方套件 yt-dlp 來下載影片？',
+      category: 'security',
+      checked:
+        '查過 package.json 與 plugins/：沒有能下載影片的既有相依套件；這會新增外部依賴',
+      options: choices(
+        '接受 yt-dlp，以 plugin 形式加入',
+        '不加，改用現有的瀏覽器下載',
+      ),
+    },
+  ],
+  [
+    '#145-Q3, deviating from the owner’s choice in Q1 (deviation)',
+    {
+      text: '照 Q1 的選擇做會讓 LINE 收不到按鈕，要改用文字選單嗎？',
+      category: 'deviation',
+      checked:
+        '查過 platform-line 的 capabilities：不支援 inline 按鈕；Q1 的答案選了按鈕',
+      options: choices(
+        'LINE 改用文字選單，其他平台維持按鈕',
+        '維持 Q1，LINE 不顯示選項',
+      ),
+    },
+  ],
+] as const)
+  test(`a question that needs the owner is sent as before: ${name}`, async (t) => {
+    const f = await ticketsFixture(t);
+    await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Media' });
+    await f.settled();
+    const before = f.platform.sent.length;
+    const result = await f.call('m2', 'ticket.ask', {
+      ticket: 1,
+      questions: [question],
+    });
+    await f.settled();
+    // The reviewer is told such an approval goes out even when facts behind it can be looked up.
+    assert.match(
+      questionReviewRules(f.questionReviews[0]!),
+      /Do not return a question that itself asks the owner to approve an action the owner must approve: deviating from the owner’s earlier decision, an irreversible step, spending money, a permission change, a privacy boundary or a new external dependency/u,
+    );
+    assert.deepEqual(result.questions, [{ id: '#1-Q1' }]);
+    assert.equal(result.returned, undefined);
+    const [listed] = f.platform.sent.slice(before);
+    assert.match(
+      visible(listed!.text),
+      /^#1 Media needs your decision\n\n#1-Q1 /u,
+    );
+    assert.match(
+      visible(listed!.text),
+      new RegExp(howToAnswer.slice(0, 20), 'u'),
+    );
+    assert.deepEqual(
+      f.store
+        .ticketQuestions({ ticketId: 1 })
+        .map(({ category, options, status }) => [
+          category,
+          options?.map(({ text }) => text),
+          status,
+        ]),
+      [[question.category, question.options.map(({ text }) => text), 'open']],
+    );
+  });
+
+test('a question review that fails or runs out of 10 seconds sends the questions and records that it did not run', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.settled();
+  const ask = (id: string, text: string) =>
+    f.call(id, 'ticket.ask', {
+      ticket: 1,
+      questions: [
+        {
+          text,
+          proposal: 'CSV',
+          category: 'no_direction',
+          checked: 'The requirements do not say',
+        },
+      ],
+    });
+  // An API error.
+  f.state.questionReview = new Error('reviewer exploded');
+  assert.deepEqual((await ask('m2', 'CSV or JSON?')).questions, [
+    { id: '#1-Q1' },
+  ]);
+  // An answer that is not the expected JSON.
+  f.state.questionReview = 'Looks fine';
+  assert.deepEqual((await ask('m3', 'Gzip it?')).questions, [{ id: '#1-Q2' }]);
+  // No answer within 10 seconds.
+  f.state.questionReview =
+    '{"returned":[{"question":1,"type":"answerable","reason":"late"}]}';
+  f.state.questionReviewHold = new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reviews = f.questionReviews.length;
+  const asking = ask('m4', 'Nightly?');
+  const giveUp = performance.now() + 60_000;
+  while (f.questionReviews.length === reviews) {
+    assert.ok(performance.now() < giveUp, 'never reached the reviewer');
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  t.mock.timers.tick(9_999);
+  for (let turn = 0; turn < 10; turn += 1)
+    await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(questionSpans(f).length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual((await asking).questions, [{ id: '#1-Q3' }]);
+  t.mock.timers.reset();
+  await f.settled();
+  const spans = questionSpans(f);
+  assert.deepEqual(
+    spans.map(({ attrs, status }) => [status, attrs.reviewed]),
+    [
+      ['error', false],
+      ['error', false],
+      ['error', false],
+    ],
+  );
+  assert.match(String(spans[0]!.attrs.error), /reviewer exploded/u);
+  assert.match(String(spans[1]!.attrs.error), /invalid answer: Looks fine/u);
+  assert.match(
+    String(spans[2]!.attrs.error),
+    /^TimeoutError: The decision review took longer than 10000 ms/u,
+  );
+  assert.ok(
+    f.logs
+      .filter(({ event }) => event === 'ticket.question_review')
+      .every(
+        ({ level, outcome }) =>
+          level === 'error' &&
+          outcome === 'not reviewed; the questions are sent',
+      ),
+  );
+  assert.deepEqual(
+    f.store.ticketQuestions({ ticketId: 1 }).map(({ text }) => text),
+    ['CSV or JSON?', 'Gzip it?', 'Nightly?'],
+  );
+});
+
+test('ordinary replies and decisions make no question review', async (t) => {
+  const f = await ticketsFixture(t);
+  await f.call('m1', 'ticket.open', { kind: 'dev', title: 'Export' });
+  await f.send('m2', 'How is it going?');
+  await f.call('m3', 'ticket.decide', { ticket: 1, text: 'Use CSV' });
+  await f.settled();
+  assert.equal(f.questionReviews.length, 0);
+  assert.equal(questionSpans(f).length, 0);
+  // The decision is reviewed after it is logged, as before.
+  await until(t, () => reviewSpans(f).length === 1);
 });

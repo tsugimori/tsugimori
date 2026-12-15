@@ -57,7 +57,7 @@ This file lists the project principles and development rules for anyone changing
 - Prefer the simplest design that meets the need. Drop options, state, and abstractions that can be derived or are not needed yet, and delete code that nothing uses.
 - Turn a lesson into a rule at the right level. Fix the general cause instead of adding a narrow check for the last incident.
 - Name things for what they do, because a misleading name causes wrong use later.
-- Write proposals in plain language with concrete examples, give the full picture when asking for a decision, and add a diagram for structural changes, so the decision can be made from the proposal alone.
+- Ask for a decision only after you checked the messages, records, traces, code, and logs yourself and they still do not settle it, never ask in a reply, and write the proposal in plain language with concrete examples, the full picture, what you checked, and a diagram for structural changes, so the decision can be made from the proposal alone and the owner is never asked what the records already answer.
 
 ## Development workflow
 

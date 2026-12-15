@@ -43,6 +43,9 @@ import type {
   DecisionFinding,
   DecisionReviewInput,
   DecisionReviewResult,
+  QuestionReviewInput,
+  QuestionReviewResult,
+  ReturnedQuestion,
   ReviewedAction,
   ReviewMessage,
 } from './decision-review.ts';
@@ -171,6 +174,31 @@ export function questionCategory(
     );
   return { category, checked: category === 'missing_info' ? checked : null };
 }
+
+/** What `checked` of a ticket.ask question holds. */
+const askCheckedDescription =
+  'Required for every question: the sources you checked (messages, ticket and setup records, traces, code, logs, the database), what each showed, and why that still does not settle it. A reviewer reads it before the question is sent.';
+
+/** Words that say nothing was checked. */
+const nothingChecked =
+  /^(?:無|没有|沒有|沒|没|none|nothing|no|n\/?a|-+|—+|\.+|tbd|unknown|不知道|未查|尚未)$/iu;
+
+/**
+ * What a ticket.ask question says it checked, or a refusal that says what to
+ * fill in: every question needs it, whatever its category.
+ */
+function askChecked(value: unknown, name: string) {
+  const checked = typeof value === 'string' ? value.trim() : '';
+  if (!checked || nothingChecked.test(checked.replace(/[。.!！\s]+$/u, '')))
+    throw new ToolFailure(
+      `${name} needs checked: the messages, records, traces, code, logs or database you looked at, what they showed, and why that still does not settle it. Look first; when what you find settles it, ${decideYourself}.`,
+    );
+  return checked;
+}
+
+/** What the result of ticket.ask says about the questions given back. */
+const returnedNote =
+  'The questions in returned were not sent and the owner does not see them. In this turn, check what instead names and go on with the evidence, or decide by it, logging it with ticket.decide with autonomous: true; ask again only when the answer still needs the owner, saying in checked what you found.';
 
 /** The owner's answer to one question from the console or an option button. */
 export type QuestionAnswer =
@@ -371,6 +399,14 @@ export interface TicketDependencies {
     /** How long it may take, when not the default. */
     timeoutMs?: number,
   ): Promise<DecisionReviewResult>;
+  /**
+   * Reviews the questions of one ticket.ask call before they are sent, in
+   * one one-shot request with its own short timeout; logged and traced.
+   */
+  reviewQuestions(
+    input: QuestionReviewInput,
+    signal: AbortSignal,
+  ): Promise<QuestionReviewResult>;
   store: Store;
   /**
    * Hands the lead of an unfinished runner job `text` as a supplement
@@ -1877,6 +1913,26 @@ export class Tickets {
     action: ReviewedAction,
     taskId: string | null,
   ): Omit<DecisionReviewInput, 'principles'> {
+    return {
+      action,
+      ...this.#reviewRecord(ticket, taskId, JSON.stringify(action)),
+      handledFindings: reviewFindings(this.#deps.store, ticket.id).flatMap(
+        ({ handledBy, id, problem, type }) =>
+          handledBy ? [{ id, type, problem, handledBy }] : [],
+      ),
+    };
+  }
+
+  /**
+   * The ticket record a review reads: the ticket, its decision log, its
+   * messages and those of its chats, related tickets (also those `content`
+   * names) and the current requirements.
+   */
+  #reviewRecord(
+    ticket: TicketRecord,
+    taskId: string | null,
+    content: string,
+  ): Omit<DecisionReviewInput, 'action' | 'handledFindings' | 'principles'> {
     const { store } = this.#deps;
     const requirements = store
       .ticketArtifacts(ticket.id, true)
@@ -1889,7 +1945,6 @@ export class Tickets {
         kind: ticket.kind,
         status: ticket.status,
       },
-      action,
       decisionLog: {
         questions: store.ticketQuestions({ ticketId: ticket.id }).map((q) => {
           const askedIn = this.#logMessage(ticket.id, q.messageRef);
@@ -1932,13 +1987,9 @@ export class Tickets {
         new Set(ticketMessages.messages.map(({ id }) => id)),
       ),
       relatedTickets: this.#relatedTickets(ticket, [
-        JSON.stringify(action),
+        content,
         requirements?.body ?? '',
       ]),
-      handledFindings: reviewFindings(store, ticket.id).flatMap(
-        ({ handledBy, id, problem, type }) =>
-          handledBy ? [{ id, type, problem, handledBy }] : [],
-      ),
       requirements: requirements
         ? {
             version: requirements.version,
@@ -2854,6 +2905,43 @@ export class Tickets {
       },
     );
     return updated ?? ticket;
+  }
+
+  /**
+   * Reviews the questions of one ticket.ask call before they are sent and
+   * returns those to give back to the agent. A review that fails or runs out
+   * of time returns none, so the questions are sent; the reviewer records
+   * that it did not run.
+   */
+  async #reviewQuestions(
+    ticket: TicketRecord,
+    items: readonly {
+      category: TicketQuestionCategory;
+      checked: string;
+      options?: null | TicketQuestionOption[];
+      proposal?: string;
+      text: string;
+    }[],
+    ctx: ToolContext,
+  ): Promise<ReturnedQuestion[]> {
+    const questions = items.map(
+      ({ category, checked, options, proposal, text }, index) => ({
+        question: index + 1,
+        text,
+        proposal: options?.[0]?.text ?? (proposal?.trim() || null),
+        ...(options && { options: options.map(({ text }) => text) }),
+        category,
+        checked,
+      }),
+    );
+    const result = await this.#deps.reviewQuestions(
+      {
+        ...this.#reviewRecord(ticket, ctx.taskId, JSON.stringify(questions)),
+        questions,
+      },
+      this.#stopped.signal,
+    );
+    return result.status === 'ok' ? result.returned : [];
   }
 
   /**
@@ -4085,7 +4173,7 @@ export class Tickets {
       {
         name: 'ticket.ask',
         description:
-          'Create open questions for the owner, one per point, each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
+          'Create open questions for the owner, one per point, each with your proposal and its category; when a question has two or more options, give them in options, your proposal first, so the owner can pick one with a button; only the categories in your guidance reach the owner, and a question without one is refused because it is yours to decide. Every question needs checked; before sending, a reviewer gives back the questions the records answer, whose answer would not change what you do, or whose category does not hold, under returned with the reason and where to look instead, and only the rest are sent. The ticket has one open-questions message in its thread that lists every open question with its ID, such as #7-Q3, and its proposal; asking again replaces it with a new message that lists all still-open questions. The owner replies to that message and can answer several questions at once. The message shows each recorded answer, so send no separate acknowledgement for a recorded answer unless you have something else to say.',
         schema: {
           type: 'object',
           additionalProperties: false,
@@ -4103,6 +4191,11 @@ export class Tickets {
                   proposal: text(2000),
                   ...questionOptionsSchema,
                   ...questionCategorySchema,
+                  checked: {
+                    type: 'string',
+                    maxLength: 2000,
+                    description: askCheckedDescription,
+                  },
                 },
                 required: ['text'],
               },
@@ -4131,13 +4224,41 @@ export class Tickets {
               throw new ToolFailure(
                 `${name} needs proposal, or options with your proposal first.`,
               );
+            const { category } = questionCategory(question, name);
             return {
               ...question,
               options,
-              ...questionCategory(question, name),
+              category,
+              checked: askChecked(question.checked, name),
             };
           });
-          return { ticket: ticket.id, ...(await this.ask(ticket, items)) };
+          const returned = await this.#reviewQuestions(ticket, items, ctx);
+          const asked = items.filter(
+            (_, index) =>
+              !returned.some(({ question }) => question === index + 1),
+          );
+          const back = returned.length
+            ? {
+                returned: returned.map(
+                  ({ question, type, reason, instead }) => ({
+                    question,
+                    text: items[question - 1]!.text,
+                    type,
+                    reason,
+                    ...(instead && { instead }),
+                  }),
+                ),
+                note: returnedNote,
+              }
+            : {};
+          // Nothing reaches the owner, and the open-questions message stays.
+          if (!asked.length)
+            return { ticket: ticket.id, questions: [], ...back };
+          return {
+            ticket: ticket.id,
+            ...(await this.ask(ticket, asked)),
+            ...back,
+          };
         },
       },
       {
@@ -4968,7 +5089,7 @@ export const ticketWorkGuidance = [
   'Keep the ticket record current with the ticket.* tools: write artifacts (requirements, design, notes, test reports, deploy records) as new versions, maintain the plan, log decisions with ticket.decide, and move the status as work progresses.',
   ownerDecisions,
   requirementsFormat,
-  'In this chat, ticket.ask is the only way to put a decision to the owner: your reply does not ask the owner a question or for agreement. A next step outside the categories for the owner is your decision: do it and report what you did. When a question falls in one of them, use ticket.ask with one question per point, your proposal and its category; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
+  'In this chat, ticket.ask is the only way to put a decision to the owner, and only after you checked the records, code and logs yourself: your reply does not ask the owner a question or for agreement, and each question says in checked what you looked at and why that does not settle it; a reviewer gives back, before the owner sees it, a question the records answer, one whose answer would not change what you do, and one in the wrong category. A next step outside the categories for the owner is your decision: do it and report what you did. When a question falls in one of them, use ticket.ask with one question per point, your proposal and its category; do not repeat the questions in your reply. They are listed in one open-questions message that the owner replies to, also to answer several at once; the header then tells you to map the reply to the questions and record each answer with ticket.decide. When one question is open, the framework closes it when the owner agrees with a short reply, and it closes the rest when the owner explicitly agrees to the other questions; the header then lists the closed IDs, and your reply names them. Other replies are listed as answered in the owner’s header, for you to record with ticket.decide.',
   'dev tickets need approved requirements before implementation. ops tickets can act directly, but security and critical configuration changes still need the owner’s explicit approval; a code fix found during ops becomes a child dev ticket.',
   'Hand the ticket’s implementation, and every question about the project’s code, prod logs or database, to a lead agent on a runner with job.start: one job per requirement, query: true for read-only questions, and continue: <jobId> for follow-up work on the same requirement. The lead reviews, checks and delivers its own work in the job’s delivery mode (pr, branch or direct); you follow its jobs and decide its questions: answer them with job.reply, and forward one with job.escalate only in a category that holds up the work or for missing_info. While a job runs, send the owner’s new answers, corrections and review results to it with job.reply as a supplement instead of cancelling and starting it again; cancel and continue it only when a supplement makes the work in progress entirely void.',
   'When a job’s report gives a Claude Design artifact URL, store the URL as the ticket’s design artifact with ticket.artifact and send it to the owner, who comments on claude.ai and tells you when done; then continue the same job so the lead reads the comments and the latest version itself and revises. When the report says the artifact cannot be published, tell the owner the reason.',
