@@ -559,8 +559,12 @@ when it is an API model ID, else `claude-opus-5-5`) before it stores it, the sam
 check as [the gateway's setup](../plugins/agent-claude-sdk/README.md). When the key covers the whole organization, the
 DM asks next for the workspace ID (`wrkspc_…`; reply `cancel` to stop), and jobs then send it as the
 `anthropic-workspace-id` header (`ANTHROPIC_CUSTOM_HEADERS`). A rejected key, a key without permission to call Claude,
-a workspace the key cannot reach (asked again) and a temporary failure (with its status) are reported in the DM, and
-nothing is stored. The
+a workspace the key cannot reach (asked again) and a temporary failure or a 400 that names no workspace (with its status
+and the API's message) are reported in the DM, and nothing is stored. Each check goes to the runner log as
+`runner.key_check` and, with the login result, to the gateway's trace and log as `runner.key_check`; the message the
+owner is shown is recorded as `runner.login_result`. For every job, the CLI's `apiKeySource` from its init event
+(`unknown` when absent) goes to the runner log as `runner.job_auth` and, with `job.session`, to the gateway's trace and
+log as `job.auth`. The
 result goes to the DM, and queued jobs start when it succeeds. `/setup login <runner> gh` is the [`gh` login](#gh-login)
 instead.
 

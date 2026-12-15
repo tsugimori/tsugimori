@@ -1738,6 +1738,7 @@ test('setup hides credentials, validates the token, and confirms the bot', async
     signal: new AbortController().signal,
     runCheck: async () => assert.fail('Unexpected check'),
     runCommand: async () => assert.fail('Unexpected command'),
+    record() {},
     recordCredential: () => assert.fail('Unexpected external credential'),
     stageLogin: () => assert.fail('Unexpected login staging'),
     testTurn: async () => assert.fail('Unexpected test turn'),

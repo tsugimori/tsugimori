@@ -491,6 +491,19 @@ export async function runAgent(
               runAttrs.reasoning = event.reasoning;
             else delete runAttrs.reasoning;
             recorder?.model(event.model, event.reasoning);
+            if (event.apiKeySource !== undefined) {
+              runAttrs.apiKeySource = event.apiKeySource;
+              log({
+                level: 'info',
+                event: 'agent.auth',
+                taskId,
+                attrs: {
+                  agentId: agent.id,
+                  apiKeySource: event.apiKeySource,
+                  model: event.model,
+                },
+              });
+            }
             break;
           case 'text.delta':
             recorder?.text('text', event.text);

@@ -45,6 +45,29 @@ export type AnthropicKeyProbe =
   | { message: string; result: 'workspace' }
   | { message: string; result: 'workspace_not_found' };
 
+/**
+ * What one check sent and got back, for the trace and the log: the HTTP
+ * status (or the transport error code), the API error type and message with
+ * any key removed, the model, whether the workspace header went along, and
+ * the branch the answer took (`result`). It holds no key.
+ */
+export type AnthropicProbeRecord = {
+  errorMessage: null | string;
+  errorType: null | string;
+  model: string;
+  result: AnthropicKeyProbe['result'];
+  status: number | string;
+  workspaceHeader: boolean;
+};
+
+/** Removes the probed key, and any other `sk-ant-` key, from API text. */
+function withoutKeys(text: string, key: string) {
+  return text
+    .split(key)
+    .join('[redacted]')
+    .replace(/sk-ant-[0-9A-Za-z_-]+/gu, '[redacted]');
+}
+
 export const anthropicProbeUrl =
   'https://api.anthropic.com/v1/messages/count_tokens';
 /** The model of the check when the agent names none. */
@@ -107,7 +130,37 @@ export async function probeAnthropicKey(
     signal,
     workspaceId,
   }: { model?: string; signal?: AbortSignal; workspaceId?: string } = {},
-): Promise<AnthropicKeyProbe> {
+): Promise<AnthropicKeyProbe & { record: AnthropicProbeRecord }> {
+  const answer = await askAnthropic(fetch, key, model, workspaceId, signal);
+  const message =
+    'message' in answer.probe
+      ? withoutKeys(answer.probe.message, key)
+      : undefined;
+  return {
+    ...answer.probe,
+    ...(message !== undefined && { message }),
+    record: {
+      result: answer.probe.result,
+      status: answer.status,
+      errorType: answer.errorType || null,
+      errorMessage: message ?? null,
+      model,
+      workspaceHeader: Boolean(workspaceId),
+    },
+  } as AnthropicKeyProbe & { record: AnthropicProbeRecord };
+}
+
+async function askAnthropic(
+  fetch: AnthropicProbeFetch,
+  key: string,
+  model: string,
+  workspaceId: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<{
+  errorType: string;
+  probe: AnthropicKeyProbe;
+  status: number | string;
+}> {
   let status: number;
   let text: string;
   try {
@@ -131,17 +184,27 @@ export async function probeAnthropicKey(
     text = await response.text();
   } catch (error) {
     signal?.throwIfAborted();
+    const code = transportCode(error);
     return {
-      result: 'unverified',
-      status: transportCode(error),
-      message: error instanceof Error ? error.message : String(error),
+      status: code,
+      errorType: '',
+      probe: {
+        result: 'unverified',
+        status: code,
+        message: error instanceof Error ? error.message : String(error),
+      },
     };
   }
-  if (status >= 200 && status < 300) return { result: 'ok' };
   const { message, type } = apiError(text);
+  const answer = (probe: AnthropicKeyProbe) => ({
+    status,
+    errorType: status >= 200 && status < 300 ? '' : type,
+    probe,
+  });
+  if (status >= 200 && status < 300) return answer({ result: 'ok' });
   const aboutWorkspace = /anthropic-workspace-id|workspace/iu.test(message);
-  if (status === 401) return { result: 'rejected', message };
-  if (status === 403) return { result: 'forbidden', message };
+  if (status === 401) return answer({ result: 'rejected', message });
+  if (status === 403) return answer({ result: 'forbidden', message });
   // A missing model answers 404 `not_found_error` with `model: <id>`.
   if (
     status === 404 &&
@@ -149,14 +212,11 @@ export async function probeAnthropicKey(
     /\bmodel\b/iu.test(message) &&
     !aboutWorkspace
   )
-    return { result: 'model_not_found', model, message };
+    return answer({ result: 'model_not_found', model, message });
   if (workspaceId && aboutWorkspace && (status === 404 || status === 400))
-    return { result: 'workspace_not_found', message };
-  if (
-    !workspaceId &&
-    status === 400 &&
-    /anthropic-workspace-id/iu.test(message)
-  )
-    return { result: 'workspace', message };
-  return { result: 'unverified', status: String(status), message };
+    return answer({ result: 'workspace_not_found', message });
+  // Any 400 that names a workspace asks for one; the wording may change.
+  if (!workspaceId && status === 400 && aboutWorkspace)
+    return answer({ result: 'workspace', message });
+  return answer({ result: 'unverified', status: String(status), message });
 }

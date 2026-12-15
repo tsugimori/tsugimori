@@ -1530,7 +1530,9 @@ export type AgentEvent =
   // Only visible reasoning text and provider-supplied summaries.
   | { text: string; type: 'reasoning' }
   // Report once per run when the backend identifies the active model.
-  | { model: string; reasoning?: string; type: 'model' }
+  // `apiKeySource` is the credential source the backend reports, such as the
+  // Claude CLI's `apiKeySource` (`ANTHROPIC_API_KEY`, `none`); never a key.
+  | { apiKeySource?: string; model: string; reasoning?: string; type: 'model' }
   | { text: string; type: 'text.delta' }
   | { text: string; type: 'text.final' }
   | ({

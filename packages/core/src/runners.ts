@@ -1185,6 +1185,20 @@ export class RunnerHub {
       }
       case 'job.session':
         jobs.update(job.id, { sessionId: event.sessionId });
+        if (event.apiKeySource !== undefined) {
+          this.#deps.trace.record('job.auth', {
+            jobId: job.id,
+            runnerId: connection.runnerId,
+            apiKeySource: event.apiKeySource,
+          });
+          this.#deps.log({
+            level: 'info',
+            event: 'job.auth',
+            jobId: job.id,
+            runnerId: connection.runnerId,
+            attrs: { apiKeySource: event.apiKeySource },
+          });
+        }
         break;
       case 'job.progress':
         // A progress line is the lead's output: the stall it ends goes too.

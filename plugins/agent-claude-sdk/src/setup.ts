@@ -48,8 +48,8 @@ const loginMessages = {
     rejectedKey: 'Claude did not accept the API key.',
     forbiddenKey: (detail: string) =>
       `This key has no permission to call Claude. Check its role or scope.\nAPI error: ${detail}`,
-    unverifiedKey: (status: string) =>
-      `The key could not be verified right now. Try again later. (status: ${status})`,
+    unverifiedKey: (status: string, detail: string) =>
+      `The key could not be verified right now. Try again later. (status: ${status})\nAPI error: ${detail}`,
     modelNotFound: (model: string, detail: string) =>
       `The key could not be checked: the API does not know the model ID ${setupCode(model)}. Check the agent's ${setupCode('model')} setting; the key and workspace were not the problem.\nAPI error: ${detail}`,
     workspace:
@@ -87,8 +87,8 @@ const loginMessages = {
     rejectedKey: 'Claude 拒絕了 API 金鑰。',
     forbiddenKey: (detail: string) =>
       `這把 key 沒有呼叫 Claude 的權限，請確認角色或範圍。\nAPI 錯誤：${detail}`,
-    unverifiedKey: (status: string) =>
-      `暫時無法驗證 key，請稍後再試。（狀態：${status}）`,
+    unverifiedKey: (status: string, detail: string) =>
+      `暫時無法驗證 key，請稍後再試。（狀態：${status}）\nAPI 錯誤：${detail}`,
     modelNotFound: (model: string, detail: string) =>
       `無法驗證 key：API 不認得模型 ID ${setupCode(model)}。請確認 agent 的 ${setupCode('model')} 設定；問題不在 key 或 workspace。\nAPI 錯誤：${detail}`,
     workspace:
@@ -607,6 +607,7 @@ async function verifyKey(ctx: SetupContext, key: string) {
       signal: ctx.signal,
       workspaceId,
     });
+    ctx.record('claude.key_check', { ...probe.record });
     switch (probe.result) {
       case 'ok':
         return workspaceId;
@@ -617,7 +618,7 @@ async function verifyKey(ctx: SetupContext, key: string) {
       case 'model_not_found':
         throw new SetupError(m.modelNotFound(probe.model, probe.message));
       case 'unverified':
-        throw new SetupError(m.unverifiedKey(probe.status));
+        throw new SetupError(m.unverifiedKey(probe.status, probe.message));
       case 'workspace_not_found':
         question = m.workspaceNotFound(probe.message);
         break;

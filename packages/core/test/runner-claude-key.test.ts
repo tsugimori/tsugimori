@@ -86,8 +86,8 @@ test('a failed runner API key login is worded per error code in both locales', (
     [
       'key_unverified',
       '429',
-      /could not verify the API key right now.*status: 429/,
-      /暫時無法驗證 key，請稍後再試.*狀態：429/,
+      /could not verify the API key right now.*status: 429[\s\S]*API error: raw/,
+      /暫時無法驗證 key，請稍後再試.*狀態：429[\s\S]*API 錯誤：raw/,
     ],
     ['login_cancelled', undefined, /was cancelled/, /已取消/],
     [
@@ -120,4 +120,62 @@ test('a failed runner API key login is worded per error code in both locales', (
       code,
     );
   }
+});
+
+test('a runner login result records each key check and the message the owner sees', () => {
+  const traced: { attrs: Record<string, unknown>; name: string }[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const instance = new RunnerRelay({
+    locale: () => 'en',
+    log: (entry: Record<string, unknown>) => logs.push(entry),
+    redact: (text: string) =>
+      text.replaceAll('configured-secret', '[redacted]'),
+    trace: {
+      record(name: string, attrs: Record<string, unknown>) {
+        traced.push({ name, attrs });
+      },
+    },
+  } as unknown as ConstructorParameters<typeof RunnerRelay>[0]);
+  const check = {
+    result: 'forbidden',
+    status: 403,
+    errorType: 'permission_error',
+    errorMessage: 'no configured-secret access',
+    model: 'claude-opus-5-5',
+    workspaceHeader: false,
+  };
+  instance.recordLoginResult(
+    { id: 'box' } as RunnerRecord,
+    {
+      type: 'login.result',
+      loginId: 'l1',
+      ok: false,
+      checks: [check],
+      error: { code: 'key_forbidden', message: 'm', detail: 'd' },
+    },
+    'Runner box could not log in to Claude: no permission.',
+  );
+  assert.deepEqual(traced, [
+    {
+      name: 'runner.key_check',
+      attrs: {
+        runnerId: 'box',
+        ...check,
+        errorMessage: 'no [redacted] access',
+      },
+    },
+    {
+      name: 'runner.login_result',
+      attrs: {
+        runnerId: 'box',
+        outcome: 'failed',
+        code: 'key_forbidden',
+        message: 'Runner box could not log in to Claude: no permission.',
+      },
+    },
+  ]);
+  assert.deepEqual(
+    logs.map(({ event }) => event),
+    ['runner.key_check', 'runner.login_result'],
+  );
 });

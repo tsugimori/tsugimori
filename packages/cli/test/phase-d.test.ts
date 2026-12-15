@@ -1435,10 +1435,12 @@ async function apiKeySetup(
   const probes: (null | string)[] = [];
   const prompts: string[] = [];
   const tested: unknown[] = [];
+  const logs: { attrs?: Record<string, unknown>; event: string }[] = [];
   let key = '';
   const setup = new GuidedSetup({
     workspace,
     store,
+    log: (entry) => logs.push(entry),
     registry: new PluginRegistry([claude]),
     async fetch(input, init) {
       assert.equal(
@@ -1489,7 +1491,8 @@ async function apiKeySetup(
       }
     ).agents[0]?.options,
   });
-  return { models, probes, prompts, run, saved, tested };
+  const checks = () => logs.filter(({ event }) => event === 'claude.key_check');
+  return { checks, logs, models, probes, prompts, run, saved, tested };
 }
 
 const fakeAnthropicKey = (prefix: string) =>
@@ -1630,6 +1633,82 @@ test('Claude api-key setup checks with the agent model and names a model the API
   const { credentials, options } = await unknown.saved();
   assert.deepEqual(credentials ?? {}, {});
   assert.equal(options, undefined);
+});
+
+test('Claude api-key setup logs every check with its status, error, model, header and branch, without the key', async (t) => {
+  const f = await apiKeySetup(
+    t,
+    [
+      {
+        status: 400,
+        body: JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: 'Pick a Workspace first.',
+          },
+        }),
+      },
+      { status: 200 },
+    ],
+    ['wrkspc_fake01'],
+  );
+  const key = fakeAnthropicKey('usr01');
+  await f.run(key);
+  assert.deepEqual(
+    f.checks().map(({ attrs }) => attrs),
+    [
+      {
+        result: 'workspace',
+        status: 400,
+        errorType: 'invalid_request_error',
+        errorMessage: 'Pick a Workspace first.',
+        model: 'claude-opus-5-5',
+        workspaceHeader: false,
+      },
+      {
+        result: 'ok',
+        status: 200,
+        errorType: null,
+        errorMessage: null,
+        model: 'claude-opus-5-5',
+        workspaceHeader: true,
+      },
+    ],
+  );
+  assert.equal((await f.saved()).options?.workspaceId, 'wrkspc_fake01');
+  assert.ok(!JSON.stringify(f.logs).includes(key));
+});
+
+test('Claude api-key setup reports a 400 that names no workspace as unverified with the API message', async (t) => {
+  const key = fakeAnthropicKey('usr01');
+  const f = await apiKeySetup(
+    t,
+    [
+      {
+        status: 400,
+        body: JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'invalid_request_error',
+            message: `messages: field required for ${key}`,
+          },
+        }),
+      },
+    ],
+    [],
+  );
+  await assert.rejects(f.run(key), (error: Error) => {
+    assert.match(
+      error.message,
+      /could not be verified right now.*status: 400[\s\S]*API error: messages: field required for \[redacted\]/,
+    );
+    assert.doesNotMatch(error.message, /did not accept|workspace/i);
+    return true;
+  });
+  assert.ok(!f.prompts.some((text) => /workspace ID/.test(text)));
+  assert.equal(f.checks()[0]?.attrs?.result, 'unverified');
+  assert.deepEqual((await f.saved()).credentials ?? {}, {});
 });
 
 test('Claude api-key setup refuses text that is not an sk-ant- key before any probe', async (t) => {

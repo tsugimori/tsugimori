@@ -32,7 +32,14 @@ appendFileSync(
 const resume = args.indexOf('--resume');
 const session = resume >= 0 ? args[resume + 1] : 'session-1';
 const out = (line) => process.stdout.write(JSON.stringify(line) + '\n');
-out({ type: 'system', subtype: 'init', session_id: session });
+// `AUTH=<source>` in the prompt sets the init line's `apiKeySource`.
+const apiKeySource = /AUTH=(\S+)/.exec(prompt)?.[1];
+out({
+  type: 'system',
+  subtype: 'init',
+  session_id: session,
+  ...(apiKeySource && { apiKeySource }),
+});
 const say = (text, tool = false) =>
   out({
     type: 'assistant',

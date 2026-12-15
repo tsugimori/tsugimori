@@ -445,6 +445,29 @@ export class ChatSetup {
       ownerDirectMessage(store, adapterId, ownerId);
     let step: string = request.mode;
     let tracedError: unknown;
+    /** Records the final result text of the run in the trace and the log. */
+    const recordResult = (text: string, outcome: 'failed' | 'ok') => {
+      const attrs = { outcome, message: this.#deps.redact(text) };
+      trace.record('setup.result', {
+        adapterId,
+        ...setupTarget,
+        step,
+        ...attrs,
+      });
+      log({
+        level: 'info',
+        event: 'setup.result',
+        adapterId,
+        ...setupTarget,
+        step,
+        attrs,
+      });
+    };
+    /** Shows the final result of the run and records the text the user saw. */
+    const report = (text: string, outcome: 'failed' | 'ok') => {
+      recordResult(text, outcome);
+      return show(text);
+    };
     const done: Promise<SetupCancelled | undefined> = (async () => {
       try {
         setupTarget =
@@ -462,6 +485,8 @@ export class ChatSetup {
           status,
           signal: this.#shutdown.signal,
           cancelSignal: cancel.signal,
+          record: (event, attrs) =>
+            trace.record(event, { adapterId, ...attrs }),
           measure: (name, run) => {
             step = name;
             const attrs = {
@@ -674,11 +699,11 @@ export class ChatSetup {
         const finishText = (status?: string, pairingNote?: string) =>
           [status, result.summary, pairingNote].filter(Boolean).join('\n');
         if (result.category === 'ingress') {
-          if (result.summary) await show(result.summary);
+          if (result.summary) await report(result.summary, 'ok');
           return;
         }
         if (result.category === 'plugin') {
-          await show(result.summary ?? m.saved(result.id));
+          await report(result.summary ?? m.saved(result.id), 'ok');
           return;
         }
         const isPlatform = result.category === 'platform';
@@ -686,7 +711,7 @@ export class ChatSetup {
           ? pairing.retryWhenRunning(result.id)
           : undefined;
         if (!result.enabled) {
-          await show(finishText(m.disabled(result.id), retry));
+          await report(finishText(m.disabled(result.id), retry), 'ok');
           return;
         }
         const attached = () =>
@@ -700,11 +725,12 @@ export class ChatSetup {
             ),
             locale,
           );
-          return show(
+          return report(
             finishText(
               m.saved(result.id) + '\n' + (details || m.checkStatus),
               retry,
             ),
+            'ok',
           );
         };
         const wait = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
@@ -721,7 +747,7 @@ export class ChatSetup {
             : m.attached(result.id);
         const target = isPlatform ? runtime.getAdapter(result.id) : undefined;
         if (!target || auth.owners(result.id).length) {
-          await show(finishText(heading));
+          await report(finishText(heading), 'ok');
           return;
         }
         const link = await pairingContact(trace, target);
@@ -732,7 +758,7 @@ export class ChatSetup {
           return;
         }
         if (auth.owners(result.id).length) {
-          await show(finishText(heading));
+          await report(finishText(heading), 'ok');
           return;
         }
         const code = auth.createPairingCode(result.id);
@@ -760,12 +786,15 @@ export class ChatSetup {
               'setup.pairing_code',
               adapterId,
             );
-        if (!direct || !delivered)
-          await show(
+        // The pairing code stays out of the record.
+        if (direct && delivered) recordResult(finishText(heading), 'ok');
+        else
+          await report(
             finishText(
               heading,
               delivered ? pairing.sentPrivately : pairing.sendFailed(result.id),
             ),
+            'ok',
           );
       } catch (error) {
         if (error instanceof SetupCancelled) return error;
@@ -786,7 +815,7 @@ export class ChatSetup {
               trace.record('setup.step', attrs, 0, 'error');
           }
           const text = error instanceof SetupError ? error.message : m.failed;
-          await show(text).catch((failure: unknown) =>
+          await report(text, 'failed').catch((failure: unknown) =>
             log({
               level: 'warn',
               event: 'setup.feedback_failed',

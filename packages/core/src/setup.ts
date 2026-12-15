@@ -66,6 +66,11 @@ export interface SetupIO {
   measure?<T>(step: string, run: () => Promise<T>): Promise<T>;
   originAdapterId?: string;
   prompt(options: SetupPrompt, progress: string): Promise<string>;
+  /** Adds a setup step's record to the trace; the log entry is written here. */
+  record?(
+    event: string,
+    attrs: Readonly<Record<string, boolean | null | number | string>>,
+  ): void;
   secretInput?: 'terminal';
   show(text: string, options?: { code?: string }): Promise<void>;
   signal: AbortSignal;
@@ -654,6 +659,35 @@ export class GuidedSetup {
             if (staged)
               throw new SetupError('This setup already has a staged login');
             staged = login;
+          },
+          record: (event, attrs) => {
+            // Configured secrets and the credentials this run entered.
+            const redact = (text: string) => {
+              let safe = this.#deps.redact?.(text) ?? text;
+              for (const value of pendingCredentials.values())
+                if (value) safe = safe.split(value).join('[redacted]');
+              return safe;
+            };
+            const safe = Object.fromEntries(
+              Object.entries(attrs).map(([key, value]) => [
+                key,
+                typeof value === 'string' ? redact(value) : value,
+              ]),
+            );
+            this.#deps.log?.({
+              level: 'info',
+              event,
+              category,
+              target: `${category}/${id}`,
+              step: step.id,
+              attrs: safe,
+            });
+            io.record?.(event, {
+              category,
+              target: `${category}/${id}`,
+              step: step.id,
+              ...safe,
+            });
           },
           recordCredential(name) {
             credentials.add(name);

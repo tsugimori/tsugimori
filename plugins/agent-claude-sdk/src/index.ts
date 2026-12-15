@@ -93,6 +93,16 @@ interface ClaudeOptions {
   workspaceId?: string;
 }
 
+/**
+ * The credential source a CLI init event reports (`ANTHROPIC_API_KEY`,
+ * `none`, `oauth`, …), or `unknown` when the field is missing. Read from the
+ * raw message so a CLI that leaves it out is still recorded.
+ */
+export function initApiKeySource(event: object) {
+  const value = (event as { apiKeySource?: unknown }).apiKeySource;
+  return typeof value === 'string' && value ? value : 'unknown';
+}
+
 interface SessionSlot {
   ready: Promise<void>;
   release(): void;
@@ -1082,9 +1092,15 @@ export class ClaudeAgent implements AgentConnector {
         }
       } else if (event.type === 'system' && event.subtype === 'init') {
         model = event.model;
-        if (model && !reportedModel) {
+        if (!reportedModel) {
           reportedModel = true;
-          yield { type: 'model', model, reasoning: event.effort ?? undefined };
+          yield {
+            type: 'model',
+            model,
+            reasoning: event.effort ?? undefined,
+            // Which credential the CLI uses this turn; `unknown` when absent.
+            apiKeySource: initApiKeySource(event),
+          };
         }
       } else if (
         event.type === 'system' &&
