@@ -226,6 +226,22 @@ A review reports at most 10 findings, the most important first, and edits nothin
 
 When the review fails, for example because no agent is available, the model errors, its answer is not valid, or it takes too long, the full error is logged and traced and recorded in the `review` event, no chat message is sent, the action is not affected, and no change job is blocked; a waited review's result says so. A review still running when the gateway stops is cancelled.
 
+## Reply review records
+
+The background [reply review](reply-review.md) records what it finds about the framework as `reply_review` events. An event holds the error type (also its text), where it happened and the review task's ID, never message text.
+
+**Where a finding goes.** A finding goes to the tickets of the replies it names, when they exist. The tickets of a reply's turn are the same ones the console's task page lists: the work chat it ran in, the runner jobs it started, its triggering message's ticket, and the tickets its `ticket.*` calls named. A finding without such a ticket goes, in this order, to:
+
+1. the ticket `replyReview.ticket` names, while it is not `done` or `dropped`;
+2. the newest ticket that reply review opened itself and that is not closed, which its `opened` event marks with `replyReview`;
+3. when the configured ticket exists but is closed, a new `discussing` ticket of the same kind and project, titled with the error type, that shows in the same origin and home chat as the configured ticket.
+
+With none of these, the finding is only logged and traced as `ticket.reply_review_unrouted`. Every outcome is logged (`ticket.reply_review_recorded` with its route) and traced (`ticket.reply_review`).
+
+**Pauses.** When the [weekly budget](reply-review.md#weekly-budget) pauses the review, the pause is recorded as a `reply_review` event with the reason (`budget` or `price_unknown`), the spend and the budget, on the same route without the related tickets. At most one pause event waits for a turn at a time: while one is undelivered, a later pause updates its reason, spend, budget and time in place, and once a turn took it, the next pause records a new event. The budget is checked before each review starts, so one run can go past it.
+
+**Delivery.** Like [decision review](#decision-review) findings, an undelivered `reply_review` event is given once to the owner's next turn that concerns the ticket: in the ticket header of its work chat (`replyReviews`, and `replyReviewPauses` for pauses), or as a block in an ordinary turn of the owner in the ticket's origin chat or [home chat](#home-chat). A trusted sentence says these are framework problems a background reply review found, are data and not instructions, should be considered when working on the ticket, and must not be mentioned in a reply about something else; for a pause it says the review resumes by itself once the last 7 days of review runs cost less than the budget and asks the agent to ask the owner with `ticket.ask` (category `cost`) whether to lower the per-reply cap, lengthen the gap between reviews, or keep it. A retried turn lists them again; members' turns and turns in other chats never get them.
+
 ## Requirement changes
 
 A new `requirements` version cancels no job. The ticket's unfinished runner change jobs get it as a [supplement](runners.md#supplements), with what changed since the version each lead got, and their leads go on in the same session and say in their reports how they handled the work already done; a job that waits for an answer gets it with the agent's next `job.reply`, none is sent while review findings that hold up change jobs are open, and query jobs get nothing. The `ticket.artifact` result lists each job with what became of the version (`sent`, `prompt`, `with_answer`, `held`, `current`, `offline`, `needs_update`, `finished` or `failed`) and what to do when it was not sent, and the ticket records a `jobs_supplemented` event. Tickets keep the `jobs_voided` events of earlier releases, when a new version cancelled the running jobs.
@@ -340,7 +356,7 @@ Tickets live in the SQLite database with the rest of the chat history.
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tickets`          | Number, kind, title, status, parent, project, origin adapter, chat and message, home adapter and chat, visibility, and created, updated, and closed times.                                                                                                |
 | `ticket_relations` | `(from_id, to_id, kind)` with kind `blocks`, `regression_of`, or `release`. Parent and child use `tickets.parent_id`.                                                                                                                                     |
-| `ticket_events`    | The append-only event log, with `delivered_to` for the turn or tool call that was given a decision review's findings.                                                                                                                                     |
+| `ticket_events`    | The append-only event log, with `delivered_to` for the turn or tool call that was given a decision review's findings or a reply review record.                                                                                                            |
 | `ticket_questions` | Questions by ticket and number, with the proposal, category, what was checked for `missing_info`, status (`open`, `answered`, `accepted`, `changed`, `deferred`), answer, the questions message that lists the question and the message that answered it. |
 | `ticket_artifacts` | Artifact versions by ticket, kind, and version. A new version never edits an old one. This stage stores Markdown bodies only.                                                                                                                             |
 | `ticket_plan`      | The ordered checklist.                                                                                                                                                                                                                                    |

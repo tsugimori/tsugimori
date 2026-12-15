@@ -27,7 +27,7 @@ import { localDate, memoryWriting } from './memory.ts';
 import { TaskRecorder } from './task-recorder.ts';
 
 const batchSize = 50;
-const quietMs = 30 * 60_000;
+export const quietMs = 30 * 60_000;
 const dayMs = 24 * 60 * 60_000;
 const maxFailures = 2;
 

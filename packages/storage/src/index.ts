@@ -46,6 +46,8 @@ export interface ChatRecord extends ChatRef {
   migratedToChatId: string | null;
   model: string | null;
   parallelLimit: number | null;
+  /** The seq of the last message reply review has covered; null until it starts. */
+  reviewThroughSeq?: number | null;
   serviceTier: string | null;
   sessionAgentId?: string | null;
   thinking: string | null;
@@ -222,6 +224,8 @@ export type TicketEventKind =
   | 'jobs_supplemented'
   | 'delivery'
   | 'home'
+  /** A framework problem that a background reply review found; never message text. */
+  | 'reply_review'
   | 'review';
 
 /** A registered runner. Connection state lives in memory. */
@@ -264,8 +268,9 @@ export interface TicketEvent {
   at: number;
   data: Record<string, unknown> | null;
   /**
-   * The turn a decision review (`review` event) was given to, so its findings
-   * are shown to the agent once; null until a turn takes it.
+   * The turn a decision review (`review` event) or a reply review finding
+   * (`reply_review` event) was given to, so the agent sees it once; null
+   * until a turn takes it.
    */
   deliveredTo: string | null;
   kind: TicketEventKind;
@@ -490,7 +495,8 @@ export interface TaskRecord extends ChatRef {
   id: string;
   memoryBatch?: { priorFailures: number; throughSeq: number } | null;
   model: string | null;
-  purpose?: 'memory' | null;
+  /** Background tasks that are not chat turns: a memory pass or a reply review. */
+  purpose?: 'memory' | 'review' | null;
   sourceChatId?: string | null;
   sourceMessageId: string;
   startedAt: number | null;
@@ -1281,6 +1287,14 @@ export interface Store {
   deleteTicketQuestion(ticketId: number, n: number): void;
   /** The recent task in this chat that delivered the message, if any. */
   deliveringTask(ref: ChatRef, messageId: string): TaskRecord | undefined;
+  /**
+   * `deliveringTask` for many messages in one query: each message ID mapped to
+   * the recent task in this chat whose `delivery` event carries it.
+   */
+  deliveringTasks(
+    ref: ChatRef,
+    messageIds: readonly string[],
+  ): Map<string, TaskRecord>;
   /** Gives ticket events that no turn has taken yet to the turn `to`. */
   deliverTicketEvents(seqs: readonly number[], to: string): void;
   deliveryAddress(
@@ -1419,6 +1433,8 @@ export interface Store {
   hasStickerSet(name: string, botId: string): boolean;
   historyMessages(ref: ChatRef, query: HistoryQuery): HistoryMessage[];
   initializeMemoryCursor(ref: ChatRef): void;
+  /** Starts the reply review cursor at the chat's newest message when it has none. */
+  initializeReviewCursor(ref: ChatRef): void;
   insertGrant(grant: StoredGrant): void;
   inspectInstanceData(
     target: RemovalTarget,
@@ -1570,8 +1586,26 @@ export interface Store {
   /** Moves a stored message row to another conversation of the same adapter. */
   moveMessage(seq: number, chatId: string): boolean;
   /** The lowest gateway event number of a job minus one (gateway events are negative). */
+  /** When the chat's newest message, in either direction, was recorded. */
+  newestMessageAt(ref: ChatRef): number | undefined;
   nextGatewayJobSeq(jobId: string): number;
   openPreview(preview: StoredPreview): void;
+  /**
+   * The chat's bot messages after `afterSeq`, oldest first, at most `limit`,
+   * deleted ones included and flagged; incognito messages are left out.
+   */
+  outboundAfter(
+    ref: ChatRef,
+    afterSeq: number,
+    limit: number,
+  ): {
+    deleted: boolean;
+    messageId: string;
+    migratedFromChatId: string | null;
+    recordedAt: number | null;
+    seq: number;
+    text: string;
+  }[];
   pruneRecords(
     maxBytes: number,
     active?: readonly ActiveTaskRefs[],
@@ -1664,6 +1698,23 @@ export interface Store {
    */
   reportedTickets(ref: ChatRef, userId: string, limit: number): TicketRecord[];
   resolveChat(ref: ChatRef): ChatRef;
+  /** The chat's newest reply review tasks, newest first, at most 12. */
+  reviewRuns(
+    ref: ChatRef,
+  ): Pick<TaskRecord, 'createdAt' | 'finishedAt' | 'status'>[];
+  /**
+   * Every agent usage record of reply review runs since `since` (epoch ms),
+   * oldest first, from the `agent.usage` spans with purpose `review`.
+   */
+  reviewUsage(since: number): {
+    at: number;
+    cachedInputTokens: number | null;
+    cacheWriteTokens: number | null;
+    costUsd: number | null;
+    inputTokens: number | null;
+    model: string | null;
+    outputTokens: number | null;
+  }[];
   /**
    * Replaces a stored message's text, keeping the previous text as an edit;
    * false when there is no such message or the text is unchanged.
@@ -1737,6 +1788,8 @@ export interface Store {
    */
   setPendingScheduleSummary(id: string, parts: ScheduleSummaryParts): boolean;
   setProjectHead(name: string, head: string): void;
+  /** Sets the seq of the last message reply review has covered. */
+  setReviewCursor(ref: ChatRef, seq: number): void;
   /**
    * Sets how an ended schedule approval's sentence is worded. Whenever a
    * schedule approval is approved, denied, withdrawn or expired, its summary
@@ -1857,6 +1910,14 @@ export interface Store {
       >
     > & { updatedAt: number },
   ): TicketRecord | undefined;
+  /**
+   * Replaces the time and data of a ticket event that no turn has taken yet;
+   * false when it is missing or already taken.
+   */
+  updateTicketEvent(
+    seq: number,
+    change: Pick<TicketEvent, 'at' | 'data'>,
+  ): boolean;
   updateTicketQuestion(
     ticketId: number,
     n: number,

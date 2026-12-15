@@ -109,6 +109,7 @@ interface RawConfig {
   locale?: unknown;
   owner?: Record<string, unknown>;
   platforms?: RawPlatform[];
+  replyReview?: { agent?: unknown };
   storage?: { path?: unknown };
 }
 
@@ -825,6 +826,9 @@ async function migrate(
   const review = config.approvals?.review;
   if (typeof review?.agent === 'string')
     review.agent = agents.get(review.agent) ?? review.agent;
+  const replyReview = config.replyReview;
+  if (typeof replyReview?.agent === 'string')
+    replyReview.agent = agents.get(replyReview.agent) ?? replyReview.agent;
   if (config.owner)
     config.owner = Object.fromEntries(
       Object.entries(config.owner).map(([key, value]) => [

@@ -38,6 +38,12 @@ interface EventTemplates {
   plan(done: number, items: number): string;
   question(id: string, text: string, category?: string): string;
   relation(kind: string, id: number): string;
+  replyReview(errorType: string, location: string): string;
+  replyReviewPaused(
+    budget: boolean,
+    spentUsd: number | null,
+    budgetUsd: number,
+  ): string;
   review(action: string, count: number, skipped?: string): string;
   reviewFailed(action: string): string;
   splitChild(id: number, title: string): string;
@@ -136,6 +142,12 @@ const messages = {
       question: (id, text, category) =>
         `Asked ${id}${category ? ` (${category})` : ''}: ${text}`,
       relation: (kind, id) => `${kind} #${id}`,
+      replyReview: (errorType, location) =>
+        `Reply review found ${errorType} at ${location}`,
+      replyReviewPaused: (budget, spent, limit) =>
+        budget
+          ? `Reply review paused: US$${spent ?? '?'} spent of the US$${limit} weekly budget`
+          : `Reply review paused: a run could not be priced (weekly budget US$${limit})`,
       review: (action, count, skipped) =>
         `Review of ${action}: ${count} ${count === 1 ? 'finding' : 'findings'}${skipped ? ` (principles not checked: ${skipped})` : ''}`,
       reviewFailed: (action) => `Review of ${action} failed`,
@@ -340,6 +352,12 @@ const messages = {
       question: (id, text, category) =>
         `提問 ${id}${category ? `（${category}）` : ''}：${text}`,
       relation: (kind, id) => `${kind} #${id}`,
+      replyReview: (errorType, location) =>
+        `回覆檢查發現 ${errorType}，位置：${location}`,
+      replyReviewPaused: (budget, spent, limit) =>
+        budget
+          ? `回覆檢查已暫停：每週預算 US$${limit}，已花費 US$${spent ?? '?'}`
+          : `回覆檢查已暫停：有一次檢查無法計價（每週預算 US$${limit}）`,
       review: (action, count, skipped) =>
         `審查${action}：${count} 個問題${skipped ? `（沒有對照原則：${skipped}）` : ''}`,
       reviewFailed: (action) => `審查${action}失敗`,
@@ -633,6 +651,17 @@ function renderEvent(m: Messages, ticketId: number, event: TicketEvent) {
       );
     case 'home':
       return e.home(string(data.chat) || event.text);
+    case 'reply_review':
+      if (typeof data.pause === 'string')
+        return e.replyReviewPaused(
+          data.pause === 'budget',
+          typeof data.spentUsd === 'number' ? data.spentUsd : null,
+          number(data.budgetUsd),
+        );
+      return e.replyReview(
+        string(data.errorType) || event.text,
+        string(data.location),
+      );
     case 'review': {
       const action = data.action as ReviewedAction | undefined;
       const name = action ? m.review.action(action) : event.text;

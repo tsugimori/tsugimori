@@ -433,6 +433,25 @@ export function prepareWorkspaceEdit(
 }
 
 /**
+ * The text of a workspace guideline file at a path `workspace.edit` may
+ * change, for read-only use; undefined when the file does not exist. Throws a
+ * ToolFailure for a path that is not allowed, and an error for a symlink, a
+ * file over 1 MB or text that is not UTF-8.
+ */
+export function readWorkspaceGuideline(workspace: string, path: string) {
+  const root = realpathSync(workspace);
+  const [target] = checkedTargets(root, {
+    summary: 'read',
+    changes: [{ path, delete: true }],
+  });
+  return withDirectories(
+    root,
+    () => realpathSync(workspace) === root,
+    (within) => readTarget(target!, within),
+  );
+}
+
+/**
  * The approval card content: the summary, then each changed place as its
  * original and new text. The review keeps the diffs for the records.
  */

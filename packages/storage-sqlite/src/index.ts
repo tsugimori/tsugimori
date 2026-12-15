@@ -1690,6 +1690,10 @@ export class SqliteStore implements Store {
       current?.memoryThroughSeq ?? Infinity,
       previous?.memoryThroughSeq ?? Infinity,
     );
+    const reviewThroughSeq = Math.min(
+      current?.reviewThroughSeq ?? Infinity,
+      previous?.reviewThroughSeq ?? Infinity,
+    );
     const memoryForgetThrough = { ...previous?.memoryForgetThrough };
     for (const [key, through] of Object.entries(
       current?.memoryForgetThrough ?? {},
@@ -1711,6 +1715,9 @@ export class SqliteStore implements Store {
         ? memoryThroughSeq
         : null,
       memoryForgetThrough,
+      reviewThroughSeq: Number.isFinite(reviewThroughSeq)
+        ? reviewThroughSeq
+        : null,
       // A destination session might contain messages outside the merged boundary.
       sessionAgentId: incognitoId
         ? null
@@ -3665,6 +3672,16 @@ export class SqliteStore implements Store {
     return this.#db.insert(ticketEvents).values(event).returning().get();
   }
 
+  updateTicketEvent(seq: number, change: Pick<TicketEvent, 'at' | 'data'>) {
+    return (
+      this.#db
+        .update(ticketEvents)
+        .set(change)
+        .where(and(eq(ticketEvents.seq, seq), isNull(ticketEvents.deliveredTo)))
+        .run().changes > 0
+    );
+  }
+
   ticketEvents(query: Parameters<Store['ticketEvents']>[0]) {
     return (
       this.#db
@@ -5005,6 +5022,104 @@ export class SqliteStore implements Store {
       .all();
   }
 
+  initializeReviewCursor(ref: ChatRef) {
+    this.#db
+      .update(chats)
+      .set({
+        reviewThroughSeq: sql`coalesce((select max(${messages.seq}) from ${messages} where ${chatScope(messages, ref)}), 0)`,
+      })
+      .where(and(chatScope(chats, ref), isNull(chats.reviewThroughSeq)))
+      .run();
+  }
+
+  setReviewCursor(ref: ChatRef, seq: number) {
+    this.#db
+      .update(chats)
+      .set({ reviewThroughSeq: seq })
+      .where(chatScope(chats, ref))
+      .run();
+  }
+
+  reviewRuns(ref: ChatRef) {
+    return this.#db
+      .select({
+        createdAt: tasks.createdAt,
+        finishedAt: tasks.finishedAt,
+        status: tasks.status,
+      })
+      .from(tasks)
+      .where(and(chatScope(tasks, ref), eq(tasks.purpose, 'review')))
+      .orderBy(desc(tasks.createdAt), sql`${tasks}.rowid desc`)
+      .limit(12)
+      .all();
+  }
+
+  reviewUsage(since: number) {
+    const { attrs, name, startedAt } = traceSpans;
+    const field = <T>(path: string) => sql<T>`json_extract(${attrs}, ${path})`;
+    const number = (path: string) =>
+      sql<number | null>`json_extract(${attrs}, ${path})`.mapWith(Number);
+    // `trace_spans_started_at` serves the time range.
+    return this.#db
+      .select({
+        at: startedAt,
+        model: field<string | null>('$.model'),
+        costUsd: number('$.costUsd'),
+        inputTokens: number('$.inputTokens'),
+        outputTokens: number('$.outputTokens'),
+        cachedInputTokens: number('$.cachedInputTokens'),
+        cacheWriteTokens: number('$.cacheWriteTokens'),
+      })
+      .from(traceSpans)
+      .where(
+        and(
+          gte(startedAt, since),
+          eq(name, 'agent.usage'),
+          sql`json_extract(${attrs}, '$.purpose') = 'review'`,
+        ),
+      )
+      .orderBy(startedAt, traceSpans.id)
+      .all();
+  }
+
+  outboundAfter(ref: ChatRef, afterSeq: number, limit: number) {
+    return this.#db
+      .select({
+        seq: messages.seq,
+        messageId: messages.messageId,
+        migratedFromChatId: sql<
+          string | null
+        >`nullif(${messages.migratedFromChatId}, '')`,
+        recordedAt: messages.recordedAt,
+        text: messages.text,
+        deleted: messages.deleted,
+      })
+      .from(messages)
+      .where(
+        and(
+          chatScope(messages, ref),
+          isNull(messages.incognitoId),
+          eq(messages.direction, 'outbound'),
+          gt(messages.seq, afterSeq),
+        ),
+      )
+      .orderBy(messages.seq)
+      .limit(limit)
+      .all();
+  }
+
+  newestMessageAt(ref: ChatRef) {
+    return (
+      this.#db
+        .select({ recordedAt: messages.recordedAt })
+        .from(messages)
+        .where(chatScope(messages, ref))
+        .orderBy(desc(messages.seq))
+        .limit(1)
+        .get()?.recordedAt ?? undefined
+    );
+  }
+
   setTriggerMode(ref: ChatRef, triggerMode: TriggerMode | null) {
     this.#db
       .update(chats)
@@ -6101,6 +6216,35 @@ export class SqliteStore implements Store {
     return row && this.getTask(row.taskId);
   }
 
+  deliveringTasks(ref: ChatRef, messageIds: readonly string[]) {
+    const found = new Map<string, TaskRecord>();
+    if (messageIds.length === 0) return found;
+    ref = this.resolveChat(ref);
+    const wanted = new Set(messageIds);
+    const taskIds = new Map<string, string>();
+    const rows = this.#db
+      .select({ taskId: taskEvents.taskId, data: taskEvents.data })
+      .from(taskEvents)
+      .innerJoin(tasks, eq(tasks.id, taskEvents.taskId))
+      .where(and(chatScope(tasks, ref), eq(taskEvents.kind, 'delivery')))
+      .orderBy(desc(tasks.createdAt), taskEvents.seq)
+      .limit(5_000)
+      .all();
+    for (const { data, taskId } of rows) {
+      const { messageId } = decodeRecord<{ messageId?: string }>(data);
+      if (messageId && wanted.has(messageId) && !taskIds.has(messageId))
+        taskIds.set(messageId, taskId);
+    }
+    const records = new Map<string, TaskRecord>();
+    for (const [messageId, taskId] of taskIds) {
+      const task = records.get(taskId) ?? this.getTask(taskId);
+      if (!task) continue;
+      records.set(taskId, task);
+      found.set(messageId, task);
+    }
+    return found;
+  }
+
   getTaskEvents(taskId: string) {
     return this.#db
       .select()
@@ -6536,7 +6680,7 @@ export class SqliteStore implements Store {
           .where(inArray(tasks.status, ['queued', 'running', 'sending']))
           .all();
         for (const task of interrupted) {
-          if (task.status !== 'queued' && task.purpose !== 'memory') {
+          if (task.status !== 'queued' && !task.purpose) {
             tx.update(chats)
               .set({ sessionAgentId: null, sessionModel: null })
               .where(chatScope(chats, task))

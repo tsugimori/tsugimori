@@ -157,6 +157,15 @@ const catalogs = {
     unknownUser: 'Unknown user',
     reference: 'Ref',
     reason: 'Reason',
+    replyReviewCard: {
+      proposed: (summary: string) =>
+        `Proposed by a background review of past replies: ${summary}`,
+      rulesOf: (chat: string) => `Changes the rules of: ${chat}`,
+      unnamedChat: 'a chat without a title',
+      otherPending:
+        'Another pending card changes the same file; deciding one can make the other stale.',
+      replaced: '🔁 Replaced by a newer review card',
+    },
     review: {
       label: 'Automatic reviewer',
       failed: 'The automatic review could not be completed.',
@@ -338,6 +347,14 @@ const catalogs = {
     unknownUser: '未知使用者',
     reference: '識別碼',
     reason: '原因',
+    replyReviewCard: {
+      proposed: (summary: string) => `背景回覆檢查提出的修改：${summary}`,
+      rulesOf: (chat: string) => `修改這個聊天室的規則：${chat}`,
+      unnamedChat: '沒有名稱的聊天室',
+      otherPending:
+        '另一張待確認的卡片也在修改同一個檔案，決定其中一張可能讓另一張失效。',
+      replaced: '🔁 已由較新的檢查卡片取代',
+    },
     review: {
       label: '自動審核',
       failed: '無法完成自動審核。',

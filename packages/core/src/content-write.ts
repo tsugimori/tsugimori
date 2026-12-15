@@ -89,7 +89,8 @@ export function contentPath(workdir: string, path: string) {
   }
 }
 
-function rulePath(workdir: string, path: string) {
+/** The file a chat-relative rules/ or skills/ Markdown path names, without symlinks; undefined when not allowed. */
+export function rulePath(workdir: string, path: string) {
   try {
     if (isAbsolute(path) || path.includes('\\')) return;
     const parts = path.split('/');
@@ -169,6 +170,19 @@ function writeTarget(
     checkSkillFrontmatter(text, parts[1]!);
   }
   return { path, target, workdir, lookup, text: text as string | undefined };
+}
+
+/**
+ * The checked target of a `rules.write` request with `{ path, text }` or
+ * `{ path, delete: true }`; undefined when the path or arguments are not
+ * allowed. Throws a ToolFailure for a skill without valid frontmatter.
+ */
+export function rulesWriteTarget(
+  workspace: string,
+  chat: ChatRef,
+  args: unknown,
+) {
+  return writeTarget(workspace, chat, rulesWriteAction, args);
 }
 
 function skillFrontmatterError() {

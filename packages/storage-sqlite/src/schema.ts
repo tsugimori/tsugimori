@@ -104,6 +104,7 @@ export const chats = sqliteTable(
     memoryForgetThrough: text('memory_forget_through', { mode: 'json' }).$type<
       Record<string, number>
     >(),
+    reviewThroughSeq: integer('review_through_seq'),
   },
   (table) => [primaryKey({ columns: [table.adapterId, table.chatId] })],
 );

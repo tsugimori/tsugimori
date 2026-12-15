@@ -613,7 +613,8 @@ export async function runAgent(
                   : activeScope,
               ...frameUsage,
               ...(contextWindow === undefined ? {} : { contextWindow }),
-              ...(request.purpose === 'sticker-index' && {
+              ...((request.purpose === 'sticker-index' ||
+                request.purpose === 'review') && {
                 costUsd: event.costUsd ?? null,
               }),
             });

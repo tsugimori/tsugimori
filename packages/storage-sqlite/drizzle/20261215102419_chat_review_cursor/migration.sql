@@ -1,0 +1,1 @@
+ALTER TABLE `chats` ADD `review_through_seq` integer;

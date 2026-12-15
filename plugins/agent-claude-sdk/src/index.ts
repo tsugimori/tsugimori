@@ -1157,7 +1157,9 @@ export class ClaudeAgent implements AgentConnector {
       type: 'usage',
       contextTokens: tokens ?? null,
       ...(window === undefined ? {} : { contextWindow: window }),
-      ...(request.purpose === 'sticker-index' &&
+      // One query() per ephemeral run, so its running total is this run's cost.
+      ...((request.purpose === 'sticker-index' ||
+        request.purpose === 'review') &&
         typeof result.total_cost_usd === 'number' && {
           costUsd: result.total_cost_usd,
         }),

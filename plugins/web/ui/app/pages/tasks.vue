@@ -231,7 +231,11 @@ function row(task: AdminTaskSummary) {
         : elapsed !== null && elapsed >= 120_000
           ? 'text-warn'
           : '',
-    text: task.triggerText ?? (task.purpose === 'memory' ? t.memoryText : '—'),
+    text:
+      task.purpose === 'review'
+        ? t.reviewText
+        : (task.triggerText ??
+          (task.purpose === 'memory' ? t.memoryText : '—')),
     reason: task.triggerReason
       ? (m.value.ops.trigger[task.triggerReason] ?? task.triggerReason)
       : undefined,
@@ -542,11 +546,9 @@ const invalidMessage = computed(() =>
             </span>
             <span role="cell" class="cell-col">
               <span class="line">
-                <span
-                  v-if="r.task.purpose === 'memory'"
-                  class="tg small tone-primary"
-                  >{{ m.tasks.memory }}</span
-                >
+                <span v-if="r.task.purpose" class="tg small tone-primary">{{
+                  m.tasks[r.task.purpose]
+                }}</span>
                 <span class="tr1" :title="r.text">{{ r.text }}</span>
               </span>
               <span v-if="r.reason || r.task.sender" class="line sub tk-base">
@@ -614,11 +616,9 @@ const invalidMessage = computed(() =>
             <span class="sub num nowrap">{{ r.start }}</span>
           </span>
           <span class="line">
-            <span
-              v-if="r.task.purpose === 'memory'"
-              class="tg small tone-primary"
-              >{{ m.tasks.memory }}</span
-            >
+            <span v-if="r.task.purpose" class="tg small tone-primary">{{
+              m.tasks[r.task.purpose]
+            }}</span>
             <span class="tr1">{{ r.text }}</span>
           </span>
           <span v-if="r.reason || r.task.sender" class="line sub tk-base">

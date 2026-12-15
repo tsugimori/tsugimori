@@ -4,18 +4,19 @@ These guides cover topics that span several packages and plugins. Each package a
 
 ## Guides
 
-| Guide                                       | Covers                                                                                                                                      |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Operations](operations.md)                 | Installer and flags, installation layout, running the service, health checks, logs, backups, and upgrades.                                  |
-| [Guided setup](guided-setup.md)             | Owners and pairing, `/setup add` and `/setup login`, credential files, and removing instances.                                              |
-| [Configuration](configuration.md)           | Every `tsugimori.json` key with its default, live reload, and changing settings from chat.                                                  |
-| [Chat commands](chat-commands.md)           | Every slash command, who may run it, operator grants, permissions files, and approvals.                                                     |
-| [Memory and context](memory-and-context.md) | Workspace layout, rules and skills, memory, sessions and parallel tasks, summaries, history, retries, records.                              |
-| [Messages and media](messages-and-media.md) | Reply delivery, reply language, attachments, sending images, files, and audio, and stickers.                                                |
-| [Web tools](web-tools.md)                   | Agent web policy, native search, `web.fetch`, `web.download`, and `web.media`.                                                              |
-| [Tickets](tickets.md)                       | Ticket work chats, how chat messages join tickets, open questions, forwarded evidence, member access, `/tickets`, and the `ticket.*` tools. |
-| [Runners](runners.md)                       | Adding runners, how a lead agent works on a requirement, query jobs, the `job.*` tools, `/jobs`, the Claude login, updates, and removal.    |
-| [Chat replay](replay.md)                    | Developer harness that replays an exported thread through the real pipeline and measures ticket routing, ticket context size, and latency.  |
+| Guide                                       | Covers                                                                                                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Operations](operations.md)                 | Installer and flags, installation layout, running the service, health checks, logs, backups, and upgrades.                                        |
+| [Guided setup](guided-setup.md)             | Owners and pairing, `/setup add` and `/setup login`, credential files, and removing instances.                                                    |
+| [Configuration](configuration.md)           | Every `tsugimori.json` key with its default, live reload, and changing settings from chat.                                                        |
+| [Chat commands](chat-commands.md)           | Every slash command, who may run it, operator grants, permissions files, and approvals.                                                           |
+| [Memory and context](memory-and-context.md) | Workspace layout, rules and skills, memory, sessions and parallel tasks, summaries, history, retries, records.                                    |
+| [Reply review](reply-review.md)             | Background review of the agent's replies: scope, when it runs, its input and evidence cap, review cards, framework issues, and the weekly budget. |
+| [Messages and media](messages-and-media.md) | Reply delivery, reply language, attachments, sending images, files, and audio, and stickers.                                                      |
+| [Web tools](web-tools.md)                   | Agent web policy, native search, `web.fetch`, `web.download`, and `web.media`.                                                                    |
+| [Tickets](tickets.md)                       | Ticket work chats, how chat messages join tickets, open questions, forwarded evidence, member access, `/tickets`, and the `ticket.*` tools.       |
+| [Runners](runners.md)                       | Adding runners, how a lead agent works on a requirement, query jobs, the `job.*` tools, `/jobs`, the Claude login, updates, and removal.          |
+| [Chat replay](replay.md)                    | Developer harness that replays an exported thread through the real pipeline and measures ticket routing, ticket context size, and latency.        |
 
 ## Where to start
 

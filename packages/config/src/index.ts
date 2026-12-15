@@ -58,6 +58,19 @@ export interface ApprovalReviewConfig {
   timeoutMs?: number;
 }
 
+/**
+ * Background reply review. A present block turns it on. `agent` and `model`
+ * pick who reviews; `ticket` is the ticket that collects the framework
+ * problems it finds; `weeklyBudgetUsd` caps what its runs may cost over the
+ * last 7 days.
+ */
+export interface ReplyReviewConfig {
+  agent?: string;
+  model?: string;
+  ticket?: number;
+  weeklyBudgetUsd?: number;
+}
+
 /** `keep` leaves a task's progress lines in the chat; `delete` removes the message when the task ends. */
 export type ProgressKeep = 'delete' | 'keep';
 
@@ -117,6 +130,7 @@ export interface Config {
     maxTtlMinutes?: number;
   };
   records?: { maxBytes?: number };
+  replyReview?: ReplyReviewConfig;
   /**
    * Per-runner settings by runner ID. `shareHostGh` gives the runner's
    * `pr` jobs the gateway host's `gh` token; off unless set.
