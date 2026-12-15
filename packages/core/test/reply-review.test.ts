@@ -1037,3 +1037,21 @@ test('a batch that reaches the weekly budget stops the next batch, and the unrev
   assert.match(JSON.stringify(resumed[0]!.data), /Reply 20\./u);
   assert.equal(r.store.getChat(group)?.reviewThroughSeq, rows.at(-1)!.seq);
 });
+
+test('the guidance forbids quoting messages or mentioning events of any chat or direct message', async (t) => {
+  const r = await setup(t);
+  r.open(group);
+  await r.check(group);
+  r.turn(group);
+  r.advance(quietMs + 1);
+  await r.check(group);
+  const trusted = r.requests[0]!.context.find(
+    ({ trust }) => trust === 'trusted',
+  )!;
+  assert.match(trusted.content, /Never quote or paraphrase any message/u);
+  assert.match(
+    trusted.content,
+    /never mention what happened in this chat, in any other chat or in a direct message/u,
+  );
+  assert.match(trusted.content, /ticket event or ticket title/u);
+});
