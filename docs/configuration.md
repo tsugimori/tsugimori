@@ -335,12 +335,15 @@ Settings available to `system.configure`:
 | `preview`         | `preview.maxTtlMinutes`                                                                                                             |
 | `records`         | `records.maxBytes`                                                                                                                  |
 | `update`          | `update.checkMinutes`                                                                                                               |
+| `replyReview`     | the whole block, `agent`, `model`, `ticket`, `weeklyBudgetUsd`                                                                      |
 | `agents.<id>`     | `model`, `thinking`, `serviceTier`, `compactAt`, `enabled`, `version`                                                               |
 | `platforms.<id>`  | `richMessages` (Telegram only)                                                                                                      |
 
 How a request works:
 
 - Each change names a path as an array, such as `["agents", "claude", "model"]`, and either sets a `value` or sets `delete: true` to remove the key and restore its default. A batch holds up to 30 changes, and a path can appear only once.
+- `["replyReview"]` with an object value turns [reply review](reply-review.md) on, and with `delete: true` turns it off. Setting or deleting one of its keys, such as `["replyReview", "weeklyBudgetUsd"]`, keeps it on, because the block's presence is what turns it on; setting a key when the block is missing creates the block and turns it on. The reviewer reads the setting at its next check, at most a minute later, without a restart.
+- The requested values are checked against the configuration schema before the card is sent; an invalid value fails the request with the schema error and no card is sent. They are checked again when the approved change is saved.
 - `agents.<id>` and `platforms.<id>` must name an existing instance. The tool cannot add or remove instances.
 - `clearChatOverrides: true` clears the provider, model, thinking, and speed overrides of every chat, so all chats follow the configured defaults. It can be sent alone or with changes.
 - After approval, the gateway applies the changes to the current file, validates the whole configuration, saves it, and reloads. An invalid result is reported to the agent and nothing is saved. If an instance removal is in progress, the settings are saved and take effect after it finishes.
