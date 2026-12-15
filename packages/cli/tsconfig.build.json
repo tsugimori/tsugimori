@@ -20,6 +20,9 @@
       "path": "../../plugins/platform-telegram/tsconfig.build.json"
     },
     {
+      "path": "../../plugins/platform-discord/tsconfig.build.json"
+    },
+    {
       "path": "../../plugins/platform-line/tsconfig.build.json"
     },
     {

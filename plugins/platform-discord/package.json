@@ -1,0 +1,20 @@
+{
+  "name": "@tsugimori/platform-discord",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "production": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@tsugimori/plugin-sdk": "workspace:*",
+    "@discordjs/rest": "2.6.3",
+    "@discordjs/ws": "2.0.4"
+  }
+}

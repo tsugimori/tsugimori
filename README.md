@@ -1,10 +1,10 @@
 # Tsugimori
 
-Tsugimori is a self-hosted gateway that connects chat platforms to AI agents. It routes messages from Telegram, LINE, and Microsoft Teams personal chats to a Claude or Codex agent, decides who may trigger the agent and approve its actions, and runs agent commands in a per-chat sandbox. SQLite stores chat history, sessions, approvals, schedules, and traces, and a launcher keeps the installation up to date.
+Tsugimori is a self-hosted gateway that connects chat platforms to AI agents. It routes messages from Telegram, LINE, Microsoft Teams personal chats, and Discord to a Claude or Codex agent, decides who may trigger the agent and approve its actions, and runs agent commands in a per-chat sandbox. SQLite stores chat history, sessions, approvals, schedules, and traces, and a launcher keeps the installation up to date.
 
 ## Features
 
-- **Chat platforms**: Telegram, LINE, and Teams Personal, with any number of instances per workspace.
+- **Chat platforms**: Telegram, LINE, Teams Personal, and Discord, with any number of instances per workspace.
 - **Agents**: Claude (Agent SDK) and Codex, selectable per chat with `/model`, `/thinking`, and `/fast`.
 - **Permissions**: an owner per platform, allowlisted chats, delegated operator grants, and approval cards for sensitive actions.
 - **Memory and context**: workspace and chat rules and skills, global, chat, and personal memory, rolling summaries, and history search.
@@ -70,6 +70,7 @@ Core packages live in `packages/`. Official plugins live in `plugins/` and build
 | [`platform-telegram`](plugins/platform-telegram/README.md)             | Telegram bots via long polling.                                   |
 | [`platform-line`](plugins/platform-line/README.md)                     | LINE Messaging API via signed webhooks and metered push.          |
 | [`platform-teams-personal`](plugins/platform-teams-personal/README.md) | Teams Free chats on a personal Microsoft account.                 |
+| [`platform-discord`](plugins/platform-discord/README.md)               | Discord bots via the gateway, in servers, threads and DMs.        |
 | [`agent-claude-sdk`](plugins/agent-claude-sdk/README.md)               | Claude through the Agent SDK and its bundled CLI.                 |
 | [`agent-codex`](plugins/agent-codex/README.md)                         | Codex through the Codex App Server.                               |
 | [`exec-podman`](plugins/exec-podman/README.md)                         | Rootless Podman sandbox with Debian package manifests.            |

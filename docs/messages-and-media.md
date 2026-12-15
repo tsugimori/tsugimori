@@ -2,7 +2,7 @@
 
 This guide explains how the agent's replies reach the chat: silent turns, progress text, extra messages, reply language, incoming attachments, outgoing images, files and audio, Markdown images, and stickers. It is for workspace owners who want to understand or tune what the bot sends.
 
-Platform limits and formatting details live in the platform plugins: [Telegram](../plugins/platform-telegram/README.md), [LINE](../plugins/platform-line/README.md#delivery-and-limits), and [Teams](../plugins/platform-teams-personal/README.md). For what the agent sees and remembers, see [Memory and context](memory-and-context.md).
+Platform limits and formatting details live in the platform plugins: [Telegram](../plugins/platform-telegram/README.md), [LINE](../plugins/platform-line/README.md#delivery-and-limits), [Teams](../plugins/platform-teams-personal/README.md), and [Discord](../plugins/platform-discord/README.md). For what the agent sees and remembers, see [Memory and context](memory-and-context.md).
 
 ## Links
 
