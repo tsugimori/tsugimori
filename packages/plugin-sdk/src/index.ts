@@ -229,6 +229,14 @@ export interface PlatformCapabilities {
   /** downloadAttachment fetches a received sticker from its stickerId alone, without a fileId. */
   stickerDownloadById?: boolean;
   stickers?: boolean;
+  /**
+   * A thread (an inbound `threadId`) is its own conversation but uses its
+   * parent chat's allowlist and chat settings: it is allowed when it or its
+   * parent chat is allowlisted, and a setting the thread has not set itself
+   * comes from the parent chat. Setting commands in a thread change only the
+   * thread. Memory and history stay per thread.
+   */
+  threadsFollowParent?: boolean;
 }
 
 interface InboundBase {
@@ -567,6 +575,8 @@ export interface ApprovalFeedback {
   pre?: TextRange;
   prompt?: string;
   queryId?: string;
+  /** The thread the card is in, when the platform addresses messages in a thread through it. */
+  threadId?: string;
 }
 
 export interface PlatformCommand {
@@ -697,7 +707,7 @@ export interface PlatformAdapter {
   ): Promise<void>;
   /** Replace the bot's status reaction on the original message, or clear it with `none`. */
   setStatusReaction?(
-    message: Pick<InboundMessage, 'chatId' | 'messageId'>,
+    message: Pick<InboundMessage, 'chatId' | 'messageId' | 'threadId'>,
     reaction: StatusReaction,
     signal: AbortSignal,
   ): Promise<void>;
