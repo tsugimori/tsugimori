@@ -167,6 +167,8 @@ test(
     assert.equal(callback.userUsername, 'example_sender');
     assert.equal(callback.userDisplay, 'Example sender');
     assert.equal(adapter.capabilities.deleteEvents, false);
+    // Topics use the group's allowlist and settings unless they set their own.
+    assert.equal(adapter.capabilities.threadsFollowParent, true);
     await adapter.stop();
     await adapter.start(context);
     await resumed.promise;
