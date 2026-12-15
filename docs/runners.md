@@ -141,7 +141,9 @@ key, which must replace the old deploy key.
    shows the instructions. The message carries the whole report, every round, because a lead's last round may only point
    back to the full report of an earlier one. Each file the job changed is listed after the report, inside the same
    fenced data block, unless the report already names every changed path; the test results follow the report only
-   when the report does not already hold them, so each appears once. Wake
+   when the report does not already hold them, so each appears once. The line that fences the report also tells the
+   agent to keep the lead's marks on claims it inferred, did not verify or did not run, such as "inferred" or "推論",
+   when it relays the report, unless it checked those claims itself in that turn. Wake
    messages of earlier releases lose their instruction lines once on upgrade; a message with a line before its
    report that is neither a known instruction nor a fact stays as it is, and the gateway logs how many such messages
    it kept (`store.data_migration`). Further work on the same requirement continues the same lead with `job.start` `continue: <jobId>`
