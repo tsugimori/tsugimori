@@ -999,3 +999,41 @@ test('a chat’s review sees pending review cards for workspace files and its ow
   assert.match(trusted.content, /OWN CHAT RULE/u);
   assert.doesNotMatch(trusted.content, /OTHER CHAT RULE|other-chat-secret/u);
 });
+
+test('a batch that reaches the weekly budget stops the next batch, and the unreviewed replies are reviewed first once it resumes', async (t) => {
+  // Each batch reports what it cost, as the Claude connector does; the
+  // usage reaches the tracer's buffer, not yet the store.
+  const r = await setup(t, {
+    replyReview: { weeklyBudgetUsd: 1 },
+    run: async function* () {
+      yield { type: 'usage', inputTokens: 10, outputTokens: 10, costUsd: 1 };
+      yield { type: 'text.final', text: 'Nothing to change.' };
+    },
+  });
+  r.open(group);
+  await r.check(group);
+  for (let i = 0; i < 25; i++) r.turn(group, { reply: [`Reply ${i}.`] });
+  r.advance(quietMs + 1);
+  await r.check(group);
+  assert.deepEqual(
+    r.requests.map((request) => replies(request).length),
+    [20],
+    'the second batch does not start',
+  );
+  assert.deepEqual(r.pauses, [{ reason: 'budget', spentUsd: 1, budgetUsd: 1 }]);
+  const rows = r.store.outboundAfter(group, 0, 1000);
+  const firstBatchEnd = r.store.getChat(group)!.reviewThroughSeq!;
+  assert.ok(
+    firstBatchEnd < rows.at(-1)!.seq,
+    'the cursor stays before the replies not reviewed',
+  );
+
+  // Once the spend leaves the 7-day window, review picks up where it stopped.
+  r.advance(7 * 24 * 60 * 60_000);
+  await r.check(group);
+  assert.equal(r.requests.length, 2);
+  const resumed = replies(r.requests[1]!);
+  assert.equal(resumed.length, 5);
+  assert.match(JSON.stringify(resumed[0]!.data), /Reply 20\./u);
+  assert.equal(r.store.getChat(group)?.reviewThroughSeq, rows.at(-1)!.seq);
+});
