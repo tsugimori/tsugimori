@@ -360,7 +360,10 @@ export class RunnerSetup {
       .catch(() => {});
   }
 
-  /** `/setup login <runner> [login|token|api-key]`. */
+  /**
+   * `/setup login <runner> [login|token|api-key|gateway]`. `gateway` drops a
+   * gateway-host runner's own login, so it follows the gateway's again.
+   */
   async login(
     id: string,
     method: string,
@@ -371,17 +374,34 @@ export class RunnerSetup {
       method &&
       method !== 'login' &&
       method !== 'token' &&
-      method !== 'api-key'
+      method !== 'api-key' &&
+      method !== 'gateway'
     ) {
       await reply(m.loginUsage);
       return;
     }
-    try {
-      await this.#deps.hub.startLogin(
-        id,
-        (method || 'login') as 'api-key' | 'login' | 'token',
+    const chosen = (method || 'login') as
+      'api-key' | 'gateway' | 'login' | 'token';
+    const local = Boolean(this.#deps.store.getRunner(id)?.local);
+    // A gateway-host runner shares the gateway's login file, so it takes no
+    // browser login of its own; only it has a gateway login to follow.
+    if ((chosen === 'gateway' && !local) || (chosen === 'login' && local)) {
+      this.#deps.trace.record(
+        'runner.login_refused',
+        { runnerId: id, method: chosen },
+        0,
+        'error',
       );
-      await reply(m.loginStarted(id));
+      await reply(
+        chosen === 'gateway' ? m.loginGatewayRemote(id) : m.loginShared(id),
+      );
+      return;
+    }
+    try {
+      await this.#deps.hub.startLogin(id, chosen);
+      await reply(
+        chosen === 'gateway' ? m.loginFollowsGateway(id) : m.loginStarted(id),
+      );
     } catch (error) {
       this.#deps.log({
         level: 'warn',

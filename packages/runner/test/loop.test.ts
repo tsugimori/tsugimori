@@ -1162,6 +1162,7 @@ test('a relayed login that changes the agent status is reported once as agents',
     agentStatus: async () => status,
     login: {
       answer: async () => {},
+      clear: async () => {},
       start: async () => {
         status = { login: 'ok', loginExpiresAt: 2_000 };
       },
@@ -1211,10 +1212,146 @@ test('a relayed login that changes the agent status is reported once as agents',
   }
 });
 
-test('a runner sharing the gateway host login answers an api-key login with login_shared', async () => {
+test('each new job reads its login once and records the source and key kind in its accepted event, never the key', async () => {
   const gw = await gateway();
-  // The gateway-host runner has no login of its own.
-  const { loop } = await loopFixture(gw.url, { login: undefined });
+  const key = 'sk-ant-api03-JOBKEYjobkey0123456789';
+  let reads = 0;
+  const { fixture, loop } = await loopFixture(gw.url, {
+    jobSetup: async () => {
+      reads += 1;
+      return {
+        env: { ...identity, ANTHROPIC_API_KEY: key },
+        login: { source: 'gateway', type: 'api-key', prefix: 'sk-ant-api' },
+      };
+    },
+  });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({
+      type: 'job.dispatch',
+      requestId: 'login-job',
+      jobId: id('login-job'),
+      label: 'test',
+      repo: fixture.repo,
+      base: 'main',
+      branch: 'tsugimori/login-job',
+      prompt: 'Add the feature',
+      agent: { kind: 'claude' },
+      timeoutMs: 60_000,
+      activeMs: 0,
+      isolated: false,
+      query: false,
+      delivery: 'branch',
+      commitIdentity: 'framework',
+    });
+    await until(() => gw.received.some((m) => m.type === 'job.accepted'));
+    const accepted = gw.received.find((m) => m.type === 'job.accepted');
+    assert.deepEqual(accepted?.type === 'job.accepted' && accepted.login, {
+      source: 'gateway',
+      type: 'api-key',
+      prefix: 'sk-ant-api',
+    });
+    assert.equal(reads, 1);
+    assert.doesNotMatch(JSON.stringify(gw.received), /JOBKEY/);
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a gateway-host runner takes its own key or token, refuses a browser login and goes back to the gateway', async () => {
+  const gw = await gateway();
+  const methods: string[] = [];
+  let cleared = 0;
+  let status: Awaited<ReturnType<LoopDeps['agentStatus']>> = {
+    login: 'ok',
+    auth: { source: 'runner', type: 'api-key', prefix: 'sk-ant-api' },
+  };
+  const { config, loop } = await loopFixture(gw.url, {
+    agentStatus: async () => status,
+    login: {
+      answer: async () => {},
+      clear: async () => {
+        cleared += 1;
+        status = {
+          login: 'shared',
+          auth: { source: 'gateway', type: 'subscription' },
+        };
+      },
+      start: async (method) => {
+        methods.push(method);
+      },
+    },
+  });
+  config.local = {
+    workspace: '/srv/gateway',
+    claudeHome: 'agents/claude/home',
+  };
+  const exit = loop.run(() => {}, 'cleanup');
+  const reply = (requestId: string) =>
+    gw.received.find(
+      (m) =>
+        (m.type === 'error' || m.type === 'done') && m.requestId === requestId,
+    );
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send(welcome());
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    for (const method of ['api-key', 'token', 'login', 'gateway'] as const)
+      gw.send({
+        type: 'login.start',
+        requestId: `local-${method}`,
+        method,
+        tool: 'claude',
+      });
+    await until(() =>
+      ['api-key', 'token', 'login', 'gateway'].every((method) =>
+        reply(`local-${method}`),
+      ),
+    );
+    assert.equal(reply('local-api-key')?.type, 'done');
+    assert.equal(reply('local-token')?.type, 'done');
+    // A browser login would replace the gateway's own login file.
+    const refused = reply('local-login');
+    assert.equal(refused?.type === 'error' && refused.code, 'login_shared');
+    assert.deepEqual(methods, ['api-key', 'token']);
+    assert.equal(reply('local-gateway')?.type, 'done');
+    assert.equal(cleared, 1);
+    await until(() => gw.received.some((m) => m.type === 'agents'));
+    assert.deepEqual(gw.received.filter((m) => m.type === 'agents').at(-1), {
+      type: 'agents',
+      agents: [
+        {
+          kind: 'claude',
+          login: 'shared',
+          auth: { source: 'gateway', type: 'subscription' },
+        },
+      ],
+    });
+    assert.ok(!gw.received.some((m) => m.type === 'login.prompt'));
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a runner on another machine keeps its own login: going back to the gateway is refused', async () => {
+  const gw = await gateway();
+  let cleared = 0;
+  const { loop } = await loopFixture(gw.url, {
+    login: {
+      answer: async () => {},
+      clear: async () => {
+        cleared += 1;
+      },
+      start: async () => {},
+    },
+  });
   const exit = loop.run(() => {}, 'cleanup');
   try {
     await until(() => gw.sockets.length === 1);
@@ -1222,20 +1359,20 @@ test('a runner sharing the gateway host login answers an api-key login with logi
     await until(() => gw.received.some((m) => m.type === 'capacity'));
     gw.send({
       type: 'login.start',
-      requestId: 'login-shared',
-      method: 'api-key',
+      requestId: 'remote-gateway',
+      method: 'gateway',
       tool: 'claude',
     });
     await until(() =>
       gw.received.some(
-        (m) => m.type === 'error' && m.requestId === 'login-shared',
+        (m) => m.type === 'error' && m.requestId === 'remote-gateway',
       ),
     );
     const error = gw.received.find(
-      (m) => m.type === 'error' && m.requestId === 'login-shared',
+      (m) => m.type === 'error' && m.requestId === 'remote-gateway',
     );
-    assert.equal(error?.type === 'error' && error.code, 'login_shared');
-    assert.ok(!gw.received.some((m) => m.type === 'login.prompt'));
+    assert.equal(error?.type === 'error' && error.code, 'login_not_shared');
+    assert.equal(cleared, 0);
   } finally {
     loop.stop();
     await exit;
@@ -1366,6 +1503,7 @@ test('a Claude login.start without a tool still starts the Claude login', async 
   const { loop } = await loopFixture(gw.url, {
     login: {
       answer: async () => {},
+      clear: async () => {},
       start: async (method) => {
         methods.push(method);
       },

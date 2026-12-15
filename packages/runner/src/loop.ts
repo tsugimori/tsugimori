@@ -2,6 +2,7 @@ import type {
   GatewayMessage,
   GitIdentity,
   RunnerCapabilities,
+  RunnerClaudeAuth,
   RunnerJobActivity,
   RunnerJobEvent,
   RunnerMessage,
@@ -94,6 +95,14 @@ export interface LoopDeps {
   hostIdentity?(): Promise<GitIdentity>;
   /** Variables for every job: `runner.env` and the stored Claude secrets. */
   jobEnv(): Promise<Record<string, string>>;
+  /**
+   * `jobEnv` with the Claude login it carries, read once for each new job;
+   * `jobEnv` alone when absent.
+   */
+  jobSetup?(): Promise<{
+    env: Record<string, string>;
+    login?: RunnerClaudeAuth;
+  }>;
   /** The lead's git environment for a job's repository (`gitEnv`). */
   leadGitEnv: DriverDeps['leadGitEnv'];
   /** Overrides of `loopLimits`, which apply where a value is not given. */
@@ -103,6 +112,8 @@ export interface LoopDeps {
   /** Handles `login.start` and `login.answer` (§11.2). */
   login?: {
     answer(loginId: string, code: string): Promise<void>;
+    /** Drops the runner's own login (`login.start` with `gateway`). */
+    clear(): Promise<void>;
     start(
       method: 'api-key' | 'login' | 'token',
       send: (message: RunnerMessage) => void,
@@ -536,14 +547,22 @@ export class RunnerLoop {
   async #dispatch(message: Extract<GatewayMessage, { type: 'job.dispatch' }>) {
     this.#keepGhToken(message.jobId, message.ghToken);
     if (!this.#jobs.has(message.jobId)) {
-      const env = await this.#deps.jobEnv();
+      const { env, login } = this.#deps.jobSetup
+        ? await this.#deps.jobSetup()
+        : { env: await this.#deps.jobEnv() };
       const job = new ClaudeJob(
         this.#driverDeps(env),
         ClaudeJob.newMeta(message, this.#slot()),
       );
       await job.save();
       this.#jobs.set(job.id, job);
-      await this.#emit({ type: 'job.accepted', jobId: job.id });
+      if (login)
+        this.#log('info', 'runner.job_login', { jobId: job.id, ...login });
+      await this.#emit({
+        type: 'job.accepted',
+        jobId: job.id,
+        ...(login && { login }),
+      });
     }
     this.#send({ type: 'done', requestId: message.requestId });
     await this.#capacity(true);
@@ -730,15 +749,34 @@ export class RunnerLoop {
         if (message.tool === 'gh')
           return this.#command(message, () => this.#ghLoginStart(message));
         return this.#command(message, async () => {
-          if (!this.#deps.login)
+          const { login } = this.#deps;
+          if (!login)
+            throw Object.assign(new Error('This runner has no Claude login'), {
+              code: 'no_login',
+            });
+          const shared = Boolean(this.#deps.config.local);
+          // A browser login here would replace the gateway's own login file.
+          if (message.method === 'login' && shared)
             throw Object.assign(
               new Error('This runner shares the gateway host login'),
               { code: 'login_shared' },
             );
+          if (message.method === 'gateway') {
+            if (!shared)
+              throw Object.assign(
+                new Error(
+                  'Only a runner on the gateway host can follow the gateway login',
+                ),
+                { code: 'login_not_shared' },
+              );
+            await login.clear();
+            this.#send({ type: 'done', requestId: message.requestId });
+            void this.#startQueued();
+            await this.#reportAgents();
+            return;
+          }
           this.#send({ type: 'done', requestId: message.requestId });
-          await this.#deps.login.start(message.method, (reply) =>
-            this.#send(reply),
-          );
+          await login.start(message.method, (reply) => this.#send(reply));
           void this.#startQueued();
           await this.#reportAgents();
         });

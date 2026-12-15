@@ -543,7 +543,13 @@ const messages = {
         `Runner ${c(id)} is logged in to Claude as ${account}.`,
       loginFailed: (id: string, detail: string) =>
         `Runner ${c(id)} could not log in to Claude: ${detail}`,
-      loginUsage: `Usage: ${c('/setup login <runner>')} [login|token|api-key] for Claude, or ${c('/setup login <runner> gh')} and ${c('/setup login <runner> gh cancel')} for the GitHub CLI`,
+      loginUsage: `Usage: ${c('/setup login <runner>')} [login|token|api-key] for Claude, ${c('/setup login <runner> gateway')} to follow the gateway's Claude login again (runner on this host), or ${c('/setup login <runner> gh')} and ${c('/setup login <runner> gh cancel')} for the GitHub CLI`,
+      loginShared: (id: string) =>
+        `Runner ${c(id)} runs on this host and follows the gateway's Claude login, so it takes no browser login of its own. To give it its own login, use ${c(`/setup login ${id} api-key`)} or ${c(`/setup login ${id} token`)}; to change the gateway's, use ${c('/setup login <agent>')}.`,
+      loginGatewayRemote: (id: string) =>
+        `Runner ${c(id)} runs on another machine, so it cannot follow the gateway's Claude login; it keeps its own. Change it with ${c(`/setup login ${id}`)}.`,
+      loginFollowsGateway: (id: string) =>
+        `Runner ${c(id)} follows the gateway's Claude login again; its own login was removed. New jobs use the gateway's login.`,
       loginStarted: (id: string) =>
         `Asked runner ${c(id)} to start a Claude login. The link comes to your DM.`,
       gh: {
@@ -623,6 +629,16 @@ const messages = {
         claude: (login: string, expiry?: { at: string; ended: boolean }) =>
           `Claude ${login}${expiry ? `, login ${expiry.ended ? 'expired' : 'expires'} ${expiry.at}` : ''}`,
         claudeLoggedOut: 'Claude not logged in',
+        claudeAuth: (
+          source: 'gateway' | 'runner',
+          type: string,
+          workspaceId?: string,
+        ) =>
+          `Claude login ${source === 'gateway' ? 'follows the gateway' : "is the runner's own"}: ${type}${workspaceId ? `, workspace ${c(workspaceId)}` : ''}`,
+        claudeKeyType: {
+          token: c('setup-token'),
+          subscription: 'subscription',
+        },
         journalMissing: (error: string) => `journal unavailable: ${error}`,
         tools: (names: string) => `tools ${names}`,
         toolLogin: (name: string, loggedIn: boolean) =>
@@ -1452,7 +1468,13 @@ const messages = {
         `執行器 ${c(id)} 已以 ${account} 登入 Claude。`,
       loginFailed: (id: string, detail: string) =>
         `執行器 ${c(id)} 無法登入 Claude：${detail}`,
-      loginUsage: `用法：Claude 用 ${c('/setup login <runner>')} [login|token|api-key]；GitHub CLI 用 ${c('/setup login <runner> gh')}，取消用 ${c('/setup login <runner> gh cancel')}`,
+      loginUsage: `用法：Claude 用 ${c('/setup login <runner>')} [login|token|api-key]，改回跟著 gateway 的 Claude 登入用 ${c('/setup login <runner> gateway')}（限本機執行器）；GitHub CLI 用 ${c('/setup login <runner> gh')}，取消用 ${c('/setup login <runner> gh cancel')}`,
+      loginShared: (id: string) =>
+        `執行器 ${c(id)} 在這台主機上，跟著 gateway 的 Claude 登入，所以不另外做瀏覽器登入。要讓它用自己的登入，請用 ${c(`/setup login ${id} api-key`)} 或 ${c(`/setup login ${id} token`)}；要換 gateway 的登入，請用 ${c('/setup login <agent>')}。`,
+      loginGatewayRemote: (id: string) =>
+        `執行器 ${c(id)} 在另一台機器上，不能跟著 gateway 的 Claude 登入，會繼續用自己的登入。要更換請用 ${c(`/setup login ${id}`)}。`,
+      loginFollowsGateway: (id: string) =>
+        `執行器 ${c(id)} 已改回跟著 gateway 的 Claude 登入，它自己的登入已移除。之後的新工作會用 gateway 的登入。`,
       loginStarted: (id: string) =>
         `已請執行器 ${c(id)} 開始 Claude 登入，連結會私訊給你。`,
       gh: {
@@ -1531,6 +1553,16 @@ const messages = {
         claude: (login: string, expiry?: { at: string; ended: boolean }) =>
           `Claude ${login}${expiry ? `，登入${expiry.ended ? '已於' : '將於'} ${expiry.at} 到期` : ''}`,
         claudeLoggedOut: 'Claude 未登入',
+        claudeAuth: (
+          source: 'gateway' | 'runner',
+          type: string,
+          workspaceId?: string,
+        ) =>
+          `Claude 登入${source === 'gateway' ? '跟著 gateway' : '用執行器自己的'}：${type}${workspaceId ? `，workspace ${c(workspaceId)}` : ''}`,
+        claudeKeyType: {
+          token: c('setup-token'),
+          subscription: '訂閱',
+        },
         journalMissing: (error: string) => `journal 無法使用：${error}`,
         tools: (names: string) => `工具 ${names}`,
         toolLogin: (name: string, loggedIn: boolean) =>

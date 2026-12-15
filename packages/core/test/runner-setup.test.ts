@@ -475,6 +475,55 @@ test('/setup login relays the method and reports a refusal', async (t) => {
   );
 });
 
+test('/setup login takes a key or token on the gateway host, goes back to the gateway there, and keeps a remote runner as before', async (t) => {
+  const f = setupFixture(t);
+  f.store.saveRunner({ ...runner('here'), local: true });
+  f.store.saveRunner(runner('box'));
+  const said: string[] = [];
+  const reply = async (text: string) => {
+    said.push(plainSetupText(text));
+  };
+  // The gateway-host runner takes its own API key or setup token.
+  await f.setup.login('here', 'api-key', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['here', 'api-key'],
+  });
+  await f.setup.login('here', 'token', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['here', 'token'],
+  });
+  // `gateway` drops its own login, so it follows the gateway again.
+  await f.setup.login('here', 'gateway', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['here', 'gateway'],
+  });
+  assert.match(
+    said.at(-1)!,
+    /Runner here follows the gateway's Claude login again/u,
+  );
+  // A browser login there would replace the gateway's login file.
+  const before = f.calls.length;
+  await f.setup.login('here', '', reply);
+  await f.setup.login('here', 'login', reply);
+  assert.equal(f.calls.length, before);
+  assert.match(said.at(-1)!, /takes no browser login of its own/u);
+  // A remote runner logs in as before and has no gateway login to follow.
+  await f.setup.login('box', '', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['box', 'login'],
+  });
+  await f.setup.login('box', 'gateway', reply);
+  assert.deepEqual(f.calls.at(-1), {
+    name: 'startLogin',
+    args: ['box', 'login'],
+  });
+  assert.match(said.at(-1)!, /cannot follow the gateway's Claude login/u);
+});
+
 test('removal lists unfinished jobs, then revokes and prints the cleanup', async (t) => {
   const f = setupFixture(t);
   assert.throws(
@@ -604,4 +653,29 @@ test('an escalated job question leads with the proposal for the owner', () => {
     );
     assert.match(text, /#12/u);
   }
+});
+
+test('the runner login source messages exist in en and zh-TW', () => {
+  for (const locale of ['en', 'zh-TW'] as const) {
+    const m = systemMessages(locale).runners;
+    assert.match(m.loginUsage, /\/setup login <runner> gateway/u);
+    for (const text of [
+      m.loginShared('here'),
+      m.loginGatewayRemote('box'),
+      m.loginFollowsGateway('here'),
+      m.status.claudeAuth('gateway', m.status.claudeKeyType.subscription),
+      m.status.claudeAuth('runner', '`sk-ant-api`', 'wrkspc_abc01'),
+    ])
+      assert.ok(text.length > 0);
+  }
+  const zh = systemMessages('zh-TW').runners;
+  assert.match(
+    zh.status.claudeAuth('gateway', zh.status.claudeKeyType.subscription),
+    /跟著 gateway.*訂閱/u,
+  );
+  assert.match(
+    zh.status.claudeAuth('runner', 'x', 'wrkspc_abc01'),
+    /執行器自己的.*wrkspc_abc01/u,
+  );
+  assert.match(zh.loginFollowsGateway('here'), /改回跟著 gateway/u);
 });
