@@ -5,6 +5,7 @@ import type {
   ChatRef,
   JobRecord,
   JobResult,
+  SandboxPackages as PackageManifest,
   PrincipalRef,
   RunResult,
   SandboxBackend,
@@ -313,6 +314,7 @@ export class Executions {
     taskId: string,
     mode: SandboxNetworkMode,
     outcome: string,
+    request?: { cmd: string[]; packages: PackageManifest },
   ) {
     this.#deps.log({
       level: 'info',
@@ -321,6 +323,10 @@ export class Executions {
       taskId,
       mode,
       outcome,
+      ...(request && {
+        packages: request.packages,
+        cmd: request.cmd.map((part) => this.#deps.redact(part)),
+      }),
     });
   }
 
@@ -1046,7 +1052,9 @@ export class Executions {
                 signal,
                 taskId: owner,
               };
-              if (!domains.length && install) {
+              // Open mode admits any public host, so a command that installs
+              // more packages itself still reaches the network.
+              if (!domains.length && install && mode !== 'open') {
                 const result = await backend.run(env, {
                   ...options,
                   network: { mode: 'none' },

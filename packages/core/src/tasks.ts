@@ -5130,7 +5130,7 @@ export class Tasks {
       } catch {
         return fail('invalid-domains', m.invalidDomain);
       }
-      const networkRun = domains.length > 0 || !install;
+      const networkRun = domains.length > 0 || !install || mode === 'open';
       if (
         !backend ||
         (networkRun && backend.capabilities().network !== 'proxy')
@@ -5152,18 +5152,31 @@ export class Tasks {
       const newDomains = turnApproved() ? [] : unapproved;
       const newPackages = !standingPackages();
       const ownerOnly = capabilities.remote || capabilities.cost !== undefined;
-      if (!ownerOnly && !newDomains.length && !newPackages) {
-        decision(
-          mode,
-          mode === 'open' && networkRun
-            ? 'open'
-            : unapproved.length
-              ? 'turn-grant'
-              : 'standing-grant',
-        );
-        return {
-          current: () => current() && standingDomains() && standingPackages(),
-        };
+      // Open mode admits any public host and, likewise, installs packages
+      // without a card for anyone who may trigger the agent; the log keeps
+      // the mode, packages and command instead.
+      const openInstall = mode === 'open' && newPackages;
+      if (!ownerOnly && !newDomains.length && (!newPackages || openInstall)) {
+        if (openInstall)
+          execution.logNetworkDecision(work.chat, work.id, mode, 'open', {
+            packages,
+            cmd: reviewedArgs.cmd,
+          });
+        else
+          decision(
+            mode,
+            mode === 'open' && networkRun
+              ? 'open'
+              : unapproved.length
+                ? 'turn-grant'
+                : 'standing-grant',
+          );
+        return openInstall
+          ? { current, sandboxPackageScope: 'once' as const }
+          : {
+              current: () =>
+                current() && standingDomains() && standingPackages(),
+            };
       }
       const sandboxRequest = {
         backendId: backend.id,

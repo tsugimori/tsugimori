@@ -108,12 +108,12 @@ In `allowlist` and `auto-approve`, a later request skips the card when the chat 
 
 The owner sets the workspace default with `exec.network.mode` in `tsugimori.json`. The built-in default is `allowlist`.
 
-| Mode           | Behavior                                                                                                                         |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `strict`       | Refuses network requests immediately without a card.                                                                             |
-| `allowlist`    | The built-in default. Standing domain grants allow requests through the domain-filtered proxy. Uncovered domains require a card. |
-| `auto-approve` | Uses the same proxy and standing grants. Sends uncovered domains to the reviewer before opening a card.                          |
-| `open`         | The guarded proxy admits any public host without a card. `domains` is optional.                                                  |
+| Mode           | Behavior                                                                                                                                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `strict`       | Refuses network requests immediately without a card.                                                                                                                                                                                                                     |
+| `allowlist`    | The built-in default. Standing domain grants allow requests through the domain-filtered proxy. Uncovered domains require a card.                                                                                                                                         |
+| `auto-approve` | Uses the same proxy and standing grants. Sends uncovered domains to the reviewer before opening a card.                                                                                                                                                                  |
+| `open`         | The guarded proxy admits any public host without a card. `domains` is optional. On a backend with [packages](../exec-podman/README.md#request-packages), requested packages also install without a card for one run, and the log records the mode, packages and command. |
 
 A chat can override the default. The override is saved in `sandbox-egress.json`, and changing the effective mode invalidates pending network requests in that chat.
 
