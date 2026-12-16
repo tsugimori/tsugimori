@@ -1000,6 +1000,30 @@ test('a chat’s review sees pending review cards for workspace files and its ow
   assert.doesNotMatch(trusted.content, /OTHER CHAT RULE|other-chat-secret/u);
 });
 
+test('the guidance merges a new proposal into the waiting review card for the same file instead of opening a second one', async (t) => {
+  const r = await setup(t);
+  r.open(group);
+  await r.check(group);
+  r.turn(group);
+  r.advance(quietMs + 1);
+  await r.check(group);
+  const trusted = r.requests[0]!.context.find(
+    ({ trust }) => trust === 'trusted',
+  )!;
+  assert.match(
+    trusted.content,
+    /A new proposal for one of these files replaces its card, so a file never gets a second card/u,
+  );
+  assert.match(
+    trusted.content,
+    /when the waiting change already settles the gap, propose nothing for that file/u,
+  );
+  assert.match(
+    trusted.content,
+    /otherwise make one proposal that keeps the waiting change and merges yours into it under the rules above/u,
+  );
+});
+
 test('a batch that reaches the weekly budget stops the next batch, and the unreviewed replies are reviewed first once it resumes', async (t) => {
   // Each batch reports what it cost, as the Claude connector does; the
   // usage reaches the tracer's buffer, not yet the store.
@@ -1086,11 +1110,11 @@ test('the guidance keeps case content out of rule text and rewrites the existing
   );
   assert.match(
     trusted.content,
-    /even in general words in a broader file such as AGENTS\.md, it is the sentence that failed to stop it/u,
+    /covers the gap when its words already apply to it, even in general words in a broader file such as AGENTS\.md/u,
   );
   assert.match(
     trusted.content,
-    /add no sentence, clause or example on the same topic anywhere else, such as in the skill the turn used/u,
+    /Keep each topic in one place: change only that one sentence, and in other files delete a sentence that repeats it or replace it with a pointer to the place that holds it/u,
   );
   assert.match(
     trusted.content,
@@ -1103,5 +1127,49 @@ test('the guidance keeps case content out of rule text and rewrites the existing
   assert.match(
     trusted.content,
     /a general kind that holds across topics .*never a list of the kinds of fact the reviewed reply was about/u,
+  );
+});
+
+// A rule that already says every time is given in the reader's time zone, and a reply that left a
+// time unconverted: the rule covers the gap, so the review must not lengthen it with the kind of
+// time the reply was about, but turn it into a check before sending or only record the miss.
+test('a gap the guidelines already cover is a rule not followed: no added list items, a check step or only a record', async (t) => {
+  const r = await setup(t);
+  await writeFile(
+    join(r.workspace, 'AGENTS.md'),
+    '# Agent\n\nGive every time in the reader’s time zone (meetings, deadlines, releases).\n',
+  );
+  r.open(group);
+  await r.check(group);
+  r.turn(group);
+  r.advance(quietMs + 1);
+  await r.check(group);
+  const trusted = r.requests[0]!.context.find(
+    ({ trust }) => trust === 'trusted',
+  )!;
+  assert.match(
+    trusted.content,
+    /decide whether no sentence covers the gap or one covers it and the reply did not follow it/u,
+  );
+  assert.match(
+    trusted.content,
+    /A sentence covers the gap when its words already apply to it, even in general words in a broader file such as AGENTS\.md/u,
+  );
+  assert.match(
+    trusted.content,
+    /never add a list item, kind of fact, clause or example to it or anywhere else/u,
+  );
+  assert.match(
+    trusted.content,
+    /rewrite that sentence into a step the agent can carry out, such as what to check in the reply before sending it/u,
+  );
+  assert.match(
+    trusted.content,
+    /when it already is such a step, propose nothing for it and say so in your final text/u,
+  );
+  // A topic no sentence covers still gets a new rule.
+  assert.match(
+    trusted.content,
+    /Only when no sentence covers the topic, propose a new rule or skill/u,
   );
 });
