@@ -31,6 +31,8 @@ export type Logger = (entry: {
   category?: string;
   chatId?: string;
   check?: string;
+  /** The argv of a sandbox command, redacted. */
+  cmd?: readonly string[];
   code?: number | null;
   /** Row counts per table, such as the records `/forgot` deleted. */
   counts?: Record<string, number>;
@@ -53,6 +55,8 @@ export type Logger = (entry: {
   nextDelayMs?: number | null;
   original?: boolean;
   outcome?: string;
+  /** Packages a sandbox request installs. */
+  packages?: { apt: readonly string[]; pip: readonly string[] };
   preview?: boolean;
   profile?: string;
   provider?: string;

@@ -537,23 +537,25 @@ test(
         },
       },
     };
-    const open = await sandboxFixture(t, { packages: true }, 'zh-TW', [], {
+    const allowlist = await sandboxFixture(t, { packages: true }, 'zh-TW', [], {
       ...settings,
-      mode: 'open',
+      mode: 'allowlist',
     });
-    const card = await open.openInstall('base-package', { apt: ['htop'] });
+    const card = await allowlist.openInstall('base-package', {
+      apt: ['htop'],
+    });
     assert.match(card.text, /請求的套件：apt htop/);
-    await open.press(card, 'owner', 2);
-    await open.gateway.idle();
-    assert.ok(open.builds[0]?.base.apt.includes('htop'));
-    assert.deepEqual(open.builds[0]?.chat, { apt: [], pip: [] });
-    await open.install(
+    await allowlist.press(card, 'owner', 2);
+    await allowlist.gateway.idle();
+    assert.ok(allowlist.builds[0]?.base.apt.includes('htop'));
+    assert.deepEqual(allowlist.builds[0]?.chat, { apt: [], pip: [] });
+    await allowlist.install(
       'another-chat',
       { apt: ['htop'] },
       { chatId: 'elsewhere' },
     );
-    await open.gateway.idle();
-    assert.equal(open.runs.length, 2);
+    await allowlist.gateway.idle();
+    assert.equal(allowlist.runs.length, 2);
     assert.equal(reviews, 0);
 
     const auto = await sandboxFixture(t, { packages: true }, 'en', [], {
@@ -569,6 +571,166 @@ test(
       auto.platform.sent.filter(({ approval }) => approval).length,
       0,
     );
+  },
+);
+
+test(
+  'open mode installs unlisted packages for members without a card and logs the mode, packages and command',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t, { packages: true }, 'en', [], {
+      mode: 'open',
+    });
+    await f.platform.emit(inbound('allow-open', '/allowlist add'));
+    const member = {
+      chatKind: 'group' as const,
+      mentionsBot: true,
+      userId: 'member',
+    };
+    await f.install('open-pip', { pip: ['faster-whisper'] }, member);
+    await f.gateway.idle();
+    await f.install('open-apt', { apt: ['python3-pip'] }, member);
+    await f.gateway.idle();
+    assert.equal(
+      f.platform.sent.some(({ approval }) => approval),
+      false,
+    );
+    assert.deepEqual(f.packageErrors, []);
+    assert.equal(f.runs.length, 2);
+    // Each install is for this run only; the manifests stay as they were.
+    assert.deepEqual(
+      f.builds.map(({ temporary, chat: local }) => [temporary, local]),
+      [
+        [
+          { apt: [], pip: ['faster-whisper'] },
+          { apt: [], pip: [] },
+        ],
+        [
+          { apt: ['python3-pip'], pip: [] },
+          { apt: [], pip: [] },
+        ],
+      ],
+    );
+    assert.ok(f.builds.every(({ base }) => !base.apt.includes('python3-pip')));
+    for (const run of f.runs) {
+      assert.equal(run.ephemeral, true);
+      // Without domains, open mode still reaches the network, so the
+      // command can run its own pip install.
+      assert.equal(run.network.mode, 'proxy');
+      assert.deepEqual(run.network.mode === 'proxy' && run.network.domains, []);
+    }
+    assert.deepEqual(
+      f.logs
+        .filter(({ event }) => event === 'exec.request')
+        .map(({ mode, outcome, packages, cmd }) => ({
+          mode,
+          outcome,
+          packages,
+          cmd,
+        })),
+      [
+        {
+          mode: 'open',
+          outcome: 'open',
+          packages: { apt: [], pip: ['faster-whisper'] },
+          cmd: f.cmd,
+        },
+        {
+          mode: 'open',
+          outcome: 'open',
+          packages: { apt: ['python3-pip'], pip: [] },
+          cmd: f.cmd,
+        },
+      ],
+    );
+  },
+);
+
+for (const mode of ['allowlist', 'auto-approve', 'strict'] as const) {
+  test(
+    `${mode} mode still asks before installing unlisted packages`,
+    { timeout: 10_000 },
+    async (t) => {
+      const f = await sandboxFixture(t, { packages: true }, 'en', [], {
+        mode,
+        review: {
+          async *run() {
+            yield {
+              type: 'text.final' as const,
+              text: '{"verdict":"escalate","reason":"Ask the owner."}',
+            };
+          },
+        },
+      });
+      const card = await f.openInstall('ask-package', {
+        pip: ['faster-whisper'],
+      });
+      assert.match(card.text, /Requested packages: pip faster-whisper/);
+      assert.equal(f.runs.length, 0);
+      await f.press(card, 'owner', 'once');
+      await f.gateway.idle();
+      assert.equal(f.runs.length, 1);
+      assert.equal(f.runs[0]?.network.mode, 'none');
+    },
+  );
+}
+
+test(
+  'open mode keeps using standing manifests and a chat switched to allowlist asks again',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t, { packages: true }, 'en', [], {
+      mode: 'open',
+    });
+    // The base manifest keeps covering its packages without a one-time image.
+    await f.install('standing-open', { apt: ['git'] });
+    await f.gateway.idle();
+    assert.equal(f.runs[0]?.ephemeral, false);
+    assert.equal(f.builds[0]?.temporary, undefined);
+    await f.platform.emit(
+      inbound('allowlist-mode', '/sandbox network allowlist'),
+    );
+    const card = await f.openInstall('allowlist-package', {
+      pip: ['faster-whisper'],
+    });
+    assert.match(card.text, /Requested packages: pip faster-whisper/);
+    assert.equal(f.runs.length, 1);
+    await f.press(card, 'owner', 'deny');
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 1);
+  },
+);
+
+test(
+  'a pending package card goes stale when the chat switches to open mode, like a network card',
+  { timeout: 5_000 },
+  async (t) => {
+    const f = await sandboxFixture(t, { packages: true });
+    const card = await f.openInstall('pending-package', {
+      pip: ['faster-whisper'],
+    });
+    await f.platform.emit(inbound('change-mode', '/sandbox network open'));
+    assert.equal(
+      f.store.findApprovalByPrompt(chat, card.messageId)?.status,
+      'cancelled',
+    );
+    assert.ok(
+      f.platform.feedback.some(
+        ({ messageId, decisionText }) =>
+          messageId === card.messageId &&
+          decisionText ===
+            'The sandbox network mode changed. This request is stale.',
+      ),
+    );
+    await f.gateway.idle();
+    assert.equal(f.runs.length, 0);
+    assert.deepEqual(f.results, [
+      {
+        denied: true,
+        mode: 'open',
+        message: 'The sandbox network mode changed. This request is stale.',
+      },
+    ]);
   },
 );
 

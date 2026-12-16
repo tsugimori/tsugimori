@@ -67,7 +67,7 @@ If an image build fails during `exec.run`, the agent gets `The sandbox image bui
 { "packages": { "apt": ["jq"], "pip": ["rich==14.2.0"] } }
 ```
 
-Omit `domains` for an offline command, including in `strict` mode. Builds use a dedicated proxy that allows only `deb.debian.org`, `security.debian.org`, `pypi.org`, and `files.pythonhosted.org`. Command network access follows the chat's [network mode](../exec-local-sandbox/README.md#network-modes).
+Omit `domains` for an offline command, including in `strict` mode. In `open` mode, a command with packages reaches any public host through the guarded proxy, so it can also run its own `pip install` into a writable path such as `/tmp` or `/workspace`. Builds use a dedicated proxy that allows only `deb.debian.org`, `security.debian.org`, `pypi.org`, and `files.pythonhosted.org`. Command network access follows the chat's [network mode](../exec-local-sandbox/README.md#network-modes).
 
 ### Approve packages
 
@@ -78,7 +78,7 @@ Omit `domains` for an offline command, including in `strict` mode. Builds use a 
 | **All chats**      | Owner                                          | Adds them to the owner-managed base manifest after the build succeeds. |
 | **Deny**           | Owner, or an operator with the `sandbox` grant | Declines. A reply such as `no: reason` includes the reason.            |
 
-Replies and buttons from other bots count the same as from people. Unanswered requests expire as denied. A standing manifest entry covers later requests for that package. In `auto-approve` mode, the reviewer can approve a one-time installation. On build failure the tool returns the end of the build log and keeps the previous manifests.
+Replies and buttons from other bots count the same as from people. Unanswered requests expire as denied. A standing manifest entry covers later requests for that package. In `auto-approve` mode, the reviewer can approve a one-time installation. In `open` mode, packages outside the manifests install for that run without a card, for members as well as the owner; the `exec.request` log entry records the mode, packages and command. The other modes still ask. On build failure the tool returns the end of the build log and keeps the previous manifests.
 
 ### Manage manifests
 
