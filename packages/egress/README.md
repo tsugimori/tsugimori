@@ -33,13 +33,13 @@ Main entry (`@tsugimori/egress`):
 
 Subpath exports:
 
-| Subpath                                 | Exports                                                                                                                                                        |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@tsugimori/egress/web-download`        | `requestWebDownload` (guarded GET with a browser-like user agent, 60-second default deadline), `downloadMime` (content sniffing), `maxDownloadBytes` (50 MiB). |
-| `@tsugimori/egress/download-file`       | `writeDownloadFile` (exclusive create, mode `0600`), `removeTemporaryFiles`, `safeExtension`, `mediaExtensions` (MIME type to file extension).                 |
-| `@tsugimori/egress/web-media-files`     | `downloadMedia`, `clipMedia` (ffmpeg through the proxy, including HLS and DASH), `inspectMedia`, `sampleMediaFrames`, `composeMediaSheets`, `MediaSizeLimit`.  |
-| `@tsugimori/egress/web-media-subtitles` | `mediaSubtitleText` (timestamped excerpt from WebVTT or SRT, 12,000 characters by default), `mediaTimestamp`.                                                  |
-| `@tsugimori/egress/web-page-source`     | `inspectPageSource` (`sourceFind` matches and `pageData`), `pageSourceProperties` (tool schema fragment), HTML entity and attribute helpers, `renderWebText`.  |
+| Subpath                                 | Exports                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@tsugimori/egress/web-download`        | `requestWebDownload` (guarded GET with a browser-like user agent, 60-second default deadline), `downloadMime` (content sniffing), `maxDownloadBytes` (50 MiB).                                                                                                     |
+| `@tsugimori/egress/download-file`       | `writeDownloadFile` (exclusive create, mode `0600`), `removeTemporaryFiles`, `safeExtension`, `mediaExtensions` (MIME type to file extension).                                                                                                                     |
+| `@tsugimori/egress/web-media-files`     | `downloadMedia`, `clipMedia` (ffmpeg through the proxy, including HLS and DASH), `inspectMedia`, `sampleMediaFrames`, `composeMediaSheets`, `MediaSizeLimit`.                                                                                                      |
+| `@tsugimori/egress/web-media-subtitles` | `mediaSubtitleText` (timestamped excerpt from WebVTT or SRT, 12,000 characters by default), `mediaTimestamp`.                                                                                                                                                      |
+| `@tsugimori/egress/web-page-source`     | `inspectPageSource` (`sourceFind` matches and `pageData`), `pageSourceProperties` (tool schema fragment), `textOffsetProperties`, `textPageStart`, `textPageEnd`, and `textPageNotice` (paging readable text), HTML entity and attribute helpers, `renderWebText`. |
 
 ## Guarded HTTP requests
 

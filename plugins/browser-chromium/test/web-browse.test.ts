@@ -498,3 +498,50 @@ test(
     await routes.close();
   },
 );
+
+test('web.browse fits page text after posts and lists the next offset from where it stopped', () => {
+  const body = 'b'.repeat(20_000);
+  const post = {
+    author: 'author',
+    id: 'target',
+    mediaUrls: [],
+    streams: 0,
+    text: 'p'.repeat(1_000),
+  };
+  const result = formatBrowseResult(
+    threadsUrl,
+    200,
+    { ...snapshot, content: body },
+    { post, replies: [], site: 'threads', source: 'embedded-json' },
+  );
+  const content = JSON.parse(result.content).content as string;
+  assert.equal(result.totalChars, 20_000);
+  assert.equal(
+    content.length,
+    12_000 - 1_000 - 'author'.length - 'target'.length,
+  );
+  assert.equal(result.incomplete, true);
+  assert.match(
+    result.hint!,
+    new RegExp(
+      `^This part is characters 0–${content.length} of 20000\\. Read the rest with textOffset ${content.length};`,
+    ),
+  );
+});
+
+test('web.browse redacts a secret that crosses the end of a part', () => {
+  const secret = 'secret-value-123';
+  const text = 'a'.repeat(11_990) + secret + 'z'.repeat(100);
+  const result = formatBrowseResult(
+    new URL('https://example.test/'),
+    200,
+    { ...snapshot, content: text },
+    undefined,
+    'main',
+    new Set([secret]),
+  );
+  const content = JSON.parse(result.content).content as string;
+  assert.ok(!content.includes('secret'));
+  assert.ok(content.endsWith('[redacted]'));
+  assert.ok(content.length <= 12_000);
+});

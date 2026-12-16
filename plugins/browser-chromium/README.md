@@ -94,20 +94,23 @@ The tool list and descriptions are the same in every turn. The check runs on eac
 
 `web.browse` reads an HTTP or HTTPS page. A URL on a configured site uses the logged-in profile in turns that [may use it](#who-can-use-the-logged-in-browser); any other URL, and every URL in other turns, uses an anonymous session. The result reports `identity`: the profile name or `anonymous`.
 
-| Argument                     | Description                                                                                           |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `url`                        | HTTP or HTTPS URL, or a path starting with `/` on the current persistent tab.                         |
-| `wait`                       | Extra minimum delay of 0–5,000 ms after load. Rarely needed.                                          |
-| `screenshot`                 | Capture the viewport or a region. See [Screenshots](#screenshots).                                    |
-| `sourceFind`, `sourceOffset` | Search the page source. See [Search the page source](../../docs/web-tools.md#search-the-page-source). |
-| `find`, `offset`             | Filter and page through [controls](#controls) on persistent pages.                                    |
-| `route`                      | A route name or `direct`. Present only when routes are configured.                                    |
+| Argument                     | Description                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                        | HTTP or HTTPS URL, or a path starting with `/` on the current persistent tab.                                                   |
+| `wait`                       | Extra minimum delay of 0–5,000 ms after load. Rarely needed.                                                                    |
+| `screenshot`                 | Capture the viewport or a region. See [Screenshots](#screenshots).                                                              |
+| `sourceFind`, `sourceOffset` | Search the page source. See [Search the page source](../../docs/web-tools.md#search-the-page-source).                           |
+| `textOffset`                 | Return the readable text from this character. See [Read long pages in parts](../../docs/web-tools.md#read-long-pages-in-parts). |
+| `find`, `offset`             | Filter and page through [controls](#controls) on persistent pages.                                                              |
+| `route`                      | A route name or `direct`. Present only when routes are configured.                                                              |
 
 The tool waits for page text to stop changing, up to 8 seconds. Each call has a 48-second deadline including queue time.
 
 For Threads and X, the result adds structured post data and reports direct reply coverage, and can use X's public embed fallback. [`web.read_posts`](#read-x-and-threads-posts) reads searches and replies more completely and works in every turn. `mediaUrls` entries give each media item's `kind` and direct `url`. `streams` counts video sources that were served as streams. Pass media URLs to [`web.download`](../../docs/web-tools.md#download-files-with-webdownload).
 
 When a result has fewer than 200 readable characters and no structured posts, it returns `incomplete: true` with a hint to check `pageData`, use `sourceFind`, or take a screenshot before reporting missing content or answering from search results.
+
+Each result returns up to 12,000 characters, shared by post data and readable text, and `totalChars`, the length of the page's readable text. When more text remains, the result returns `incomplete: true` with a hint that lists the `textOffset` of each remaining part, as described in [Read long pages in parts](../../docs/web-tools.md#read-long-pages-in-parts). A call with `textOffset` returns readable text only, without post data, so the whole 12,000 characters go to the text. On a persistent tab already showing the URL, it reads the current page without reloading. When an anonymous page reaches the browser's 64 MiB network limit, the hint says that parts of the page may not have loaded.
 
 ### Anonymous sessions
 

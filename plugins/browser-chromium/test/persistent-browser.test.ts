@@ -139,6 +139,10 @@ function loginInput(
   };
 }
 
+function isSnapshotArgument(arg: unknown) {
+  return typeof arg === 'object' && arg !== null && 'textOffset' in arg;
+}
+
 async function fakeProfile(
   t: TestContext,
   routing?: ConstructorParameters<typeof PersistentBrowser>[3],
@@ -402,25 +406,36 @@ async function fakeProfile(
       };
     }
     evaluate = async (fn?: unknown, arg?: unknown) =>
-      fn && arg === undefined
-        ? structuredClone(
-            runInNewContext(`(${fn})()`, {
-              document: { body: { innerText: this.bodyText } },
-              innerHeight: 600,
-              innerWidth: 800,
+      fn && isSnapshotArgument(arg)
+        ? // Run the real page snapshot so textOffset paging is covered.
+          structuredClone(
+            runInNewContext(`(${fn})(arg)`, {
+              arg,
+              document: {
+                body: { innerText: this.bodyText },
+                title: 'Page title',
+              },
             }),
           )
-        : {
-            content: this.bodyText,
-            height: 600,
-            replyLoginRequired: false,
-            scripts: [],
-            text: this.bodyText,
-            title: 'Page title',
-            truncated: false,
-            url: this.address,
-            width: 800,
-          };
+        : fn && arg === undefined
+          ? structuredClone(
+              runInNewContext(`(${fn})()`, {
+                document: { body: { innerText: this.bodyText } },
+                innerHeight: 600,
+                innerWidth: 800,
+              }),
+            )
+          : {
+              content: this.bodyText,
+              height: 600,
+              replyLoginRequired: false,
+              scripts: [],
+              text: this.bodyText,
+              title: 'Page title',
+              truncated: false,
+              url: this.address,
+              width: 800,
+            };
 
     async close() {
       this.closed = true;
@@ -2213,6 +2228,7 @@ test(
           trust: 'untrusted',
           content: 'Page body',
         }),
+        totalChars: 9,
         pageData: {
           meta: {
             title: JSON.stringify({
@@ -4687,3 +4703,76 @@ test('popup reports follow a failed browser tool error', async () => {
       'Browser page timed out\n彈出視窗 popup-1 已關閉（5 分鐘未使用）：https://x.com/',
   });
 });
+
+test(
+  'anonymous web.browse pages long text with textOffset',
+  { timeout: 5_000 },
+  async (t) => {
+    const paragraphs = Array.from(
+      { length: 300 },
+      (_, index) =>
+        `Paragraph ${String(index).padStart(3, '0')} ` + 'x'.repeat(84),
+    );
+    const text = paragraphs.join('\n\n');
+    const { anonymousBrowser } = await fakeProfile(t, undefined, text);
+    const signal = new AbortController().signal;
+    const browser = new TaskBrowserSession(
+      signal,
+      async () => ({
+        browser: anonymousBrowser,
+        errors,
+        close: async () => {},
+      }),
+      testBrowserTiming,
+    );
+    t.after(() => browser.close());
+    const browse = webBrowseTool(async () => tmpdir(), {
+      browser,
+      downloads: new BrowserDownloads(signal),
+    });
+    const ctx = actContext(signal);
+    const url = 'https://1.1.1.1/';
+    interface Part {
+      content: string;
+      hint?: string;
+      incomplete?: true;
+      totalChars: number;
+      truncated: boolean;
+    }
+    const read = async (args: Record<string, unknown>) =>
+      splitToolResult(await browse.run({ url, wait: 0, ...args }, ctx))
+        .result as Part;
+    const first = await read({});
+    assert.equal(JSON.parse(first.content).content, text.slice(0, 12_000));
+    assert.equal(first.totalChars, text.length);
+    assert.equal(first.truncated, true);
+    assert.equal(first.incomplete, true);
+    assert.ok(
+      first.hint!.startsWith(
+        `This part is characters 0–12000 of ${text.length}. Read the rest with textOffset 12000, 24000;`,
+      ),
+    );
+    assert.match(
+      first.hint!,
+      /If you answer without reading every part, say in your reply which parts you did not read\.$/,
+    );
+    const rest = await Promise.all(
+      [12_000, 24_000].map((textOffset) => read({ textOffset })),
+    );
+    assert.equal(
+      [first, ...rest]
+        .map(({ content }) => JSON.parse(content).content)
+        .join(''),
+      text,
+    );
+    assert.equal(rest[1]!.truncated, false);
+    assert.ok(!Object.hasOwn(rest[1]!, 'incomplete'));
+    assert.ok(!Object.hasOwn(rest[1]!, 'hint'));
+    const past = await read({ textOffset: 40_000 });
+    assert.equal(JSON.parse(past.content).content, '');
+    assert.equal(
+      past.hint,
+      `textOffset 40000 is at or past the end of the text, which has ${text.length} characters.`,
+    );
+  },
+);

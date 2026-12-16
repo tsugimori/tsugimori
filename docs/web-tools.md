@@ -48,22 +48,33 @@ Try `web.fetch` first for ordinary URLs. Use `web.read_posts` for X and Threads 
 
 `web.fetch` makes an anonymous HTTP or HTTPS GET from the gateway. It rejects URLs with credentials and non-public IP addresses, and validates DNS at every hop before connecting directly to a vetted address.
 
-| Limit         | Value             |
-| ------------- | ----------------- |
-| Redirects     | 3                 |
-| Deadline      | 10 seconds        |
-| Body          | 512 KiB           |
-| Returned text | 12,000 characters |
-| Page title    | 512 characters    |
+| Limit         | Value                      |
+| ------------- | -------------------------- |
+| Redirects     | 3                          |
+| Deadline      | 10 seconds                 |
+| Body          | 512 KiB                    |
+| Returned text | 12,000 characters per call |
+| Page title    | 512 characters             |
 
-The tool extracts text from HTML and includes the page title when present. It returns plain text, JSON, and XML as text. Other media types and encoded bodies return metadata only. Results include the final URL, HTTP status, content type, and a `truncated` flag. The title and page text are marked as untrusted external content.
+The tool extracts text from HTML and includes the page title when present. It returns plain text, JSON, and XML as text. Other media types and encoded bodies return metadata only. Results include the final URL, HTTP status, content type, a `truncated` flag, and `totalChars`, the length of the whole extracted text. The title and page text are marked as untrusted external content.
+
+### Read long pages in parts
+
+Each call returns at most 12,000 characters of text. Set `textOffset` (an integer of 0 or more, default 0) to start the returned text at that character of the extracted text; `web.browse` accepts the same argument. Offsets count UTF-16 code units, and a part never starts or ends inside a surrogate pair.
+
+When text remains after the returned part, or the body was cut at 512 KiB, the result sets `truncated: true` and `incomplete: true` with a hint like this:
+
+> This part is characters 0–12000 of 29998. Read the rest with textOffset 12000, 24000; you can call several of them in parallel in the same turn. Each call reads the page again, so a different totalChars means the page changed between calls. When the question is about the whole page, such as its conclusion, a comparison, a summary, or your opinion of it, read the remaining parts before answering. When you only need specific information, read only the parts that contain it. If you answer without reading every part, say in your reply which parts you did not read.
+
+Each part is a separate request: there is no cache, so every call has the usual limits and checks. When the body was cut at 512 KiB, the hint adds that the text after that point was not downloaded and cannot be read with `textOffset`. A `textOffset` at or past the end returns empty content and a hint that gives the text length, without `incomplete`. `sourceFind` and `sourceOffset` search the whole body as before, whatever `textOffset` is.
 
 ### Hints in the result
 
-| Field                     | When                                                                                                                                                                         | What the agent does                                                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the chat may use web tools. The flag does not check whether the browser is running | Uses `web.read_posts` for X and Threads, and `web.browse`, which is signed in only in turns that may use the logged-in browser |
-| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording)                               | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed        |
+| Field                     | When                                                                                                                                                                         | What the agent does                                                                                                                                                                    |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loggedInAvailable: true` | The requested or final hostname matches a site in `plugins["browser-chromium"].sites` and the chat may use web tools. The flag does not check whether the browser is running | Uses `web.read_posts` for X and Threads, and `web.browse`, which is signed in only in turns that may use the logged-in browser                                                         |
+| `incomplete: true`        | For other sites: HTTP 401 or 403, an HTML page with fewer than 200 characters of text, or a sign-in page (a password field or sign-in wording)                               | Tries `sourceFind` or anonymous `web.browse`, then asks the owner with `web.request_site` if an account is still needed                                                                |
+| `incomplete: true`        | On any site: text remains after the returned part, or the body was cut at 512 KiB. The hint follows any hint above                                                           | Reads the parts listed in the hint with `textOffset`, in parallel; reads every part before answering about the whole page, and otherwise says in the reply which parts it did not read |
 
 ## Search the page source
 
