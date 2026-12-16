@@ -216,6 +216,7 @@ test('web.fetch keeps the existing hint for a configured site behind a login', a
         trust: 'untrusted',
         content: '',
       }),
+      totalChars: 0,
       pageData: { meta: {}, jsonLd: [], dataBlocks: [] },
       ...loginHint,
     },
@@ -258,6 +259,7 @@ test('web.fetch renders HTML as untrusted text and returns final response metada
       trust: 'untrusted',
       content: 'Hello & welcome.\n\nNext.',
     }),
+    totalChars: 23,
     pageData: {
       meta: { title: untrusted('Example & Domain') },
       jsonLd: [],
@@ -450,7 +452,7 @@ test('web.fetch limits bytes and characters and skips binary bodies', async () =
     url,
     status: 200,
     contentType: 'image/png',
-    truncated: false,
+    bodyTruncated: false,
   });
   assert.equal(binary.readableEnded, false);
   assert.equal(binary.destroyed, true);
@@ -476,4 +478,188 @@ test('web.fetch rejects a redirect whose DNS includes a private address', async 
     /blocked address/,
   );
   assert.equal(connections, 1);
+});
+
+interface PageResult {
+  content: string;
+  hint?: string;
+  incomplete?: true;
+  totalChars: number;
+  truncated: boolean;
+}
+
+const wholePageRule =
+  'When the question is about the whole page, such as its conclusion, a comparison, a summary, or your opinion of it, read the remaining parts before answering. When you only need specific information, read only the parts that contain it. If you answer without reading every part, say in your reply which parts you did not read.';
+
+function longArticle() {
+  // About 30,000 characters of extracted text from many paragraphs.
+  const paragraphs = Array.from(
+    { length: 300 },
+    (_, index) =>
+      `Paragraph ${String(index).padStart(3, '0')} ` + 'x'.repeat(84),
+  );
+  return {
+    html:
+      '<title>Long</title>' +
+      paragraphs.map((text) => `<p>${text}</p>`).join(''),
+    text: paragraphs.join('\n\n'),
+  };
+}
+
+test('web.fetch returns the first 12,000 characters with a hint listing the remaining offsets', async () => {
+  const { html, text } = longArticle();
+  assert.ok(text.length > 24_000 && text.length < 36_000);
+  const tool = webFetchTool(network(response(html, 'text/html')));
+  const first = (await tool.run({ url }, context)) as PageResult;
+  assert.equal(JSON.parse(first.content).content, text.slice(0, 12_000));
+  assert.equal(first.totalChars, text.length);
+  assert.equal(first.truncated, true);
+  assert.equal(first.incomplete, true);
+  assert.ok(
+    first.hint!.startsWith(
+      `This part is characters 0–12000 of ${text.length}. Read the rest with textOffset 12000, 24000; you can call several of them in parallel in the same turn.`,
+    ),
+  );
+  // Whole-page questions need every part; lookups need only the parts that hold the answer.
+  assert.ok(first.hint!.endsWith(wholePageRule));
+  assert.doesNotMatch(first.hint!, /\balways\b|in every case/i);
+});
+
+test('web.fetch reads the remaining parts in parallel with textOffset and the last part is complete', async () => {
+  const { html, text } = longArticle();
+  const tool = webFetchTool({
+    connect: connectWebSocket,
+    resolve: async () => [address],
+    request: async () => response(html, 'text/html'),
+  });
+  const parts = (await Promise.all(
+    [0, 12_000, 24_000].map((textOffset) =>
+      tool.run({ url, textOffset }, context),
+    ),
+  )) as PageResult[];
+  assert.equal(
+    parts.map(({ content }) => JSON.parse(content).content).join(''),
+    text,
+  );
+  assert.equal(parts[1]!.incomplete, true);
+  assert.match(
+    parts[1]!.hint!,
+    /^This part is characters 12000–24000 of \d+\. Read the rest with textOffset 24000;/,
+  );
+  const last = parts[2]!;
+  assert.equal(last.truncated, false);
+  assert.equal(last.totalChars, text.length);
+  assert.ok(!Object.hasOwn(last, 'incomplete'));
+  assert.ok(!Object.hasOwn(last, 'hint'));
+});
+
+test('web.fetch returns empty content and says so when textOffset is past the end', async () => {
+  const tool = webFetchTool(network(response('a'.repeat(500), 'text/plain')));
+  const result = (await tool.run(
+    { url, textOffset: 900 },
+    context,
+  )) as PageResult;
+  assert.equal(JSON.parse(result.content).content, '');
+  assert.equal(result.totalChars, 500);
+  assert.equal(result.truncated, false);
+  assert.ok(!Object.hasOwn(result, 'incomplete'));
+  assert.equal(
+    result.hint,
+    'textOffset 900 is at or past the end of the text, which has 500 characters.',
+  );
+});
+
+test('web.fetch says the rest of a body over 512 KiB was not downloaded', async () => {
+  const body = 'a'.repeat(512 * 1024 + 1_000);
+  const tool = webFetchTool({
+    connect: connectWebSocket,
+    resolve: async () => [address],
+    request: async () => response(body, 'text/plain'),
+  });
+  const first = (await tool.run({ url }, context)) as PageResult;
+  assert.equal(first.totalChars, 512 * 1024);
+  assert.equal(first.incomplete, true);
+  assert.match(
+    first.hint!,
+    /The response was larger than 512 KiB, so text after character 524288 was not downloaded and cannot be read with textOffset\./,
+  );
+  const last = (await tool.run(
+    { url, textOffset: 516_000 },
+    context,
+  )) as PageResult;
+  assert.equal(JSON.parse(last.content).content.length, 512 * 1024 - 516_000);
+  assert.equal(last.truncated, true);
+  assert.equal(last.incomplete, true);
+  assert.match(
+    last.hint!,
+    /^This part is characters 516000–524288 of 524288\. The response was larger than 512 KiB/,
+  );
+  assert.match(
+    last.hint!,
+    /say in your reply that its end could not be read\.$/,
+  );
+});
+
+test('web.fetch never splits a surrogate pair at a part boundary', async () => {
+  const text = 'a'.repeat(11_999) + '🌱'.repeat(10);
+  const tool = webFetchTool({
+    connect: connectWebSocket,
+    resolve: async () => [address],
+    request: async () => response(text, 'text/plain'),
+  });
+  const first = (await tool.run({ url }, context)) as PageResult;
+  // The pair at 11,999 does not fit, so the next part starts there.
+  assert.equal(JSON.parse(first.content).content, text.slice(0, 11_999));
+  assert.match(first.hint!, /textOffset 11999;/);
+  const next = (await tool.run(
+    { url, textOffset: 12_000 },
+    context,
+  )) as PageResult;
+  // Offset 12,000 falls inside a pair, so the part starts at its first half.
+  assert.equal(JSON.parse(next.content).content, text.slice(11_999));
+});
+
+test('web.fetch source search does not depend on textOffset', async () => {
+  const body = `<p>${'a'.repeat(13_000)}</p><script id="data">{"needle":1}</script>`;
+  const tool = webFetchTool({
+    connect: connectWebSocket,
+    resolve: async () => [address],
+    request: async () => response(body, 'text/html'),
+  });
+  const pick = ({
+    sourceMatchCount,
+    sourceMatches,
+    pageData,
+  }: Record<string, unknown>) => ({
+    sourceMatchCount,
+    sourceMatches,
+    pageData,
+  });
+  const plain = await tool.run({ url, sourceFind: 'needle' }, context);
+  const offset = await tool.run(
+    { url, sourceFind: 'needle', textOffset: 12_000 },
+    context,
+  );
+  assert.equal((plain as { sourceMatchCount: number }).sourceMatchCount, 1);
+  assert.deepEqual(
+    pick(offset as Record<string, unknown>),
+    pick(plain as Record<string, unknown>),
+  );
+});
+
+test('web.fetch adds the continuation hint after the signed-in site hint', async () => {
+  const tool = webFetchTool(
+    network(response('a'.repeat(13_000), 'text/plain')),
+  );
+  const result = (await tool.run(
+    { url },
+    withSites(() => [site]),
+  )) as PageResult & { loggedInAvailable: boolean };
+  assert.equal(result.loggedInAvailable, true);
+  assert.equal(result.incomplete, true);
+  assert.ok(
+    result.hint!.startsWith(
+      loginHint.hint + ' This part is characters 0–12000 of 13000.',
+    ),
+  );
 });

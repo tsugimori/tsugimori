@@ -34,6 +34,86 @@ export const pageSourceProperties = {
   },
 } as const;
 
+export const textOffsetProperties = {
+  textOffset: {
+    type: 'integer',
+    minimum: 0,
+    description:
+      'Return the readable text from this character offset. Use the offsets listed in the hint of a truncated result.',
+  },
+} as const;
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/** Moves an offset back by one so a page never starts inside a surrogate pair. */
+export function textPageStart(text: string, offset: number) {
+  const start = Math.min(offset, text.length);
+  return start > 0 &&
+    isLowSurrogate(text.charCodeAt(start)) &&
+    isHighSurrogate(text.charCodeAt(start - 1))
+    ? start - 1
+    : start;
+}
+
+/** Ends a page of at most `limit` characters without splitting a surrogate pair. */
+export function textPageEnd(text: string, start: number, limit: number) {
+  const end = Math.min(text.length, start + Math.max(0, limit));
+  return end > start &&
+    end < text.length &&
+    isHighSurrogate(text.charCodeAt(end - 1))
+    ? end - 1
+    : end;
+}
+
+/**
+ * Describes where a returned page of readable text sits in the whole text and
+ * lists the offsets of the remaining pages. `missing` explains text that was
+ * never read, such as a body cut at a byte limit.
+ */
+export function textPageNotice({
+  end,
+  missing,
+  offset,
+  pageSize,
+  start,
+  total,
+}: {
+  end: number;
+  missing?: string;
+  offset: number;
+  pageSize: number;
+  start: number;
+  total: number;
+}): { hint: string; incomplete?: true } | undefined {
+  if (offset > 0 && offset >= total)
+    return {
+      hint: [
+        `textOffset ${offset} is at or past the end of the text, which has ${total} characters.`,
+        missing,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    };
+  if (end >= total && !missing) return;
+  const offsets: number[] = [];
+  for (let next = end; next < total; next += pageSize) offsets.push(next);
+  return {
+    incomplete: true,
+    hint: [
+      `This part is characters ${start}–${end} of ${total}.`,
+      offsets.length &&
+        `Read the rest with textOffset ${offsets.join(', ')}; you can call several of them in parallel in the same turn. Each call reads the page again, so a different totalChars means the page changed between calls.`,
+      missing,
+      offsets.length
+        ? 'When the question is about the whole page, such as its conclusion, a comparison, a summary, or your opinion of it, read the remaining parts before answering. When you only need specific information, read only the parts that contain it. If you answer without reading every part, say in your reply which parts you did not read.'
+        : 'If you answer about the whole page, say in your reply that its end could not be read.',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  };
+}
+
 export function decodeHtmlEntities(text: string) {
   return text.replace(
     /&(#(?:x[0-9a-f]+|\d+)|[a-z]+);/gi,
