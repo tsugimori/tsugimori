@@ -256,6 +256,47 @@ test('a newer review card for the same rule replaces the earlier one and leaves 
   });
 });
 
+// Two review batches once each opened a card on the same guideline sentence while the first was
+// still waiting; the later card must take the earlier one's place.
+test('a later review card for the same workspace file replaces the waiting one, so the file has one review card', async (t) => {
+  const f = await reviewFixture(t);
+  const chat = f.store.getChat(group)!;
+  await writeFile(join(f.workspace, 'AGENTS.md'), 'Old\n');
+  const edit = (text: string) => ({
+    summary: 'Review guidance',
+    changes: [{ path: 'AGENTS.md', text }],
+  });
+  const first = await f.tasks.openReviewApproval({
+    source: f.reviewTask(),
+    chat,
+    action: 'workspace.edit',
+    args: edit('Check each time before sending.\n'),
+    summary: 'Check times before sending',
+  });
+  assert.ok('approvalId' in first);
+  const second = await f.tasks.openReviewApproval({
+    source: f.reviewTask(),
+    chat,
+    action: 'workspace.edit',
+    args: edit('Check each time and each source before sending.\n'),
+    summary: 'Check times and sources before sending',
+  });
+  assert.ok('approvalId' in second);
+  assert.deepEqual(second.replaced, [first.approvalId]);
+  assert.equal(second.otherPending, false);
+  assert.equal(f.store.getApproval(first.approvalId)?.status, 'cancelled');
+  assert.deepEqual(
+    f.store
+      .listApprovals(Date.now(), 0)
+      .filter(
+        ({ action, status }) =>
+          action === 'workspace.edit' && status === 'pending',
+      )
+      .map(({ id }) => id),
+    [second.approvalId],
+  );
+});
+
 test('a review card is skipped when the owner has no DM', async (t) => {
   const f = await fixture(t, async function* () {
     yield { type: 'text.final', text: 'Done' };
