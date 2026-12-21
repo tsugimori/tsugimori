@@ -310,7 +310,10 @@ fails still fails the commit or push.
   and adds the trailer once with `git interpret-trailers`. Commit, amend, merge, `merge --squash`, cherry-pick, revert
   and the default rebase backend (including squash and fixup) all run it, so a rewritten commit keeps exactly one
   trailer; other co-authors stay.
-- `pre-push` refuses a push when a pushed commit that is not on `TSUGIMORI_BASE_REF` lacks the trailer, and names
+- `pre-push` refuses a push when a commit the push adds lacks the trailer. A commit counts as
+  added when no remote-tracking ref of the pushed-to remote, `TSUGIMORI_BASE_REF` or the updated ref's current commit
+  reaches it, so commits others already pushed, such as a release branch's hand-made and CI release commits that a
+  merge of the base brings along, or the commits of a remote branch the job continues, are not checked. The message names
   those commits and the `git rebase --exec 'git commit --amend --no-edit' <base>` that adds it. Pushes to
   `refs/notes/*`, such as the record of passed checks, are not checked.
 - Commits made without the hook (`git commit-tree`, `git rebase --apply`, or a push with `--no-verify`) are caught at

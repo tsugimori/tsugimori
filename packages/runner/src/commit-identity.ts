@@ -136,9 +136,10 @@ export const gitHookNames = [
  *   `Co-authored-by` lines with the co-author's email and adds the trailer
  *   once at the end, so amend, rebase, cherry-pick and squash keep exactly
  *   one; other co-authors stay.
- * - `pre-push` refuses a push whose commits that are not on the base lack
- *   the trailer, and names them. Notes refs (`refs/notes/*`) are not
- *   checked.
+ * - `pre-push` refuses a push whose new commits lack the trailer, and names
+ *   them: those the remote has on no branch (its tracking refs, the base
+ *   and the updated ref's old commit), so commits others pushed before are
+ *   not checked. Notes refs (`refs/notes/*`) are not checked.
  *
  * Both act only while `TSUGIMORI_CO_AUTHOR` is set.
  */
@@ -171,13 +172,20 @@ pre-push)
   input=$(cat)
   if [ -n "$email" ] && [ -n "${'$'}{TSUGIMORI_BASE_REF:-}" ]; then
     missing=
+    remote=$1
     while read -r local_ref local_sha remote_ref remote_sha; do
       case $local_sha in '' | *[!0]*) ;; *) continue ;; esac
       # Notes, such as the record of passed checks, are not the job's commits.
       case $remote_ref in refs/notes/*) continue ;; esac
       [ -n "$local_sha" ] || continue
+      # Only commits the push adds: none the remote has on any branch, as
+      # its tracking refs and the ref being updated tell.
+      known=
+      case $remote_sha in *[!0]*)
+        git cat-file -e "$remote_sha^{commit}" 2>/dev/null && known=$remote_sha ;;
+      esac
       found=$(git log --format='%H%x09%(trailers:key=Co-authored-by,valueonly,separator=%x20)%x09%s' \
-        "$local_sha" --not "$TSUGIMORI_BASE_REF" -- |
+        "$local_sha" --not "$TSUGIMORI_BASE_REF" --remotes="$remote" $known -- |
         awk -F '\t' -v email="<$email>" 'NF && index(tolower($2), tolower(email)) == 0 { print "  " substr($1, 1, 12) " " $3 }') || exit 1
       [ -z "$found" ] || missing="$missing$found
 "

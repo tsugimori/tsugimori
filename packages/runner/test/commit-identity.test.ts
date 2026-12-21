@@ -475,6 +475,133 @@ test('pre-push does not check notes refs, such as recorded check passes', async 
   );
 });
 
+/**
+ * Someone else's clone of `repo.origin`: commits without the trailer, as a
+ * person or CI makes them, pushed straight to the remote.
+ */
+async function otherClone(repo: Awaited<ReturnType<typeof hookRepo>>) {
+  const dir = join(repo.root, 'other');
+  gitIn(repo.root, ['clone', '-q', repo.origin, dir], plainEnv);
+  let files = 0;
+  return {
+    git: (args: string[]) => gitIn(dir, args, plainEnv),
+    commit: async (message: string) => {
+      files += 1;
+      await writeFile(join(dir, `other-${files}.txt`), `${files}\n`);
+      gitIn(dir, ['add', '.'], plainEnv);
+      gitIn(dir, ['commit', '-q', '-m', message], plainEnv);
+      return gitIn(dir, ['rev-parse', 'HEAD'], plainEnv);
+    },
+  };
+}
+
+test('pre-push passes a branch whose commits without the trailer are already on the remote', async () => {
+  const repo = await hookRepo();
+  const other = await otherClone(repo);
+  // A release branch with a person's commit and a CI release commit, and a
+  // main with another person's commit: none has the trailer.
+  other.git(['switch', '-q', '-c', 'release']);
+  await other.commit('chore(release): 1.0.0');
+  other.git(['push', '-q', 'origin', 'release']);
+  other.git(['switch', '-q', 'main']);
+  await other.commit('fix: by hand');
+  other.git(['push', '-q', 'origin', 'main']);
+  other.git(['switch', '-q', 'release']);
+  const released = await other.commit('chore(release): 1.0.1');
+  other.git(['push', '-q', 'origin', 'release']);
+
+  repo.git(['fetch', '-q', 'origin']);
+  repo.git(['switch', '-q', '-c', 'release', 'refs/remotes/origin/release']);
+  repo.git(['merge', '-q', '--no-edit', 'refs/remotes/origin/main']);
+  await repo.commit('feat: with trailer');
+  const pushed = repo.run(['push', 'origin', 'release']);
+  assert.equal(pushed.status, 0, pushed.stderr);
+  assert.doesNotMatch(pushed.stderr, /Push stopped/);
+  assert.equal(
+    repo.git(['ls-remote', repo.origin, 'refs/heads/release']).split('\t')[0],
+    repo.git(['rev-parse', 'HEAD']),
+  );
+  // The merge and the new commit were checked; the released commit was not.
+  assert.equal(repo.git(['merge-base', '--is-ancestor', released, 'HEAD']), '');
+});
+
+test('pre-push still refuses a new commit without the trailer on top of commits the remote has', async () => {
+  const repo = await hookRepo();
+  const other = await otherClone(repo);
+  other.git(['switch', '-q', '-c', 'release']);
+  const old = await other.commit('chore(release): 1.0.0');
+  other.git(['push', '-q', 'origin', 'release']);
+
+  repo.git(['fetch', '-q', 'origin']);
+  repo.git(['switch', '-q', '-c', 'release', 'refs/remotes/origin/release']);
+  const bypass = { ...repo.jobEnv, TSUGIMORI_CO_AUTHOR: undefined };
+  const lacking = await repo.commit('feat: no trailer', { env: bypass });
+  const pushed = repo.run(['push', 'origin', 'release']);
+  assert.notEqual(pushed.status, 0);
+  assert.match(
+    pushed.stderr,
+    /Push stopped: these commits lack the Co-authored-by trailer the runner adds:/,
+  );
+  assert.match(
+    pushed.stderr,
+    /git rebase --exec 'git commit --amend --no-edit' refs\/remotes\/origin\/main/,
+  );
+  assert.ok(
+    pushed.stderr.includes(`${lacking.slice(0, 12)} feat: no trailer`),
+    pushed.stderr,
+  );
+  assert.ok(!pushed.stderr.includes(old.slice(0, 12)), pushed.stderr);
+  assert.equal(
+    repo.git(['ls-remote', repo.origin, 'refs/heads/release']).split('\t')[0],
+    old,
+  );
+});
+
+test('pre-push on a branch’s first push checks only commits no remote ref has', async () => {
+  const repo = await hookRepo();
+  const other = await otherClone(repo);
+  other.git(['switch', '-q', '-c', 'develop']);
+  const old = await other.commit('feat: on develop');
+  other.git(['push', '-q', 'origin', 'develop']);
+
+  repo.git(['fetch', '-q', 'origin']);
+  repo.git(['switch', '-q', '-c', 'fresh', 'refs/remotes/origin/develop']);
+  await repo.commit('feat: with trailer');
+  const passed = repo.run(['push', 'origin', 'fresh']);
+  assert.equal(passed.status, 0, passed.stderr);
+
+  repo.git(['switch', '-q', '-c', 'fresher', 'refs/remotes/origin/develop']);
+  const bypass = { ...repo.jobEnv, TSUGIMORI_CO_AUTHOR: undefined };
+  const lacking = await repo.commit('feat: no trailer', { env: bypass });
+  const refused = repo.run(['push', 'origin', 'fresher']);
+  assert.notEqual(refused.status, 0);
+  assert.ok(
+    refused.stderr.includes(`${lacking.slice(0, 12)} feat: no trailer`),
+    refused.stderr,
+  );
+  assert.ok(!refused.stderr.includes(old.slice(0, 12)), refused.stderr);
+  assert.equal(repo.git(['ls-remote', repo.origin, 'refs/heads/fresher']), '');
+});
+
+test('pre-push passes continuing a remote feature branch with others’ commits', async () => {
+  const repo = await hookRepo();
+  const other = await otherClone(repo);
+  other.git(['switch', '-q', '-c', 'feature']);
+  await other.commit('feat: started by someone else');
+  await other.commit('feat: more from them');
+  other.git(['push', '-q', 'origin', 'feature']);
+
+  repo.git(['fetch', '-q', 'origin']);
+  repo.git(['switch', '-q', '-c', 'feature', 'refs/remotes/origin/feature']);
+  await repo.commit('feat: continued');
+  const pushed = repo.run(['push', 'origin', 'feature']);
+  assert.equal(pushed.status, 0, pushed.stderr);
+  assert.equal(
+    repo.git(['ls-remote', repo.origin, 'refs/heads/feature']).split('\t')[0],
+    repo.git(['rev-parse', 'HEAD']),
+  );
+});
+
 // Through the driver: the fake lead commits and pushes.
 
 function dispatch(
