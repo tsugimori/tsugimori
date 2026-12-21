@@ -414,7 +414,9 @@ export class ClaudeAgent implements AgentConnector {
 
   #baseQueryOptions(model: string, serviceTier?: string): Options {
     return {
-      model: model === 'default' ? undefined : model,
+      // Pass `default` itself: with no model, a resumed session keeps the
+      // model it started on instead of following the CLI's current default.
+      model,
       settingSources: [],
       skills: [],
       strictMcpConfig: true,
