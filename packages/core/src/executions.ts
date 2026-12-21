@@ -128,7 +128,6 @@ export function sandboxDeniedResult(
   locale: Config['locale'],
   mode: SandboxNetworkMode,
   stale = false,
-  reason?: string,
   install = false,
 ) {
   const m = systemMessages(locale).sandbox;
@@ -137,13 +136,11 @@ export function sandboxDeniedResult(
     mode,
     message: stale
       ? m.networkMode.stale
-      : reason
-        ? m.packages.deniedReason(reason)
-        : install
-          ? m.packages.denied
-          : mode === 'strict'
-            ? m.networkMode.strict
-            : m.deniedResult,
+      : install
+        ? m.packages.denied
+        : mode === 'strict'
+          ? m.networkMode.strict
+          : m.deniedResult,
   };
 }
 
@@ -1023,7 +1020,6 @@ export class Executions {
               this.#deps.locale(),
               effective,
               mode !== effective,
-              undefined,
               install,
             );
           };

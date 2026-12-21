@@ -735,6 +735,8 @@ export function protectTools(
     ): Promise<
       | boolean
       | { approvedBy: string }
+      /** The card was declined, or held back after an earlier denial. */
+      | { denied: string }
       | { pending: true; summary: string }
       | { result: unknown }
       | {
@@ -824,6 +826,12 @@ export function protectTools(
             if (!approval) {
               status = 'denied';
               throw new Error('The action could not be completed');
+            }
+            // A declined card is a decision, not a failure, and the model
+            // must be able to tell the two apart.
+            if (typeof approval === 'object' && 'denied' in approval) {
+              status = 'denied';
+              throw new ToolFailure(approval.denied);
             }
             if (typeof approval === 'object' && 'pending' in approval) {
               result = approval;

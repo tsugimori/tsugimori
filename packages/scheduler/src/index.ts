@@ -23,6 +23,7 @@ import {
   containsMention,
   pendingApprovalResult,
   textMentionMatches,
+  ToolFailure,
 } from '@tsugimori/plugin-sdk';
 import { scriptInterpreters } from '@tsugimori/storage';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1344,6 +1345,7 @@ export class Scheduler {
       };
       const approval = await this.#deps.approve(task, request, change);
       if (!approval) throw new Error('The schedule could not be saved');
+      if ('denied' in approval) throw new ToolFailure(approval.denied);
       if ('pending' in approval)
         return {
           ...this.#result(task, schedule, change),

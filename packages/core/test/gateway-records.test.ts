@@ -286,7 +286,7 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
             trigger: { kind: 'once', at: Date.now() + 60_000 },
             needsApproval: true,
           }),
-        /The schedule could not be saved/,
+        /Not approved: .*schedule\.create.*declined/,
       );
     },
     true,
@@ -1367,7 +1367,7 @@ test(
       const tool = request.tools.find(({ name }) => name === 'scoped_tool')!;
       await assert.rejects(
         tool.run({ id: 'requires-approval' }, undefined, 'gated'),
-        /The action could not be completed/,
+        /Not approved: the approval card for test\.use was declined/,
       );
       yield { type: 'text.final', text: 'finished' };
     });

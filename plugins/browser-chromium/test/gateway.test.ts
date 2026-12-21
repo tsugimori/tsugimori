@@ -624,7 +624,7 @@ test(
         } else {
           await assert.rejects(
             tool.run({ match: 'denied.example.com', reason }),
-            /The action could not be completed/u,
+            /Not approved: .*declined/u,
           );
           denied = true;
         }

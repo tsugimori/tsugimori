@@ -914,6 +914,8 @@ export interface ScheduleApprovalRequest {
 export type ScheduleApproval =
   | { approvedBy: string }
   | { pending: true }
+  /** The card was declined, or not sent after an earlier denial; the text is for the agent. */
+  | { denied: string }
   | { failureReason?: string; scheduleApplied: boolean };
 
 export interface BrowserCredentialContext {
