@@ -841,8 +841,6 @@ const messages = {
         unchanged: 'The package manifest already matches this request.',
         approved: 'Approved. The sandbox will build the image.',
         denied: 'The package installation request was denied.',
-        deniedReason: (reason: string) =>
-          `The sandbox request was denied. Reason: ${reason}`,
         buildFailed: (log: string) => `The sandbox image build failed.\n${log}`,
         tool: 'Supply packages.apt or packages.pip to request package installation. In open mode they install without approval and the command can reach any public host. In other modes, omit domains for an offline command with packages, and package installation requires a standing manifest entry or approval.',
         ownerAll: 'All chats (owner only)',
@@ -1790,7 +1788,6 @@ const messages = {
         unchanged: '套件清單已符合此請求。',
         approved: '已核准。沙箱將建置映像檔。',
         denied: '套件安裝請求遭拒絕。',
-        deniedReason: (reason: string) => `沙箱請求遭拒絕。原因：${reason}`,
         buildFailed: (log: string) => `沙箱映像檔建置失敗。\n${log}`,
         tool: '使用 packages.apt 或 packages.pip 請求安裝套件。open 模式中套件不需核准即可安裝，指令也能連線至任何公開主機。其他模式中，若指令本身不需網路，請省略 domains，套件必須已列在清單中或獲得核准。',
         ownerAll: '所有聊天室（僅限擁有者）',

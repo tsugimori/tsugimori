@@ -100,7 +100,7 @@ The approval card shows the full argv, reason, requested domains, and domains wi
 
 **Allow all this turn** appears only on a card from a turn the owner started with their own message. Job and update wake-ups, scheduled runs, and turns other people start show the card without it. The approval ends with the task, so the next turn asks again. It is not saved, and after it any page the agent reads in that turn can lead it to send data to any domain without another card. Remote and paid backends and package installs still ask each time.
 
-On platforms with linked replies, reply `yes`, `this chat`, `all chats`, or `no`. Requests expire as denied after two minutes. Standing domains are saved in `sandbox-egress.json` at the workspace root.
+On platforms with linked replies, reply `yes`, `this chat`, `all chats`, or `no`. Requests expire after two minutes and are not run; the tool result says the card expired, not that it was declined. A declined card is handled like other [declined approvals](../../docs/chat-commands.md#declined-approvals): another card in the same task waits for the requester's next message. Standing domains are saved in `sandbox-egress.json` at the workspace root.
 
 In `allowlist` and `auto-approve`, a later request skips the card when the chat and global grants together cover all its domains. The proxy still limits each run to the domains requested for that run.
 

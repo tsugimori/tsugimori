@@ -102,6 +102,12 @@ import {
 } from './agent-settings.ts';
 import { resolveAgentWeb } from './agent-web.ts';
 import {
+  approvalBlockedNotice,
+  type ApprovalDenial,
+  approvalDeniedNotice,
+  approvalExpiredNotice,
+} from './approval-denials.ts';
+import {
   approvalButtons,
   approvalMessages,
   approvalPrompt,
@@ -335,6 +341,11 @@ type Work = {
   concurrent?: { earliestSourceSeq: number };
   createdAt: number;
   deliveredSourceRevision?: number;
+  /**
+   * Approval cards declined in this task, by action. Until the requester sends
+   * a new message, the gateway sends no new card for that action.
+   */
+  deniedApprovals: Map<string, ApprovalDenial>;
   dequeue: ReturnType<Tracer['begin']>;
   done: Promise<void>;
   /** The owner allowed every sandbox egress domain for the rest of this task. */
@@ -1109,6 +1120,7 @@ export class Tasks {
       attemptStart: { at: createdAt, replies: 0, sideEffects: false },
       cancel: new AbortController(),
       pendingElsewhere: new Set(),
+      deniedApprovals: new Map(),
       messageIds: new Set([messageId]),
       outboundInFlight: 0,
       reruns: [],
@@ -2039,10 +2051,53 @@ export class Tasks {
   }
 
   resolveApproval(id: string, result?: ApprovalAnswer) {
+    if (typeof result === 'object' && !result.approved && !result.sandboxStale)
+      this.#noteDenial(id);
     const approval = this.#approvals.get(id);
     if (!approval || approval.signal.aborted) return false;
     approval.resolve(result);
     return true;
+  }
+
+  /**
+   * Records a declined card of a gateway tool or schedule on its task while
+   * the task runs, whether or not the call still waits for the decision.
+   */
+  #noteDenial(id: string) {
+    const record = this.#deps.store.getApproval(id);
+    const kind = record?.continuation?.kind;
+    if (!record || (kind !== 'tool' && kind !== 'schedule')) return;
+    const work = this.#work.get(record.taskId);
+    if (!work || work.cancel.signal.aborted) return;
+    work.deniedApprovals.set(record.action, {
+      action: record.action,
+      approvalId: id,
+      deniedAt: this.#deps.now(),
+    });
+  }
+
+  /**
+   * A new message from the requester after a denial lets the task ask for
+   * that action again, since it may be the requester's agreement. An edit of
+   * the source message is not a new message.
+   */
+  #noteRequesterMessage(work: Work, input: TaskInput) {
+    if (
+      !work.deniedApprovals.size ||
+      input.seq === work.input.seq ||
+      input.message.userId !== work.input.message.userId
+    )
+      return;
+    const at = input.receivedAt ?? this.#deps.now();
+    for (const [action, denial] of work.deniedApprovals)
+      if (at > denial.deniedAt) work.deniedApprovals.delete(action);
+  }
+
+  #requesterIsOwner(work: Work) {
+    return this.#deps.auth.isOwner({
+      ...work.chat,
+      userId: work.input.message.userId,
+    });
   }
 
   hasLiveApproval(id: string) {
@@ -4514,11 +4569,13 @@ export class Tasks {
         userId: message.userId,
       }),
     });
-    const deliverSupplement = ({ message, seq }: TaskInput) => {
+    const deliverSupplement = (supplement: TaskInput) => {
+      const { message, seq } = supplement;
       const described = describeSupplement(message);
       const block = supplementBlock(described);
       rememberQuotedAttachments(work.quotedAttachments, block.message, seq);
       recorder.supplement(message.messageId, block);
+      this.#noteRequesterMessage(work, supplement);
       return { described, block };
     };
     const contextNotice = (content: string): ContextBlock => ({
@@ -4568,10 +4625,12 @@ export class Tasks {
       blocks: readonly ContextBlock[],
     ) => {
       if (inputs.length) recorder.newBlock(blocks[0]!);
-      for (const [index, { message, seq }] of inputs.entries()) {
+      for (const [index, supplement] of inputs.entries()) {
+        const { message, seq } = supplement;
         const block = blocks[index + 1]!;
         rememberQuotedAttachments(work.quotedAttachments, block.message, seq);
         recorder.supplement(message.messageId, block, true);
+        this.#noteRequesterMessage(work, supplement);
       }
       const notices =
         (omitted ? 1 : 0) +
@@ -5068,18 +5127,13 @@ export class Tasks {
       execution.networkMode(work.chat).mode === sandboxMode;
     const decision = (mode: SandboxNetworkMode, outcome: string) =>
       execution.logNetworkDecision(work.chat, work.id, mode, outcome);
-    const denied = (outcome: string, stale = false, reason?: string) => {
+    const denied = (outcome: string, stale = false, message?: string) => {
       const { mode } = execution.networkMode(work.chat);
       decision(mode, outcome);
       return {
         result: {
-          ...sandboxDeniedResult(
-            runtime.config.locale,
-            mode,
-            stale,
-            reason,
-            install,
-          ),
+          ...sandboxDeniedResult(runtime.config.locale, mode, stale, install),
+          ...(message && { message }),
           ...(review && { review }),
         },
       };
@@ -5319,6 +5373,11 @@ export class Tasks {
       },
     );
     if (!approval) return sandbox ? denied('denied') : false;
+    const owner = () => this.#requesterIsOwner(work);
+    if ('blocked' in approval) {
+      const notice = approvalBlockedNotice(approval.blocked, owner());
+      return sandbox ? denied('blocked', false, notice) : { denied: notice };
+    }
     if ('approvedBy' in approval)
       return continuation?.kind === 'tool' ? approval : true;
     const result = await approval.decision;
@@ -5328,13 +5387,16 @@ export class Tasks {
         (result && typeof result === 'object' && result.sandboxStale)
       )
         return denied('stale', true);
-      if (!result || typeof result === 'string' || !result.approved)
+      if (!result || typeof result === 'string')
+        return denied('expired', false, approvalExpiredNotice(request.action));
+      if (!result.approved)
         return denied(
           'denied',
           false,
-          result && typeof result === 'object'
-            ? result.failureReason
-            : undefined,
+          approvalDeniedNotice(request.action, owner()) +
+            (result.failureReason
+              ? ` The reason given: ${result.failureReason}`
+              : ''),
         );
       await result.reaction;
       if (result.sandboxGrantFailed) {
@@ -5387,6 +5449,8 @@ export class Tasks {
     }
     if (!result || result === 'expired') return false;
     await result.reaction;
+    if (!result.approved && continuation)
+      return { denied: approvalDeniedNotice(request.action, owner()) };
     if (result.contentOutcome) return { result: await result.contentOutcome };
     if (result.approved && result.decidedBy && continuation?.kind === 'tool')
       return { approvedBy: result.decidedBy };
@@ -5421,6 +5485,15 @@ export class Tasks {
       detail?.deny();
       return;
     }
+    if ('blocked' in approval) {
+      detail?.deny();
+      return {
+        denied: approvalBlockedNotice(
+          approval.blocked,
+          this.#requesterIsOwner(work),
+        ),
+      };
+    }
     if ('approvedBy' in approval) return approval;
     const result = await approval.decision;
     if (result === 'pending') return { pending: true };
@@ -5441,6 +5514,13 @@ export class Tasks {
       };
     }
     detail?.deny();
+    if (result)
+      return {
+        denied: approvalDeniedNotice(
+          request.action,
+          this.#requesterIsOwner(work),
+        ),
+      };
   }
 
   async #openApproval(
@@ -5457,6 +5537,7 @@ export class Tasks {
     },
   ): Promise<
     | { approvedBy: string }
+    | { blocked: ApprovalDenial }
     | { decision: Promise<ApprovalAnswer | undefined> }
     | undefined
   > {
@@ -5512,6 +5593,20 @@ export class Tasks {
           )
             return { approvedBy: approver };
         }
+      }
+      // A card declined earlier in this task is not asked again, whatever
+      // the arguments, until the requester sends a new message. Agents' own
+      // permission requests carry no continuation and are not held back.
+      const denial = continuation && work.deniedApprovals.get(request.action);
+      if (denial) {
+        trace.record('approval.blocked', {
+          ...chat,
+          taskId: id,
+          action: request.action,
+          approvalId: denial.approvalId,
+          deniedAt: new Date(denial.deniedAt).toISOString(),
+        });
+        return { blocked: denial };
       }
       const hideScheduleDestination = Boolean(
         schedule &&

@@ -48,6 +48,10 @@ import { TelegramAdapter } from '../../../plugins/platform-telegram/src/index.ts
 import { telegramMessageParts } from '../../../plugins/platform-telegram/src/message-text.ts';
 import { mapUpdate } from '../../../plugins/platform-telegram/src/updates.ts';
 import {
+  approvalDeniedNotice,
+  approvalExpiredNotice,
+} from '../src/approval-denials.ts';
+import {
   approvalContentLimit,
   approvalMessages,
   approvalPrompt,
@@ -819,6 +823,54 @@ test(
     await f.press(next, 'owner', 'deny');
     await f.gateway.idle();
     assert.equal(f.runs.length, 3);
+  },
+);
+
+test(
+  'a declined exec.request card holds back further cards in the task but not requests without one',
+  { timeout: 10_000 },
+  async (t) => {
+    const f = await sandboxFixture(t);
+    const cards = () => f.platform.sent.filter(({ approval }) => approval);
+    const first = await f.openSequence('declined', [
+      'a.example',
+      'b.example',
+      'a.example',
+      'c.example',
+    ]);
+    await f.press(first, 'owner', 'chat');
+    await until(t, () => cards().length === 2);
+    await f.press(cards().at(-1)!, 'owner', 'deny');
+    await f.gateway.idle();
+    // a.example has a standing approval, so it runs without a card; the new
+    // c.example would need one and is held back.
+    assert.equal(cards().length, 2);
+    assert.deepEqual(
+      f.runs.map(({ network }) =>
+        network.mode === 'proxy' ? network.domains : [],
+      ),
+      [['a.example'], ['a.example']],
+    );
+    assert.deepEqual(f.results[1], {
+      denied: true,
+      mode: 'allowlist',
+      message: approvalDeniedNotice('exec.request', true),
+    });
+    assert.equal((f.results[3] as { denied?: boolean }).denied, true);
+    assert.match(
+      (f.results[3] as { message: string }).message,
+      /^Not sent: the approval card for exec\.request was already declined in this task/,
+    );
+    assert.deepEqual(
+      f.logs
+        .filter(({ event }) => event === 'exec.request')
+        .map(({ outcome }) => outcome)
+        .slice(-3),
+      ['standing-grant', 'approval-required', 'blocked'],
+    );
+    // The next task asks again.
+    await f.openSequence('next', ['c.example']);
+    assert.equal(cards().length, 3);
   },
 );
 
@@ -1752,8 +1804,7 @@ test(
     assert.deepEqual(f.results[0], {
       denied: true,
       mode: 'allowlist',
-      message:
-        'The network request was denied. Do not resend the same request. Try another approach or ask in chat.',
+      message: approvalDeniedNotice('exec.request', true),
     });
     await f.platform.emit(
       inbound('explanation', 'Use the local file instead.', {
@@ -1888,7 +1939,11 @@ test(
     );
     await f.gateway.idle();
     assert.equal(f.store.getApproval(approval.id)?.status, 'expired');
-    assert.deepEqual(f.results[2], f.results[1]);
+    assert.deepEqual(f.results[2], {
+      denied: true,
+      mode: 'allowlist',
+      message: approvalExpiredNotice('exec.request'),
+    });
     assert.equal(f.runs.length, 1);
   },
 );
@@ -5761,10 +5816,15 @@ test('a schedule request under a grant keeps a foreign destination private until
     await f.gateway.idle();
   }
   assert.equal(cards()[0]!.text, cards()[1]!.text);
-  assert.deepEqual(results, [
-    'The schedule could not be saved',
-    'The schedule could not be saved',
-  ]);
+  // Each request is its own task, so the denial of the first does not hold
+  // back the second; a member's request is not called declined by the owner.
+  assert.equal(results.length, 2);
+  for (const result of results) {
+    assert.match(String(result), /^Not approved: .*schedule\.create/);
+    assert.match(String(result), /not confirmed this time/);
+    assert.match(String(result), /Do not say that the owner .* declined it/);
+    assert.doesNotMatch(String(result), /they declined it/);
+  }
   assert.deepEqual(f.store.listSchedules(chat), []);
 });
 
