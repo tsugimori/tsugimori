@@ -102,7 +102,9 @@ test(
             });
           const frame = (data: Record<string, unknown>) =>
             ({ ...data, session_id }) as SdkMessage;
-          const reportedModel = options?.model ?? model;
+          // The CLI resolves its `default` alias to a model ID.
+          const reportedModel =
+            options?.model === 'default' ? model : (options?.model ?? model);
           yield frame({
             type: 'system',
             subtype: 'init',
@@ -131,7 +133,7 @@ test(
             assert.equal(options?.model, scheduleModel);
             assert.equal(options?.resume, undefined);
           } else {
-            assert.equal(options?.model, undefined);
+            assert.equal(options?.model, 'default');
             yield frame({
               type: 'rate_limit_event',
               rate_limit_info: {

@@ -785,6 +785,9 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
   );
   const initial = { ...request(tmpdir()), serviceTier: 'fast' };
   await collect(agent.run(initial, io));
+  await collect(
+    agent.run({ ...initial, model: 'default', serviceTier: undefined }, io),
+  );
   const resumed = { ...initial, resumeSessionId: 'claude-native' };
   await collect(
     agent.run(
@@ -805,9 +808,17 @@ test('Claude applies model, effort and fast mode to a resumed query', async () =
   );
   assert.deepEqual(optionsSeen, [
     { model: 'fake-model', effort: 'low', fastMode: true, resume: undefined },
+    // `default` reaches the CLI as its alias, so a new session and a resumed
+    // one both follow the CLI's current default model.
+    {
+      model: 'default',
+      effort: 'low',
+      fastMode: undefined,
+      resume: undefined,
+    },
     { model: 'other', effort: 'max', fastMode: false, resume: 'claude-native' },
     {
-      model: undefined,
+      model: 'default',
       effort: undefined,
       fastMode: undefined,
       resume: 'claude-native',

@@ -84,7 +84,7 @@ For manual API-key authentication, configure the key before you start the gatewa
 
 ## Choosing Claude in a chat
 
-Run `/model` and choose the Claude instance and model, or send `/model <agentId> <model>`. Use `/model <agentId> default` to select Claude's default model. Model, thinking, and speed changes apply on the next turn of the existing session. See [Chat commands](../../docs/chat-commands.md#command-reference).
+Run `/model` and choose the Claude instance and model, or send `/model <agentId> <model>`. Use `/model <agentId> default` to select Claude's default model. The connector passes `default` to the CLI as is, so a resumed session follows the CLI's current default model too; without it, the CLI resumes on the model the session started with. The CLI takes its default from the organization's model catalog, which it caches in the Claude home (`cache/model-catalog/`) for about an hour, so a new default can take that long to appear. Model, thinking, and speed changes apply on the next turn of the existing session. See [Chat commands](../../docs/chat-commands.md#command-reference).
 
 ### Model discovery
 
