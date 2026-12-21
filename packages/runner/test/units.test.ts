@@ -46,7 +46,11 @@ import {
   mirrorPath,
   seedKnownHosts,
 } from '../src/git.ts';
-import { containerfile, toolReleases } from '../src/image.ts';
+import {
+  claudeCodeVersion,
+  containerfile,
+  toolReleases,
+} from '../src/image.ts';
 import {
   chooseTools,
   installedTools,
@@ -1633,4 +1637,23 @@ test('a gh device-flow login lands in the home volume, which recreating the cont
   const login = calls.find(([command]) => command === 'exec')!;
   assert.ok(login.includes('tsugimori-runner-runner'), login.join(' '));
   assert.equal(login.at(-1), 'gh auth login --web');
+});
+
+test('the image installs the Claude Code version the gateway Agent SDK bundles', async () => {
+  const sdk = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../plugins/agent-claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk/package.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as { claudeCodeVersion: string };
+  assert.equal(claudeCodeVersion, sdk.claudeCodeVersion);
+  assert.match(
+    containerfile([]),
+    new RegExp(
+      `@anthropic-ai/claude-code@${claudeCodeVersion.replaceAll('.', '\\.')} `,
+    ),
+  );
 });

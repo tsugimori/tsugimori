@@ -6,7 +6,7 @@
 import type { RunnerTool } from '@tsugimori/core/runner-protocol';
 
 /** Same Claude Code version as the gateway's Agent SDK (`claudeCodeVersion`). */
-export const claudeCodeVersion = '2.1.329';
+export const claudeCodeVersion = '2.1.354';
 
 /**
  * Pinned `gh` and `glab` releases. Each archive is checked against the
