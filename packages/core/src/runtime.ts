@@ -390,8 +390,10 @@ export class Runtime {
       attachment?.state === 'unavailable' && attachment.failure
         ? this.#failureText(attachment.failure)
         : undefined;
+    const cli = this.getAgent(id)?.agent.cli?.();
     return {
       ...(failure && { failure }),
+      ...(cli && { cli }),
       implementation: attachment?.implementation,
       isDefault:
         id === (this.config.defaultAgent ?? this.defaultAgent()?.agent.id),

@@ -225,7 +225,7 @@ const en = {
       hint: 'Select “N chats” to filter the chats below',
       none: 'No agents configured.',
       agent: 'Agent',
-      model: 'Default model',
+      model: 'Default model / CLI',
       state: 'State / login',
       inUse: 'In use',
       today: 'Today',
@@ -240,6 +240,15 @@ const en = {
       idle: 'Idle',
       error: 'Error',
       disabled: 'Disabled',
+      cli: (version: string) => `CLI ${version}`,
+      cliLatest: 'latest',
+      cliPinned: 'pinned',
+      cliFallback: 'fallback',
+      cliFallbackNote: (setting: string, reason: string) =>
+        setting ? `Not running CLI ${setting}: ${reason}` : reason,
+      cliUpdateFailed: 'update failed',
+      cliUpdateFailedNote: (version: string, reason: string) =>
+        `Still on ${version}: ${reason}`,
     },
     recent: {
       title: 'Recent tasks',
@@ -1143,6 +1152,12 @@ const en = {
     } as Record<string, (id: string) => string>,
     unknown: 'Unknown (not reported by the runner)',
     claude: 'Claude login',
+    cli: 'Claude CLI',
+    cliTarget: (version: string) => `target ${version}`,
+    cliWaiting: (version: string) =>
+      `Switches to ${version} once it is ready and no job runs.`,
+    cliError: (version: string, reason: string) =>
+      `Stays on this version; ${version} failed: ${reason}`,
     login: {
       ok: 'Logged in',
       shared: 'Shares the gateway host’s login',
@@ -1382,7 +1397,7 @@ const zh: Messages = {
       hint: '點「N 個聊天室」可篩選下方聊天室',
       none: '尚未設定代理。',
       agent: '代理',
-      model: '預設模型',
+      model: '預設模型／CLI',
       state: '狀態／登入',
       inUse: '使用中',
       today: '今日任務',
@@ -1397,6 +1412,14 @@ const zh: Messages = {
       idle: '閒置',
       error: '錯誤',
       disabled: '已停用',
+      cli: (version) => `CLI ${version}`,
+      cliLatest: '最新版',
+      cliPinned: '指定版本',
+      cliFallback: '已退回',
+      cliFallbackNote: (setting, reason) =>
+        setting ? `沒有使用 CLI ${setting}：${reason}` : reason,
+      cliUpdateFailed: '更新失敗',
+      cliUpdateFailedNote: (version, reason) => `維持 ${version}：${reason}`,
     },
     recent: {
       title: '最近任務',
@@ -2234,6 +2257,10 @@ const zh: Messages = {
     },
     unknown: '不明（runner 沒有回報）',
     claude: 'Claude 登入',
+    cli: 'Claude CLI',
+    cliTarget: (version) => `目標 ${version}`,
+    cliWaiting: (version) => `${version} 準備好且沒有工作在跑時就會切換。`,
+    cliError: (version, reason) => `維持目前版本；${version} 失敗：${reason}`,
     login: {
       ok: '已登入',
       shared: '共用閘道器主機的登入',

@@ -38,7 +38,12 @@ interface Dependencies {
   revision(): string;
   runners: Pick<
     RunnerHub,
-    'activeMs' | 'capabilities' | 'load' | 'offlineSince' | 'summaries'
+    | 'activeMs'
+    | 'capabilities'
+    | 'claudeCliSent'
+    | 'load'
+    | 'offlineSince'
+    | 'summaries'
   >;
   store: Store;
 }
@@ -331,7 +336,17 @@ export function developReader({
             ?.loginExpiresAt ?? null,
         backend: capabilities?.backend ?? null,
         claude: claude
-          ? { login: claude.login, account: claude.account ?? null }
+          ? {
+              login: claude.login,
+              account: claude.account ?? null,
+              cliVersion: claude.version ?? null,
+              cliError: claude.cliError ?? null,
+              // A host runner keeps the host's claude: it has no target.
+              cliTarget:
+                capabilities?.backend === 'host'
+                  ? null
+                  : (runners.claudeCliSent(runner.id) ?? null),
+            }
           : null,
         tools: capabilities
           ? capabilities.tools.map((name) => ({

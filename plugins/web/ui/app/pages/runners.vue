@@ -68,6 +68,14 @@ function claudeText(runner: DevelopRunner) {
   ].filter(Boolean);
   return parts.length ? parts.join(' · ') : m.value.runners.unknown;
 }
+/** Why the runner's Claude CLI differs from the version it follows. */
+function cliNote(runner: DevelopRunner) {
+  const claude = runner.claude;
+  if (!claude?.cliTarget || claude.cliVersion === claude.cliTarget) return '';
+  return claude.cliError
+    ? m.value.runners.cliError(claude.cliTarget, claude.cliError)
+    : m.value.runners.cliWaiting(claude.cliTarget);
+}
 const execText = (runner: DevelopRunner) =>
   runner.backend
     ? (m.value.runners.execText[runner.backend]?.(runner.id) ?? runner.backend)
@@ -300,6 +308,28 @@ function retry() {
             <div>
               <dt>{{ m.runners.claude }}</dt>
               <dd class="wrap-any">{{ claudeText(runner) }}</dd>
+            </div>
+            <div>
+              <dt>{{ m.runners.cli }}</dt>
+              <dd class="runner-cli">
+                <span class="row">
+                  <span v-if="runner.claude?.cliVersion" class="mono">{{
+                    runner.claude.cliVersion
+                  }}</span>
+                  <span v-else class="muted">{{ m.runners.unknown }}</span>
+                  <StatusBadge
+                    v-if="cliNote(runner)"
+                    :tone="runner.claude?.cliError ? 'warn' : 'neutral'"
+                    :text="m.runners.cliTarget(runner.claude!.cliTarget!)"
+                  />
+                </span>
+                <span
+                  v-if="cliNote(runner)"
+                  class="small wrap-any"
+                  :class="runner.claude?.cliError ? 'text-warn' : 'muted'"
+                  >{{ cliNote(runner) }}</span
+                >
+              </dd>
             </div>
             <div>
               <dt>{{ m.runners.quota }}</dt>

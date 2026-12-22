@@ -1,4 +1,5 @@
 import type {
+  AgentCliInfo,
   AgentFailureDetails,
   ChatRef,
   ContextBlock,
@@ -55,6 +56,11 @@ export type AdminEvent =
 export interface AdminAgent {
   active: number;
   chats: number;
+  /**
+   * The CLI version the agent's next turn runs, with the configured version
+   * and the reason when they differ; absent for an agent without a CLI.
+   */
+  cli?: AgentCliInfo;
   failedToday: number;
   /** Why the agent is unavailable, in the workspace locale. */
   failure?: string;

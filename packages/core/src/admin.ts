@@ -1,5 +1,6 @@
 import type { Config } from '@tsugimori/config';
 import type {
+  AdminAgent,
   AdminAgentRun,
   AdminChat,
   AdminChatDetails,
@@ -76,6 +77,7 @@ export interface OperatorGrantView {
 
 interface Dependencies {
   agentInfo(id: string): {
+    cli?: AdminAgent['cli'];
     failure?: string;
     implementation?: string;
     isDefault: boolean;
