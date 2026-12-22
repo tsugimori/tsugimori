@@ -8,7 +8,13 @@ import type {
   CheckItem,
 } from '@tsugimori/plugin-sdk';
 
-import { Check, ChevronDown, MessageSquareText, Search } from '@lucide/vue';
+import {
+  Check,
+  ChevronDown,
+  MessageSquareText,
+  Search,
+  TriangleAlert,
+} from '@lucide/vue';
 
 import type { Tone } from '../lib/status.ts';
 
@@ -248,6 +254,34 @@ function agentLogin(agent: AdminAgent) {
       ? { text: o.loginRequired, tone: 'warn' as Tone }
       : undefined;
 }
+/** The tag after the CLI version: what the setting asks for, or a fallback. */
+function cliTag(agent: AdminAgent) {
+  const o = m.value.ov.agents;
+  const cli = agent.cli;
+  if (!cli) return undefined;
+  if (cli.fallback)
+    return {
+      text: cli.bundled ? o.cliFallback : o.cliUpdateFailed,
+      tone: 'warn' as Tone,
+    };
+  if (cli.setting === 'latest')
+    return { text: o.cliLatest, tone: 'neutral' as Tone };
+  return cli.setting === cli.version
+    ? { text: o.cliPinned, tone: 'neutral' as Tone }
+    : undefined;
+}
+const cliNote = (agent: AdminAgent) =>
+  !agent.cli?.fallback
+    ? ''
+    : agent.cli.bundled
+      ? m.value.ov.agents.cliFallbackNote(
+          agent.cli.setting ?? '',
+          agent.cli.fallback,
+        )
+      : m.value.ov.agents.cliUpdateFailedNote(
+          agent.cli.version,
+          agent.cli.fallback,
+        );
 
 // Recent tasks
 const currentTools = computed(
@@ -743,9 +777,22 @@ function summaryText(chat: AdminChat) {
                       >{{ agent.failure.split('\n', 1)[0] }}</span
                     >
                   </span>
-                  <span role="cell" class="mono tr1 ov-cell-line">{{
-                    agent.model ?? '—'
-                  }}</span>
+                  <span role="cell" class="cell-col">
+                    <span class="mono tr1 ov-cell-line">{{
+                      agent.model ?? '—'
+                    }}</span>
+                    <span v-if="agent.cli" class="line wrap ov-gap4 ov-cli">
+                      <span class="mono muted">{{
+                        m.ov.agents.cli(agent.cli.version)
+                      }}</span>
+                      <span
+                        v-if="cliTag(agent)"
+                        class="tg"
+                        :class="'tone-' + cliTag(agent)!.tone"
+                        >{{ cliTag(agent)!.text }}</span
+                      >
+                    </span>
+                  </span>
                   <span role="cell" class="line wrap ov-gap4">
                     <span class="tg" :class="'tone-' + agentRun(agent).tone">{{
                       agentRun(agent).text
@@ -805,6 +852,10 @@ function summaryText(chat: AdminChat) {
                     }}</span>
                   </span>
                 </div>
+                <div v-if="cliNote(agent)" class="ov-cli-note text-warn">
+                  <TriangleAlert :size="14" aria-hidden="true" />
+                  <span>{{ cliNote(agent) }}</span>
+                </div>
                 <div v-if="openAgent === agent.id" class="ov-agent-recent">
                   <span class="hd">{{ m.ov.recent.title }}</span>
                   <NuxtLink
@@ -854,6 +905,21 @@ function summaryText(chat: AdminChat) {
             <span class="mono tr1 muted"
               >{{ agent.implementation }} · {{ agent.model ?? '—' }}</span
             >
+            <span v-if="agent.cli" class="line wrap ov-gap4 ov-cli">
+              <span class="mono muted">{{
+                m.ov.agents.cli(agent.cli.version)
+              }}</span>
+              <span
+                v-if="cliTag(agent)"
+                class="tg"
+                :class="'tone-' + cliTag(agent)!.tone"
+                >{{ cliTag(agent)!.text }}</span
+              >
+            </span>
+            <span v-if="cliNote(agent)" class="ov-cli-note text-warn">
+              <TriangleAlert :size="14" aria-hidden="true" />
+              <span>{{ cliNote(agent) }}</span>
+            </span>
             <span class="line wrap ov-gap12">
               <button
                 type="button"
@@ -1383,6 +1449,28 @@ pre.ov-indent {
 .ov-cell-line {
   line-height: 20px;
   min-height: 20px;
+}
+.ov-cli {
+  font-size: 11px;
+  line-height: 16px;
+}
+.ov-cli > .mono {
+  white-space: nowrap;
+}
+.ov-cli-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.ov-cli-note svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+.ov-agents .ov-cli-note {
+  padding: 0 14px 8px;
 }
 .strong {
   font-weight: 700;

@@ -280,6 +280,15 @@ export interface DevelopRunner {
   claude: {
     /** The claude.ai account, when the runner could read it. */
     account: string | null;
+    /** Why jobs do not run `cliTarget`, such as a failed image build. */
+    cliError: string | null;
+    /**
+     * The Claude CLI version the gateway sent the runner to follow; null for
+     * a `host` runner, which keeps the host's `claude`.
+     */
+    cliTarget: string | null;
+    /** The Claude CLI version jobs run, as the runner reported it. */
+    cliVersion: string | null;
     login: 'expired' | 'missing' | 'ok' | 'shared';
   } | null;
   connected: boolean;

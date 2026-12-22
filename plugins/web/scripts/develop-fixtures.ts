@@ -187,7 +187,13 @@ function runnerDefaults(
 ): DevelopRunner {
   return {
     backend: 'podman',
-    claude: { login: 'ok', account: null },
+    claude: {
+      login: 'ok',
+      account: null,
+      cliVersion: '2.1.354',
+      cliTarget: '2.1.354',
+      cliError: null,
+    },
     tools: [{ name: 'gh', loggedIn: true }],
     waitingQuota: 0,
     ...runner,

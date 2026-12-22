@@ -983,6 +983,11 @@
   .runner-facts .full {
     grid-column: 1 / -1;
   }
+  .runner-facts .runner-cli {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
   .runner-jobs {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

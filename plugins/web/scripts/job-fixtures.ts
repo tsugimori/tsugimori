@@ -11,8 +11,8 @@ import type {
 
 /**
  * Fixtures of the job and runner pages (`/jobs`, `/jobs/:id`, `/runners`):
- * one job in every state, reachable by its ID, on three runners of which one
- * is offline. `oneRunner` keeps only the first runner.
+ * one job in every state, reachable by its ID, on four runners of which one
+ * is offline and one runs on the host. `oneRunner` keeps only the first runner.
  */
 
 const minute = 60_000;
@@ -727,7 +727,14 @@ export function createFixtureJobs(
           revision: gateway,
           loginExpiresAt: now + 12 * day,
           backend: 'podman',
-          claude: { login: 'ok', account: 'owner@example.com' },
+          // Waits for its running jobs to end before it switches the CLI.
+          claude: {
+            login: 'ok',
+            account: 'owner@example.com',
+            cliVersion: '2.1.354',
+            cliTarget: '2.1.360',
+            cliError: null,
+          },
           tools: [
             { name: 'gh', loggedIn: true },
             { name: 'glab', loggedIn: false },
@@ -743,7 +750,15 @@ export function createFixtureJobs(
           revision: '1c7b3e8a04f6d29b5e17c3a80d4f62b9e1c57a03',
           loginExpiresAt: now + 3 * day,
           backend: 'podman',
-          claude: { login: 'ok', account: null },
+          // Its image build for the gateway's CLI version failed.
+          claude: {
+            login: 'ok',
+            account: null,
+            cliVersion: '2.1.354',
+            cliTarget: '2.1.360',
+            cliError:
+              'Image build failed: npm error code ETARGET: No matching version found for @anthropic-ai/claude-code@2.1.360.',
+          },
           tools: [
             { name: 'gh', loggedIn: true },
             { name: 'glab', loggedIn: false },
@@ -763,7 +778,27 @@ export function createFixtureJobs(
           tools: null,
           waitingQuota: 0,
         },
-      ].slice(0, oneRunner ? 1 : 3) as DevelopRunner[]);
+        {
+          // A host runner keeps the host's claude, so it follows no version.
+          id: 'runner-mac-01',
+          connected: true,
+          used: 0,
+          max: 1,
+          offlineSince: null,
+          revision: gateway,
+          loginExpiresAt: null,
+          backend: 'host',
+          claude: {
+            login: 'shared',
+            account: null,
+            cliVersion: '2.1.340',
+            cliTarget: null,
+            cliError: null,
+          },
+          tools: [{ name: 'gh', loggedIn: true }],
+          waitingQuota: 0,
+        },
+      ].slice(0, oneRunner ? 1 : 4) as DevelopRunner[]);
   // The second runner's jobs use its full host name.
   for (const job of jobs)
     if (job.runnerId === 'runner-tpe-02')
