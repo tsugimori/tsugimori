@@ -8,7 +8,7 @@ import {
   approvalMessages,
   approvalPrompt,
   approvalSummary,
-  decidedConsoleCard,
+  decidedCard,
   scheduleSummaryParts,
   scheduleSummaryText,
 } from '../src/approval-messages.ts';
@@ -100,14 +100,14 @@ test('a decided console card drops the reply instruction and states the result, 
     const sandbox = systemMessages(locale).sandbox;
     const card = ['Title', m.reply, 'Content'].join('\n');
     assert.equal(
-      decidedConsoleCard(locale, card, 'approve', {
+      decidedCard(locale, card, 'approve', {
         at: '2026-12-11 09:54',
         by: 'Ann',
       }),
       `Title\nContent\n\n${m.decisions.approve} · Ann · 2026-12-11 09:54`,
     );
     assert.equal(
-      decidedConsoleCard(
+      decidedCard(
         locale,
         ['Run?', sandbox.reply, 'argv:', '["curl"]'].join('\n'),
         'deny',
@@ -117,7 +117,7 @@ test('a decided console card drops the reply instruction and states the result, 
     );
     // An expiry has no one who decided it.
     assert.equal(
-      decidedConsoleCard(locale, `Title\n\n${m.reply}`, 'expired', {
+      decidedCard(locale, `Title\n\n${m.reply}`, 'expired', {
         at: '2026-12-11 10:00',
       }),
       `Title\n\n${m.decisions.expired} · 2026-12-11 10:00`,

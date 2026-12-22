@@ -2569,10 +2569,8 @@ for (const mode of ['reaction', 'fallback', 'answer'] as const) {
               { ...original, status: 'denied' },
             ],
       );
-      assert.equal(
-        f.platform.sent.at(-1)?.text,
-        'Not going ahead this time — feel free to adjust it and ask me again.',
-      );
+      // The requester declined it, so the chat gets no notice.
+      assert.equal(f.platform.sent.length, 2);
     },
   );
 }

@@ -1053,8 +1053,10 @@ export class LineAdapter implements PlatformAdapter {
     messageId,
     notice,
     queryId,
+    replyTo,
   }: ApprovalFeedback) {
     const key = messageKey(chatId, messageId);
+    const mode = this.#options.push ?? 'auto';
     let reply: ReplyToken | undefined;
     if (queryId) {
       const callback = this.#postbackReplies.get(queryId);
@@ -1069,6 +1071,12 @@ export class LineAdapter implements PlatformAdapter {
       }
     } else {
       reply = this.#takeChoiceReply(key);
+      // Without push, only the message that typed the decision can carry it.
+      if (!reply && replyTo && mode !== 'auto') {
+        const typed = messageKey(chatId, replyTo);
+        reply = this.#replies.get(typed);
+        this.#replies.delete(typed);
+      }
     }
 
     const text = decisionText || notice;
@@ -1083,7 +1091,6 @@ export class LineAdapter implements PlatformAdapter {
     ]);
     const token = this.#usableToken(reply);
     const chunks = messageParts({ chatId, text });
-    const mode = this.#options.push ?? 'auto';
     const push = mode === 'auto';
     // Card feedback gets no approval card of its own, so ask drops it like never.
     const withheld = (from: number, reason: PushWithheldReason) => {

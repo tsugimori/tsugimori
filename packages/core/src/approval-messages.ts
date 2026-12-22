@@ -79,7 +79,6 @@ const catalogs = {
             ? ` and ${paths.length - appliedPathLimit} more`
             : ''
         }.`,
-      continuing: 'The request is moving ahead.',
       failed: 'The action could not be completed.',
       interrupted:
         'The action could not be completed this time. Please submit a new request.',
@@ -282,7 +281,6 @@ const catalogs = {
             ? `，另有 ${paths.length - appliedPathLimit} 個`
             : ''
         }。`,
-      continuing: '會接著處理這項請求。',
       failed: '未能完成這項操作。',
       interrupted: '這次沒能完成這項操作，請再提出一次。',
       workspaceEditStale: (path: string) =>
@@ -471,11 +469,11 @@ export function approvalDecisionText(
 }
 
 /**
- * A decided card that only the admin console shows, as the console keeps it:
- * the card without the reply instruction meant for a platform without
- * buttons, then the result, who decided it (absent for an expiry) and when.
+ * A decided card as the gateway stores it: the card without the reply
+ * instruction meant for a platform without buttons, then the result, who
+ * decided it (absent for an expiry) and when.
  */
-export function decidedConsoleCard(
+export function decidedCard(
   locale: Config['locale'],
   prompt: string,
   decision: NonNullable<ApprovalFeedback['decision']>,

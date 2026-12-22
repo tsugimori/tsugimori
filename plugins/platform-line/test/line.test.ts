@@ -1719,7 +1719,54 @@ for (const mode of ['ask', 'never'] as const) {
     assert.ok(!f.api.calls.some(({ path }) => path.endsWith('/push')));
     assert.deepEqual(f.warnings, ['line.push_withheld']);
   });
+
+  test(`push ${mode} answers a typed denial with its reply token`, async (t) => {
+    const f = await fixture(t, fakeApi(), { push: mode });
+    await f.post([message('typed-deny')]);
+    await f.waitFor(1);
+    const response = await f.adapter.respondToApproval({
+      chatId: userId,
+      messageId: 'card',
+      decision: 'deny',
+      decisionText: '❌ 已拒絕',
+      notice: '❌ 已拒絕',
+      replyTo: 'typed-deny',
+    });
+    assert.deepEqual(
+      f.api.calls
+        .filter(({ path }) => /\/(?:reply|push)$/u.test(path))
+        .map(({ body }) => body),
+      [
+        {
+          messages: [{ type: 'text', text: '❌ 已拒絕' }],
+          replyToken: 'token-typed-deny',
+        },
+      ],
+    );
+    assert.equal(response?.sent?.length, 1);
+    assert.deepEqual(f.warnings, []);
+  });
 }
+
+test('push auto still pushes the feedback of a typed denial', async (t) => {
+  const f = await fixture(t);
+  await f.post([message('typed-deny')]);
+  await f.waitFor(1);
+  await f.adapter.respondToApproval({
+    chatId: userId,
+    messageId: 'card',
+    decision: 'deny',
+    decisionText: '❌ 已拒絕',
+    notice: '❌ 已拒絕',
+    replyTo: 'typed-deny',
+  });
+  assert.deepEqual(
+    f.api.calls
+      .filter(({ path }) => /\/(?:reply|push)$/u.test(path))
+      .map(({ body }) => body),
+    [{ messages: [{ type: 'text', text: '❌ 已拒絕' }], to: userId }],
+  );
+});
 
 test('setup hides credentials, validates the token, and confirms the bot', async () => {
   const api = fakeApi();

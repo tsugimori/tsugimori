@@ -86,7 +86,9 @@ OneDrive and SharePoint downloads use a separate Microsoft Graph token with the 
 
 Command menus such as `/model` are text menus. Reply with the choice you want; the adapter updates the menu in place when you change pages or submenus.
 
-Teams Personal has no choice buttons. Operator grants that need the owner to press **Confirm access** cannot be confirmed in a Teams chat. See [Operators and grants](../../docs/chat-commands.md#operators-and-grants).
+Teams Personal has no choice buttons. Reply to an approval card with a decision word. When a card is declined and the agent no longer waits for it, the gateway edits the card to show `❌ Denied`. See [Declined approvals](../../docs/chat-commands.md#declined-approvals).
+
+Operator grants that need the owner to press **Confirm access** cannot be confirmed in a Teams chat. See [Operators and grants](../../docs/chat-commands.md#operators-and-grants).
 
 ## Message recovery
 

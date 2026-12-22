@@ -124,7 +124,7 @@ import {
   approvalButtons,
   approvalDecisionText,
   approvalMessages,
-  decidedConsoleCard,
+  decidedCard,
   sandboxApprovalOptions,
   scheduleSummaryText,
 } from './approval-messages.ts';
@@ -4006,6 +4006,9 @@ export class Gateway {
               messageId: cardId,
               decision: result.decision,
               ...result.record.promptFormat,
+              ...(this.#denialTakesReply(result, relayed !== undefined) && {
+                replyTo: event.messageId,
+              }),
             },
             {
               sandbox: result.record.action === sandboxRequestAction,
@@ -6514,11 +6517,17 @@ export class Gateway {
   ) {
     const { store } = this.#deps;
     const sandboxStale = reason === 'sandbox-mode-changed';
-    for (const { id } of expired)
-      this.#tasks.resolveApproval(
-        id,
-        sandboxStale ? { approved: false, sandboxStale } : 'expired',
-      );
+    // The waiting agent gets the expiry as its tool result and reports it.
+    const live = new Set(
+      expired
+        .filter(({ id }) =>
+          this.#tasks.resolveApproval(
+            id,
+            sandboxStale ? { approved: false, sandboxStale } : 'expired',
+          ),
+        )
+        .map(({ id }) => id),
+    );
     for (const record of expired) {
       const { adapterId, chatId, id, taskId, promptMessageId, promptFormat } =
         record;
@@ -6566,7 +6575,7 @@ export class Gateway {
             'none',
             'approval.reaction',
           );
-          if (record.action === sandboxRequestAction) return;
+          if (record.action === sandboxRequestAction || live.has(id)) return;
           const m = approvalMessages(this.#runtime.config.locale).outcomes;
           const continuation = record.continuation;
           const text =
@@ -6637,14 +6646,165 @@ export class Gateway {
     );
   }
 
+  /**
+   * The task whose requester hears that their card was declined. Nobody does
+   * when they declined it themselves, or when the agent still waits for the
+   * card and tells them.
+   */
+  #denialNotice({ approved, live, record }: LinkedApproval) {
+    const source = this.#deps.store.getTask(record.taskId);
+    if (
+      approved ||
+      live ||
+      !source ||
+      source.purpose ||
+      record.action === deploymentAction ||
+      record.action === pushApprovalAction ||
+      record.action === sandboxRequestAction ||
+      this.#decidedByRequester(source, record)
+    )
+      return;
+    return source;
+  }
+
+  #sameChat(a: ChatRef, b: ChatRef) {
+    const { store } = this.#deps;
+    const [first, second] = [store.resolveChat(a), store.resolveChat(b)];
+    return (
+      first.adapterId === second.adapterId && first.chatId === second.chatId
+    );
+  }
+
+  #decidedByRequester(
+    source: TaskRecord,
+    { adapterId, decidedBy, requester }: ApprovalRecord,
+  ) {
+    if (decidedBy === null) return false;
+    if (source.adapterId === adapterId) return decidedBy === requester;
+    // Only the owner's DM shows a card on another platform than the request,
+    // where the same person has another user ID.
+    return (
+      this.#auth.isOwner({ adapterId: source.adapterId, userId: requester }) &&
+      this.#auth.isOwner({ adapterId, userId: decidedBy })
+    );
+  }
+
+  /**
+   * Whether the message that typed a denial is free to answer it, for a
+   * platform that shows the decision as a reply: the agent does not report
+   * the denial, and no notice to the requester needs the same message.
+   */
+  #denialTakesReply(result: LinkedApproval, relayed: boolean) {
+    if (result.approved || result.live) return false;
+    const { record } = result;
+    const source = this.#denialNotice(result);
+    return relayed || !source || !this.#sameChat(source, record);
+  }
+
+  /**
+   * Keeps a denial that no waiting agent hears of where later turns read it:
+   * in the card's stored text and, when the card went to another chat, as a
+   * stored line without the card's content in the requesting chat. Nothing
+   * is sent. A platform that shows no decision on its cards gets the card
+   * edited.
+   */
+  async #recordDenial(adapter: PlatformAdapter, record: ApprovalRecord) {
+    const { store, log } = this.#deps;
+    const { promptMessageId, continuation } = record;
+    if (promptMessageId && !isConsoleMessage(promptMessageId)) {
+      await this.#showDenial(adapter, record, promptMessageId);
+      this.#recordCardDecision(record, promptMessageId, 'deny');
+    }
+    const source = store.getTask(record.taskId);
+    if (!source || source.purpose || !store.getChat(source)) return;
+    if (continuation?.kind !== 'tool' && continuation?.kind !== 'schedule')
+      return;
+    const chat = store.resolveChat(source);
+    if (this.#sameChat(chat, record)) return;
+    const message = store.getMessage(
+      chat,
+      source.sourceMessageId,
+      source.sourceChatId ?? '',
+      false,
+    );
+    const { decisions } = approvalMessages(this.#runtime.config.locale);
+    try {
+      store.recordOutbound({
+        ...chat,
+        messageId: consoleMessageId(),
+        direction: 'outbound',
+        userId: null,
+        incognitoId: message?.incognitoId ?? undefined,
+        replyTo: sourceReplyTo(store, source) ?? null,
+        threadId: message?.threadId ?? null,
+        text: `${record.action} ${decisions.deny}`,
+        raw: null,
+        metadata: {
+          botMessage: true,
+          incognitoThread: message?.metadata?.incognitoThread,
+        },
+      });
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'approval.denial_record_failed',
+        taskId: source.id,
+        approvalId: record.id,
+        error: this.#describe(error),
+      });
+    }
+  }
+
+  /** Edits a declined card on a platform that has no approval feedback. */
+  async #showDenial(
+    adapter: PlatformAdapter,
+    record: ApprovalRecord,
+    messageId: string,
+  ) {
+    const { store, log } = this.#deps;
+    if (
+      adapter.respondToApproval ||
+      !adapter.updateChoices ||
+      // The sandbox feedback already sent its decision.
+      record.action === sandboxRequestAction
+    )
+      return;
+    const address = store.deliveryAddress(record);
+    const card = store.getMessage(record, messageId, '', false);
+    if (!address || !card) return;
+    const { decisions } = approvalMessages(this.#runtime.config.locale);
+    const { entities, pre } = record.promptFormat ?? {};
+    try {
+      await this.#outbound.edit(
+        adapter,
+        { chatId: address.chatId, threadId: address.threadId, messageId },
+        `${card.text}\n\n${decisions.deny}`,
+        AbortSignal.timeout(8_000),
+        {
+          buttons: [],
+          entities: entities ?? (pre && [{ ...pre, type: 'pre' }]),
+        },
+      );
+    } catch (error) {
+      log({
+        level: 'error',
+        event: 'approval.feedback_failed',
+        adapterId: adapter.id,
+        error: this.#describe(error),
+      });
+    }
+  }
+
   async #approvalOutcome(
     cardAdapter: PlatformAdapter,
     result: LinkedApproval,
     message?: InboundMessage,
   ) {
-    const reacted = await result.reaction;
+    await result.reaction;
     const { store, log } = this.#deps;
     const { record, approved, scheduleApplied } = result;
+    if (!approved && !result.live)
+      await this.#recordDenial(cardAdapter, record);
     if (record.action === pushApprovalAction)
       return this.#pushApprovals.decide(record, approved);
     const source = store.getTask(record.taskId);
@@ -6673,6 +6833,8 @@ export class Gateway {
         );
       return;
     }
+    // The waiting agent gets the outcome as its tool result and reports it.
+    if (result.live || (!approved && !this.#denialNotice(result))) return;
     // A ticket's private card is decided in the owner's DM; its outcome goes to the ticket.
     const sameAdapter = source.adapterId === cardAdapter.id;
     const adapter = sameAdapter
@@ -6691,7 +6853,6 @@ export class Gateway {
       );
       return;
     }
-    if (approved && result.live && (reacted || !source.sourceChatId)) return;
     const continuation = record.continuation;
     let text = approved ? m.interrupted : m.denied;
     if (continuation?.kind === 'schedule') {
@@ -6708,8 +6869,6 @@ export class Gateway {
           ? m.scheduleUpdated(ref, timing)
           : m.scheduleCreated(ref, timing);
       }
-    } else if (result.live && approved) {
-      text = m.continuing;
     } else if (approved && continuation?.kind === 'tool') {
       text = m.failed;
       try {
@@ -6844,11 +7003,8 @@ export class Gateway {
     }
   }
 
-  /**
-   * Marks a decided card that only the console shows as decided in its stored
-   * text, keeping the pending text as an edit.
-   */
-  #consoleCardFeedback(
+  /** Marks a card as decided in its stored text, keeping the pending text as an edit. */
+  #recordCardDecision(
     chat: ChatRef,
     messageId: string,
     decision: ApprovalFeedback['decision'],
@@ -6869,7 +7025,7 @@ export class Gateway {
     });
     store.reviseMessageText(
       card.seq,
-      decidedConsoleCard(locale, card.text, decision, {
+      decidedCard(locale, card.text, decision, {
         at: format(record?.decidedAt ?? this.#now()),
         ...(by && { by }),
       }),
@@ -6904,7 +7060,7 @@ export class Gateway {
     const { locale } = this.#runtime.config;
     // A card only the console shows has no platform message to edit.
     if (isConsoleMessage(feedback.messageId)) {
-      this.#consoleCardFeedback(chat, feedback.messageId, feedback.decision);
+      this.#recordCardDecision(chat, feedback.messageId, feedback.decision);
       return;
     }
     const m = systemMessages(locale).sandbox;
