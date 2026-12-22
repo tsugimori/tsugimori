@@ -271,7 +271,8 @@ export class Outbound {
    * `outbound.edit` span records the text and formatting the platform
    * received, unless the caller records the edit itself with `record: false`.
    * With `buttons`, the edit replaces the message's buttons too, which needs
-   * `updateChoices`; an empty list removes them.
+   * `updateChoices`; an empty list removes them, and `entities` format the
+   * text.
    */
   edit(
     adapter: PlatformAdapter,
@@ -280,10 +281,15 @@ export class Outbound {
     signal: AbortSignal,
     {
       buttons,
+      entities,
       record = true,
-    }: { buttons?: OutboundMessage['buttons']; record?: boolean } = {},
+    }: {
+      buttons?: OutboundMessage['buttons'];
+      entities?: OutboundMessage['entities'];
+      record?: boolean;
+    } = {},
   ) {
-    const message = renderCodeMarks({ text });
+    const message = renderCodeMarks({ text, ...(entities && { entities }) });
     let edit: () => Promise<SentText | void>;
     if (buttons) {
       const updateChoices = adapter.updateChoices?.bind(adapter);

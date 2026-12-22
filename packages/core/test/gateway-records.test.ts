@@ -188,17 +188,15 @@ test(
           ({ name }) => name === 'schedule.create',
         );
         assert.ok(tool);
-        await assert.rejects(
-          tool.run({
-            action: { kind: 'message', text: 'Reminder' },
-            trigger: { kind: 'interval', at: due, minutes: 30 },
-          }),
-          /一直沒等到確認，先幫你取消了，需要的話再跟我說一次就好/,
-        );
-        yield { type: 'text.final', text: '' };
+        const result = await tool.run({
+          action: { kind: 'message', text: 'Reminder' },
+          trigger: { kind: 'interval', at: due, minutes: 30 },
+        });
+        assert.equal((result as { pending?: true }).pending, true);
+        yield { type: 'text.final', text: 'Waiting' };
       },
       true,
-      { locale: 'zh-TW', reactions: true },
+      { approvalWaitMs: 1, locale: 'zh-TW', reactions: true },
     );
     await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
     const topic = { chatKind: 'group' as const, threadId: '8' };
@@ -227,6 +225,7 @@ test(
     assert.ok(prompt?.buttons?.[0]);
     const ref = approval.continuation.change.schedule.id.slice(0, 6);
     assert.equal(approval.expiresAt, due);
+    await f.gateway.idle();
     assert.equal(prompt.chatId, chat.chatId);
     assert.equal(prompt.threadId, topic.threadId);
     now = due;
@@ -278,19 +277,18 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
     t,
     async function* (request) {
       if (request.context.at(-1)?.content !== 'Schedule a reminder') return;
-      await assert.rejects(
-        request.tools
-          .find(({ name }) => name === 'schedule.create')!
-          .run({
-            action: { kind: 'message', text: 'Reminder' },
-            trigger: { kind: 'once', at: Date.now() + 60_000 },
-            needsApproval: true,
-          }),
-        /Not approved: .*schedule\.create.*declined/,
-      );
+      const result = await request.tools
+        .find(({ name }) => name === 'schedule.create')!
+        .run({
+          action: { kind: 'message', text: 'Reminder' },
+          trigger: { kind: 'once', at: Date.now() + 60_000 },
+          needsApproval: true,
+        });
+      assert.equal((result as { pending?: true }).pending, true);
+      yield { type: 'text.final', text: 'Waiting' };
     },
     true,
-    { locale: 'zh-TW', reactions: true },
+    { approvalWaitMs: 1, locale: 'zh-TW', reactions: true },
   );
   await f.platform.emit(inbound('owner-dm', 'Hello', { chatId: 'owner' }));
   const topic = { chatKind: 'group' as const, threadId: '8' };
@@ -310,6 +308,8 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
   const ref = approval.resource.id.slice(0, 6);
   const card = f.platform.sent.find(({ approval }) => approval);
   assert.equal(card?.chatId, 'owner');
+  await f.gateway.idle();
+  const before = f.platform.sent.length;
   await f.platform.emit(
     inbound('decision', 'deny', {
       chatId: card.chatId,
@@ -317,9 +317,9 @@ test('declining a schedule in the owner DM sends the outcome to the requesting t
     }),
   );
   await f.gateway.idle();
-  const replies = f.platform.sent.filter(
-    ({ replyTo }) => replyTo === 'request',
-  );
+  const replies = f.platform.sent
+    .slice(before)
+    .filter(({ replyTo }) => replyTo === 'request');
   assert.deepEqual(
     replies.map(({ chatId, text, threadId }) => ({ chatId, text, threadId })),
     [

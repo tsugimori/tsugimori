@@ -7,7 +7,7 @@ import type {
 
 import { randomUUID } from 'node:crypto';
 
-/** The prefix of the IDs of messages that exist only in the admin console. */
+/** The prefix of the IDs of messages that are stored and shown in the admin console, but not on the platform. */
 const consolePrefix = 'console-';
 
 /** A new ID for a message that exists only in the admin console. */

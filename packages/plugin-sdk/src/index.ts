@@ -577,6 +577,11 @@ export interface ApprovalFeedback {
   pre?: TextRange;
   prompt?: string;
   queryId?: string;
+  /**
+   * The message that typed the denial, set when nothing else in the chat
+   * reports it, so a platform that shows decisions as replies can answer it.
+   */
+  replyTo?: string;
   /** The thread the card is in, when the platform addresses messages in a thread through it. */
   threadId?: string;
 }

@@ -1081,7 +1081,8 @@ function requestApproval(
     id,
     taskId,
     action: 'tool',
-    requester: owner,
+    // Someone other than the owner who decides it, so its outcome is told.
+    requester: 'member',
     resource: { type: 'global' },
     status: 'pending',
     requestedAt: Date.now(),

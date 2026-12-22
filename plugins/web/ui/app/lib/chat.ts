@@ -395,7 +395,7 @@ export function nearEnd(
   return scrollHeight - scrollTop - clientHeight <= slack;
 }
 
-/** The decided card's result markers, as the gateway's `decidedConsoleCard` writes them. */
+/** The decided card's result markers, as the gateway's `decidedCard` writes them. */
 const resultMarkers = ['✅', '❌', '⌛', '🚫'];
 
 /**

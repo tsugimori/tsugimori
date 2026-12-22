@@ -489,6 +489,35 @@ test('ambiguous Teams send reads back its reserved ID with native reply metadata
   assert.equal(writes, 1);
 });
 
+test('a declined card is edited in place with its formatting and the decision', async (t) => {
+  const writes: { content: string; id: string; method?: string }[] = [];
+  const { api, signal } = await fixtureApi(t, async (_input, init) => {
+    if (init?.method && init.method !== 'GET') {
+      const { content, id } = JSON.parse(String(init.body));
+      writes.push({ content, id, method: init.method });
+      return Response.json({});
+    }
+    return Response.json(message(group, 1, { id: '123', from: self }));
+  });
+  await api.editOwn(
+    '123',
+    {
+      chatId: group,
+      text: 'Run this?\nls -a\n\n❌ 已拒絕',
+      buttons: [],
+      entities: [{ type: 'bold', offset: 10, length: 5 }],
+    },
+    signal,
+  );
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.method, 'PUT');
+  assert.equal(writes[0]!.id, '123');
+  assert.match(
+    writes[0]!.content,
+    /Run this\?.*<strong>ls -a<\/strong>.*❌ 已拒絕/su,
+  );
+});
+
 test('missing readback leaves delivery unknown and sends no second POST', async (t) => {
   const methods: (string | undefined)[] = [];
   const { api, signal } = await fixtureApi(t, async (_input, init) => {
