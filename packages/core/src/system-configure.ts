@@ -54,6 +54,8 @@ const topSettings = [
   ['preview', 'maxTtlMinutes'],
   ['records', 'maxBytes'],
   ['update', 'checkMinutes'],
+  // The Claude CLI the gateway and runners run: `latest` or a version.
+  ['plugins', 'agent-claude-sdk', 'cliVersion'],
   // The whole block turns reply review on (an object) or off (delete).
   ['replyReview'],
   ...['agent', 'model', 'ticket', 'weeklyBudgetUsd'].map((key) => [
@@ -133,6 +135,15 @@ export function checkChanges(args: SystemConfigureArgs) {
 export function applyChanges(config: Config, changes: SettingChange[]) {
   for (const change of changes) {
     const { parent, key } = locate(config, change.path);
+    if (
+      change.path[0] === 'agents' &&
+      key === 'version' &&
+      parent.kind === 'claude-sdk' &&
+      !change.delete
+    )
+      throw new ToolFailure(
+        'Claude agents take no version: set plugins.agent-claude-sdk.cliVersion to latest or an exact Claude CLI version',
+      );
     if (change.delete) delete parent[key];
     else parent[key] = structuredClone(change.value);
   }

@@ -137,3 +137,66 @@ test('system.configure can turn reply review on, change its keys and turn it off
   applyChanges(config, [{ path: ['replyReview'], delete: true }]);
   assert.equal('replyReview' in config, false);
 });
+
+test('system.configure sets the Claude CLI version on the plugin, not on Claude agents', () => {
+  assert.ok(settingAllowed(['plugins', 'agent-claude-sdk', 'cliVersion']));
+  assert.equal(settingAllowed(['plugins', 'agent-claude-sdk']), false);
+  const config = {
+    agents: [
+      { id: 'claude', kind: 'claude-sdk' },
+      { id: 'codex', kind: 'codex', version: '0.50.0' },
+    ],
+  } as unknown as Config;
+  applyChanges(config, [
+    { path: ['plugins', 'agent-claude-sdk', 'cliVersion'], value: '2.1.352' },
+  ]);
+  assert.deepEqual(config.plugins, {
+    'agent-claude-sdk': { cliVersion: '2.1.352' },
+  });
+  assert.throws(
+    () =>
+      applyChanges(config, [
+        { path: ['agents', 'claude', 'version'], value: '2.1.352' },
+      ]),
+    /plugins\.agent-claude-sdk\.cliVersion/,
+  );
+  // Codex keeps pinning its CLI with the agent's version.
+  applyChanges(config, [
+    { path: ['agents', 'codex', 'version'], value: '0.51.0' },
+  ]);
+  assert.equal((config.agents as { version?: string }[])[1]?.version, '0.51.0');
+});
+
+test('the configuration takes cliVersion on the plugin and refuses it on Claude agents', async () => {
+  const { parseConfig } = await import('@tsugimori/config');
+  const plugin = (
+    await import('../../../plugins/agent-claude-sdk/src/index.ts')
+  ).default;
+  const kinds = {
+    agentKinds: new Set(['claude-sdk', 'codex']),
+    platformKinds: new Set<string>(),
+    pluginConfigSchemas: new Map([[plugin.name, plugin.configSchema ?? true]]),
+  };
+  const parse = (value: object) => parseConfig(JSON.stringify(value), kinds);
+  for (const cliVersion of ['latest', '2.1.352'])
+    assert.equal(
+      parse({ plugins: { 'agent-claude-sdk': { cliVersion } } }).plugins?.[
+        'agent-claude-sdk'
+      ]?.cliVersion,
+      cliVersion,
+    );
+  assert.throws(() =>
+    parse({ plugins: { 'agent-claude-sdk': { cliVersion: 'next' } } }),
+  );
+  assert.throws(() =>
+    parse({
+      agents: [{ id: 'claude', kind: 'claude-sdk', version: '2.1.352' }],
+    }),
+  );
+  // Codex still pins its CLI with the agent's version.
+  assert.equal(
+    parse({ agents: [{ id: 'codex', kind: 'codex', version: '0.50.0' }] })
+      .agents[0]?.version,
+    '0.50.0',
+  );
+});

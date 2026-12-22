@@ -11,7 +11,7 @@
  * (`login.start` and `login.prompt` with `tool: 'gh'`, `login.cancel`), the
  * `tools` report, `pr.find` and the job's `ghToken`.
  */
-export const runnerProtocol = 5;
+export const runnerProtocol = 6;
 /** The first protocol whose runners answer `runner.exec`. */
 export const runnerExecProtocol = 2;
 /** The first protocol whose runners answer `job.pause`. */
@@ -25,6 +25,11 @@ export const runnerSupplementProtocol = 4;
  * Claude login, and would write `ghToken` into the job's `meta.json`.
  */
 export const runnerGhProtocol = 5;
+/**
+ * The first protocol whose runners follow the gateway's Claude CLI version
+ * (`welcome.claudeCli`, `claude.cli`).
+ */
+export const runnerClaudeCliProtocol = 6;
 /** The oldest runner protocol the gateway still accepts. */
 export const minRunnerProtocol = 1;
 
@@ -273,6 +278,12 @@ export interface RunnerCapabilities {
     account?: string;
     /** Which login jobs use; reported by a gateway-host runner only. */
     auth?: RunnerClaudeAuth;
+    /**
+     * Why jobs do not run the version the gateway sent (`claude.cli`), such
+     * as a failed download or image build; absent once they do, and while
+     * the switch waits for running turns to end.
+     */
+    cliError?: string;
     kind: 'claude';
     login: 'expired' | 'missing' | 'ok' | 'shared';
     /**
@@ -280,6 +291,10 @@ export interface RunnerCapabilities {
      * milliseconds; absent for a token, an API key or an unreadable file.
      */
     loginExpiresAt?: number;
+    /**
+     * The Claude CLI version jobs run, as `claude --version` reports it
+     * where they run.
+     */
     version?: string;
   }[];
   arch: string;
@@ -656,6 +671,13 @@ export interface RunnerDispatch {
 export type GatewayMessage =
   | RunnerDispatch
   | {
+      /**
+       * The exact Claude CLI version the gateway runs (the version
+       * `plugins["agent-claude-sdk"].cliVersion` resolved to, or the one the
+       * Agent SDK bundles when it fell back). Jobs switch to it once no turn
+       * runs. Absent when the gateway has no Claude agent plugin.
+       */
+      claudeCli?: string;
       gatewaySha: string;
       /**
        * `ghToken` again for kept jobs that get one (see `RunnerDispatch`),
@@ -673,6 +695,8 @@ export type GatewayMessage =
       type: 'welcome';
       update?: { required: boolean; sha: string };
     }
+  /** The gateway's Claude CLI version changed (`welcome.claudeCli`). */
+  | { type: 'claude.cli'; version: string }
   | { jobId: string; seq: number; type: 'ack' }
   /**
    * Asks a gateway-host runner to work out its Claude login again and send

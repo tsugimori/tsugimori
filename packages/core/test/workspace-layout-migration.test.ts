@@ -24,7 +24,9 @@ import type { Logger } from '../src/index.ts';
 
 import { checks as teamsChecks } from '../../../plugins/platform-teams-personal/src/setup.ts';
 import {
+  claudeCliVersionMigration,
   execKindListMigration,
+  migrateClaudeCliVersion,
   migrateExecKindList,
   migrateWorkspaceLayout,
   requireCurrentWorkspaceLayout,
@@ -1182,4 +1184,76 @@ test('a single exec.kind becomes a one-item list once, keeping exactly that back
     JSON.parse(await readFile(config, 'utf8')).exec.kind,
     'local-sandbox',
   );
+});
+
+test('Claude agent versions move to the plugin cliVersion once; Codex keeps its version', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-claude-cli-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const config = join(workspace, 'tsugimori.json');
+  await writeFile(
+    config,
+    JSON.stringify({
+      defaultAgent: 'claude-b',
+      agents: [
+        { id: 'claude-a', kind: 'claude-sdk', version: '2.1.300' },
+        { id: 'claude-b', kind: 'claude-sdk', version: '2.1.352' },
+        { id: 'codex', kind: 'codex', version: '0.50.0' },
+      ],
+    }),
+  );
+  await assert.rejects(
+    requireCurrentWorkspaceLayout(workspace),
+    (error) =>
+      error instanceof SetupError && /tsugimori start/.test(error.message),
+  );
+  const logs: Parameters<Logger>[0][] = [];
+  const run = () =>
+    migrateClaudeCliVersion(workspace, {
+      log: (entry) => logs.push(entry),
+      openStore: (path) => new SqliteStore(path),
+    });
+  await run();
+  const migrated = JSON.parse(await readFile(config, 'utf8'));
+  // The default agent's value wins; Codex's version still pins its CLI.
+  assert.deepEqual(migrated.agents, [
+    { id: 'claude-a', kind: 'claude-sdk' },
+    { id: 'claude-b', kind: 'claude-sdk' },
+    { id: 'codex', kind: 'codex', version: '0.50.0' },
+  ]);
+  assert.deepEqual(migrated.plugins, {
+    'agent-claude-sdk': { cliVersion: '2.1.352' },
+  });
+  assert.deepEqual(
+    logs.map(({ event, reason }) => ({ event, reason })),
+    [{ event: 'workspace.claude_cli_version_migrated', reason: '2.1.352' }],
+  );
+  await requireCurrentWorkspaceLayout(workspace);
+  const store = new SqliteStore(join(workspace, 'data', 'tsugimori.db'));
+  try {
+    assert.ok(store.dataMigrationApplied(claudeCliVersionMigration));
+  } finally {
+    store.close();
+  }
+  // Recorded: a later run leaves the file alone.
+  const later = JSON.stringify({
+    agents: [{ id: 'codex', kind: 'codex', version: '0.51.0' }],
+  });
+  await writeFile(config, later);
+  await run();
+  assert.equal(await readFile(config, 'utf8'), later);
+});
+
+test('without Claude agent versions the migration changes nothing', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'tsugimori-claude-cli-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const config = join(workspace, 'tsugimori.json');
+  const text = JSON.stringify({
+    agents: [{ id: 'claude', kind: 'claude-sdk' }],
+  });
+  await writeFile(config, text);
+  await migrateClaudeCliVersion(workspace, {
+    log: () => {},
+    openStore: (path) => new SqliteStore(path),
+  });
+  assert.equal(await readFile(config, 'utf8'), text);
 });

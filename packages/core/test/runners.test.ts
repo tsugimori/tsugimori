@@ -37,6 +37,7 @@ import {
 import { projectForRemote, resolveDelivery } from '../src/projects.ts';
 import { RunnerGh } from '../src/runner-gh.ts';
 import {
+  runnerClaudeCliProtocol,
   runnerCloseCodes,
   runnerGhProtocol,
   runnerProtocol,
@@ -76,6 +77,7 @@ export const capabilities: RunnerCapabilities = {
 export async function hubFixture(
   t: TestContext,
   {
+    claudeCli,
     deliveryNote,
     ghToken,
     limits,
@@ -83,6 +85,7 @@ export async function hubFixture(
     now,
     revision = 'sha-1',
   }: {
+    claudeCli?: () => string | undefined;
     deliveryNote?: ConstructorParameters<typeof RunnerHub>[0]['deliveryNote'];
     ghToken?: ConstructorParameters<typeof RunnerHub>[0]['ghToken'];
     limits?: Partial<RunnerLimits>;
@@ -117,6 +120,7 @@ export async function hubFixture(
   const logs: Record<string, unknown>[] = [];
   const hub = new RunnerHub({
     activity: (job) => shownActivity.push(job),
+    ...(claudeCli && { claudeCli }),
     ...(deliveryNote && { deliveryNote }),
     ...(ghToken && { ghToken }),
     jobs,
@@ -4462,4 +4466,31 @@ test('no login question for a runner without gh, an older runner or one offline'
   });
   assert.equal(await f.gh().offerLogin('box'), false);
   assert.deepEqual(f.dms, []);
+});
+
+test('runners get the gateway Claude CLI version at welcome and when it changes', async (t) => {
+  let version: string | undefined = '2.1.400';
+  const f = await hubFixture(t, { claudeCli: () => version });
+  const current = await f.connect(await f.register('box'));
+  assert.equal(current.welcome.claudeCli, '2.1.400');
+  // An older runner speaks a protocol without claude.cli.
+  const older = await f.connect(await f.register('old'), {
+    protocol: runnerClaudeCliProtocol - 1,
+  });
+  // Nothing new: nothing sent.
+  f.hub.claudeCliChanged();
+  version = '2.1.352';
+  f.hub.claudeCliChanged();
+  const pushed = await current.next('claude.cli');
+  assert.deepEqual(pushed, { type: 'claude.cli', version: '2.1.352' });
+  assert.equal(
+    current.received.filter(({ type }) => type === 'claude.cli').length,
+    1,
+  );
+  assert.equal(f.hub.claudeCliSent('box'), '2.1.352');
+  assert.ok(!older.received.some(({ type }) => type === 'claude.cli'));
+  // Without the Claude plugin the welcome names no version.
+  version = undefined;
+  const plain = await f.connect(await f.register('plain'));
+  assert.equal(plain.welcome.claudeCli, undefined);
 });

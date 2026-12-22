@@ -18,6 +18,7 @@ import type {
   ChatRef,
   ChatWriter,
   ChatWriteResult,
+  ClaudeCliService,
   DevelopReader,
   DevelopWriter,
   DevelopWriteResult,
@@ -489,6 +490,8 @@ export class Gateway {
   readonly #startupHooksDone = Promise.withResolvers<void>();
   #configHooksDone?: Promise<void>;
   #pluginsConfigured = false;
+  #claudeCliWatched?: ClaudeCliService;
+  #claudeCliUnsubscribe?: () => void;
   readonly #startupUpdates = new AbortController();
   #startup?: StartupState;
   #startupNotice?: Promise<void>;
@@ -855,6 +858,10 @@ export class Gateway {
         ),
     });
     this.#runners = new RunnerHub({
+      claudeCli: () =>
+        this.#registry
+          .workspaceService('claude.cli', this.#runtime.config)
+          ?.current().version,
       activity: (job) => {
         if (this.#runtime.started) this.#runnerJobProgress.activity(job);
       },
@@ -2316,6 +2323,16 @@ export class Gateway {
         );
       this.#pluginsConfigured = true;
       await this.#hooks.lifecycle('config.applied');
+      // Runners follow the Claude CLI version the gateway runs.
+      const claudeCli = this.#registry.workspaceService('claude.cli', config);
+      if (claudeCli !== this.#claudeCliWatched) {
+        this.#claudeCliUnsubscribe?.();
+        this.#claudeCliWatched = claudeCli;
+        this.#claudeCliUnsubscribe = claudeCli?.subscribe(() =>
+          this.#runners.claudeCliChanged(),
+        );
+      }
+      this.#runners.claudeCliChanged();
     } finally {
       hooksDone.resolve();
       this.#configHooksDone = undefined;
@@ -8974,7 +8991,9 @@ export { GuidedSetup, SetupCancelled } from './setup.ts';
 export { chatSettingsFileMigration } from './chat-settings-migration.ts';
 export { memorySectionsMigration } from './memory-sections-migration.ts';
 export {
+  claudeCliVersionMigration,
   execKindListMigration,
+  migrateClaudeCliVersion,
   migrateExecKindList,
   migrateWorkspaceLayout,
   requireCurrentWorkspaceLayout,

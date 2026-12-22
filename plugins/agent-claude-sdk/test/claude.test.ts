@@ -2384,3 +2384,102 @@ test('Claude runs deferred gateway tools through tool.load and tool.call without
     [{ name: 'tool.load', readOnly: true }],
   );
 });
+
+test('Claude runs the downloaded CLI and records its version and fallback', async () => {
+  const seen: unknown[] = [];
+  let state: import('@tsugimori/plugin-sdk').ClaudeCliState = {
+    bundled: false,
+    path: '/cache/2.1.400/claude',
+    setting: 'latest',
+    version: '2.1.400',
+  };
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        seen.push({
+          path: options?.pathToClaudeCodeExecutable,
+          resume: options?.resume,
+        });
+        yield frame({
+          type: 'system',
+          subtype: 'init',
+          model: 'fake-model',
+          claude_code_version: state.version,
+        });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+    { cli: { current: () => state, subscribe: () => () => {} } },
+  );
+  const first = await collect(agent.run(request(tmpdir()), io));
+  assert.deepEqual(
+    first.find((event) => event.type === 'model'),
+    {
+      type: 'model',
+      model: 'fake-model',
+      reasoning: undefined,
+      apiKeySource: 'unknown',
+      cli: { version: '2.1.400', setting: 'latest' },
+    },
+  );
+  state = {
+    bundled: true,
+    setting: '2.1.999',
+    version: '2.1.354',
+    fallback: 'Could not download Claude CLI 2.1.999: offline',
+  };
+  // A resumed session keeps its session ID and follows the new CLI.
+  const second = await collect(
+    agent.run({ ...request(tmpdir()), resumeSessionId: 'claude-native' }, io),
+  );
+  assert.deepEqual(seen, [
+    { path: '/cache/2.1.400/claude', resume: undefined },
+    { path: undefined, resume: 'claude-native' },
+  ]);
+  assert.deepEqual(
+    second.find((event) => event.type === 'model'),
+    {
+      type: 'model',
+      model: 'fake-model',
+      reasoning: undefined,
+      apiKeySource: 'unknown',
+      cli: {
+        version: '2.1.354',
+        setting: '2.1.999',
+        fallback: 'Could not download Claude CLI 2.1.999: offline',
+      },
+    },
+  );
+  assert.deepEqual(agent.cli(), {
+    version: '2.1.354',
+    setting: '2.1.999',
+    bundled: true,
+    fallback: 'Could not download Claude CLI 2.1.999: offline',
+  });
+});
+
+test('Claude without a CLI service runs the SDK bundled CLI as before', async () => {
+  const seen: unknown[] = [];
+  const agent = turnAgent(
+    {
+      async *query({ options }) {
+        seen.push(
+          options && 'pathToClaudeCodeExecutable' in options
+            ? options.pathToClaudeCodeExecutable
+            : 'absent',
+        );
+        yield frame({ type: 'system', subtype: 'init', model: 'fake-model' });
+        yield success;
+      },
+    },
+    'claude',
+    null,
+  );
+  const events = await collect(agent.run(request(tmpdir()), io));
+  assert.deepEqual(seen, ['absent']);
+  const model = events.find((event) => event.type === 'model');
+  assert.ok(model && !('cli' in model));
+  assert.equal(agent.cli(), undefined);
+});

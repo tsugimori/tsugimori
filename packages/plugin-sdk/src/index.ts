@@ -1,3 +1,4 @@
+import type { ClaudeCliService } from './claude-cli.ts';
 import type { MediaExtractor } from './web-media.ts';
 import type { BrowserSite, WebRoutesService } from './web-routes.ts';
 
@@ -109,6 +110,7 @@ export {
 import type { Ingress, IngressProvider } from './ingress.ts';
 import type { WebhookIngress } from './webhooks.ts';
 
+export * from './claude-cli.ts';
 export * from './host-programs.ts';
 export * from './ingress.ts';
 export {
@@ -992,6 +994,7 @@ export const browserDisplaySize = { width: 1920, height: 1080 } as const;
 
 export interface WorkspaceServices {
   'browser.sites': () => readonly BrowserSite[];
+  'claude.cli': ClaudeCliService;
   'display.handoff': DisplayHandoffService;
   ingress: Ingress;
   'web.routes': WebRoutesService;
@@ -1545,7 +1548,15 @@ export type AgentEvent =
   // Report once per run when the backend identifies the active model.
   // `apiKeySource` is the credential source the backend reports, such as the
   // Claude CLI's `apiKeySource` (`ANTHROPIC_API_KEY`, `none`); never a key.
-  | { apiKeySource?: string; model: string; reasoning?: string; type: 'model' }
+  // `cli` is the agent CLI's version this run, with the reason when it is
+  // not the configured one; the trace records both.
+  | {
+      apiKeySource?: string;
+      cli?: AgentCliInfo;
+      model: string;
+      reasoning?: string;
+      type: 'model';
+    }
   | { text: string; type: 'text.delta' }
   | { text: string; type: 'text.final' }
   | ({
@@ -1646,6 +1657,18 @@ export type AgentLoginExpiry =
   | { reason: string; state: 'unknown' }
   | { state: 'none' };
 
+/** The agent CLI a connector runs, for status and the admin console. */
+export interface AgentCliInfo {
+  /** The CLI the agent's SDK bundles runs, not a downloaded one. */
+  bundled?: boolean;
+  /** Why the configured version does not run, or was not updated. */
+  fallback?: string;
+  /** The configured version, such as `latest`. */
+  setting?: string;
+  /** The exact version that runs. */
+  version: string;
+}
+
 export interface AgentConnector {
   acceptsSession?(
     id: string,
@@ -1655,6 +1678,8 @@ export interface AgentConnector {
   /** The connector reads context batches while a turn is active. */
   acceptsSupplements?: boolean;
   capabilities?: { webSearch?: 'native' };
+  /** The CLI version the next turn runs, when the connector runs a CLI. */
+  cli?(): AgentCliInfo | undefined;
   compact?(request: AgentCompactRequest): Promise<AgentCompactResult>;
   /** Describe locally known defaults for the gateway to cache on startup and reload. */
   describeDefaults?(): AgentDefaults | Promise<AgentDefaults>;
