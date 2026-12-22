@@ -24,6 +24,7 @@ import { arch, availableParallelism, hostname, platform } from 'node:os';
 import { WebSocket } from 'ws';
 
 import type { Backend } from './backends.ts';
+import type { ClaudeCliFollower } from './claude-version.ts';
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 import type { DriverDeps } from './driver-claude.ts';
 import type { GhLogin } from './gh-login.ts';
@@ -82,6 +83,12 @@ export interface LoopDeps {
   agentStatus(): Promise<AgentStatus>;
   backend: Backend;
   backendErrors: RunnerCapabilities['backendErrors'];
+  /**
+   * Follows the gateway's Claude CLI version (`welcome.claudeCli`,
+   * `claude.cli`); container backends only. Absent, the version is ignored:
+   * a host runner's jobs run `claude` from the PATH.
+   */
+  claudeCli?: ClaudeCliFollower;
   claudeConfigDir?: string;
   config: RunnerConfig;
   gatewayHost?: RunnerCapabilities['gatewayHost'];
@@ -227,6 +234,15 @@ export class RunnerLoop {
       redact: (text) => deps.redactor.redact(text),
       sshCommand: () => deps.leadGitEnv(null).GIT_SSH_COMMAND ?? 'ssh',
     });
+    // A switched or failed Claude CLI version changes `version` or
+    // `cliError` in the agents report.
+    deps.claudeCli?.onChange(() => {
+      void this.#reportAgents().catch((error: unknown) =>
+        this.#log('error', 'runner.agents_report_failed', {
+          detail: errorDetail(error),
+        }),
+      );
+    });
   }
 
   #now() {
@@ -355,8 +371,8 @@ export class RunnerLoop {
   async capabilities(): Promise<RunnerCapabilities> {
     const { config } = this.#deps;
     const proxy = proxySettings();
-    const [agent, loggedInTools] = await Promise.all([
-      this.#deps.agentStatus(),
+    const [agents, loggedInTools] = await Promise.all([
+      this.#agents(),
       this.#deps.loggedInTools(),
     ]);
     return {
@@ -365,7 +381,7 @@ export class RunnerLoop {
       hostname: hostname(),
       backend: this.#deps.backend.kind,
       backendErrors: this.#deps.backendErrors,
-      agents: [{ kind: 'claude', ...agent }],
+      agents,
       maxJobs: config.maxJobs,
       git: config.git,
       sshPublicKey: this.#deps.sshPublicKey,
@@ -654,6 +670,7 @@ export class RunnerLoop {
       if (seq) await this.#outbox.ack(jobId, seq);
     }
     this.#update = message.update;
+    if (message.claudeCli) this.#followClaudeCli(message.claudeCli);
     const report = await this.#deps.onWelcome?.();
     if (report) this.#send(report);
     await this.#capacity(true);
@@ -694,6 +711,16 @@ export class RunnerLoop {
     }
   }
 
+  /** Starts following the gateway's Claude CLI version, without waiting. */
+  #followClaudeCli(version: string) {
+    void this.#deps.claudeCli?.follow(version).catch((error: unknown) =>
+      this.#log('error', 'runner.claude_cli_follow_failed', {
+        version,
+        detail: errorDetail(error),
+      }),
+    );
+  }
+
   async #message(text: string) {
     const message = parseFrame<GatewayMessage>(text);
     if (!message) return this.#log('warn', 'runner.bad_frame');
@@ -704,6 +731,8 @@ export class RunnerLoop {
         return this.#outbox.ack(message.jobId, message.seq);
       case 'agents.check':
         return this.#reportAgents();
+      case 'claude.cli':
+        return this.#followClaudeCli(message.version);
       case 'job.dispatch':
         return this.#command(message, () => this.#dispatch(message));
       case 'job.reply':
@@ -990,13 +1019,18 @@ export class RunnerLoop {
    */
   async #reportAgents() {
     if (!this.#ready) return;
-    const agents: RunnerCapabilities['agents'] = [
-      { kind: 'claude', ...(await this.#deps.agentStatus()) },
-    ];
+    const agents = await this.#agents();
     const text = JSON.stringify(agents);
     if (text === this.#agentsSent) return;
     this.#agentsSent = text;
     this.#send({ type: 'agents', agents });
+  }
+
+  /** The agents with their login state and Claude CLI version. */
+  async #agents(): Promise<RunnerCapabilities['agents']> {
+    const status = await this.#deps.agentStatus();
+    const cliError = this.#deps.claudeCli?.error();
+    return [{ kind: 'claude', ...status, ...(cliError && { cliError }) }];
   }
 
   /**
@@ -1067,6 +1101,8 @@ export class RunnerLoop {
     await this.load();
     this.#every(this.#limits.pollMs, async () => {
       await Promise.all(this.#activeJobs().map((job) => job.poll()));
+      // A prepared Claude CLI version switches once the last turn ended.
+      await this.#deps.claudeCli?.settle();
     });
     this.#every(this.#limits.resourceCheckMs, async () => {
       this.reportActivity();
@@ -1075,6 +1111,8 @@ export class RunnerLoop {
     });
     this.#every(60 * 60_000, async () => {
       await this.#housekeeping();
+      // A failed image build is tried again.
+      await this.#deps.claudeCli?.settle(true);
       await this.#reportAgents();
       await this.#reportTools();
     });

@@ -313,6 +313,17 @@ job's turn runs in it, so that no running job ends: the `/root` home volume is k
 the old container are not. Until then new jobs run on the old image. A runner update that switches app slots does not
 recreate the container.
 
+### Claude CLI version
+
+A container runner runs the same Claude Code version as the gateway: the gateway sends its exact version when a runner
+connects and again whenever it changes, and the runner stores it, so a restart keeps it. The runner builds a new image
+with that version in the background and switches its container once no job's turn runs in it, so a running turn is
+never interrupted; the same version again builds nothing. When the build fails, jobs keep the previous image, the
+runner logs the full error, reports the reason as the agent's `cliError`, and builds again at the next version change
+and the hourly agent check. Until a gateway sent a version, the image has the version the runner's code pins. A `host`
+runner does not follow the gateway's version: its jobs run `claude` from the host's `PATH`, and it reports the version
+that one prints. See [Claude CLI version](../packages/runner/README.md#claude-cli-version).
+
 ## Delivery modes
 
 Every change job works on its own feature branch in its own worktree, because several requirements of a project run in

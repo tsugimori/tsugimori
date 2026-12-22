@@ -60,6 +60,11 @@ export function runnerPaths(dir: string) {
     trees: join(root, 'work', 'trees'),
     secrets: join(root, 'secrets'),
     proxyEnv: join(root, 'proxy.env'),
+    /**
+     * The last Claude CLI version the gateway sent (`claude.cli`), which a
+     * container runner's image installs.
+     */
+    claudeCliVersion: join(root, 'claude-cli.json'),
   };
 }
 
