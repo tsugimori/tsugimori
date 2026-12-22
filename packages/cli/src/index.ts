@@ -22,6 +22,7 @@ import {
   Gateway,
   GuidedSetup,
   memorySectionsMigration,
+  migrateClaudeCliVersion,
   migrateExecKindList,
   migrateWorkspaceLayout,
   platformGuidesDirectory,
@@ -696,6 +697,9 @@ async function start(
         openStore: (path) => new SqliteStore(path),
       });
       await migrateExecKindList(workspace, {
+        openStore: (path) => new SqliteStore(path),
+      });
+      await migrateClaudeCliVersion(workspace, {
         openStore: (path) => new SqliteStore(path),
       });
       await startGateway(

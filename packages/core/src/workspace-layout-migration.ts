@@ -71,6 +71,7 @@ import { originGrantee } from './tickets.ts';
 
 export const workspaceLayoutMigration = 'workspace-layout';
 export const execKindListMigration = 'exec-kind-list';
+export const claudeCliVersionMigration = 'claude-cli-version';
 
 /** Database backups kept in `data/backups/` after the migration. */
 export const keptDatabaseBackups = 10;
@@ -109,6 +110,7 @@ interface RawConfig {
   locale?: unknown;
   owner?: Record<string, unknown>;
   platforms?: RawPlatform[];
+  plugins?: Record<string, Record<string, unknown>>;
   replyReview?: { agent?: unknown };
   storage?: { path?: unknown };
 }
@@ -272,7 +274,10 @@ export async function requireCurrentWorkspaceLayout(workspace: string) {
     ) ||
     (Array.isArray(config?.agents) &&
       config.agents.some(
-        (entry) => typeof entry?.id === 'string' && !isInstanceId(entry.id),
+        (entry) =>
+          (typeof entry?.id === 'string' && !isInstanceId(entry.id)) ||
+          // Moved to `plugins["agent-claude-sdk"].cliVersion`.
+          (entry?.kind === 'claude-sdk' && 'version' in entry),
       ))
   )
     throw new SetupError(
@@ -512,6 +517,61 @@ export async function migrateExecKindList(
     log({
       level: 'error',
       event: 'workspace.exec_kind_migration_failed',
+      error: describeError(error),
+    });
+    throw error;
+  }
+}
+
+/**
+ * Moves `version` off the `claude-sdk` agents in `tsugimori.json`, where
+ * nothing read it, to `plugins["agent-claude-sdk"].cliVersion`, which picks
+ * the Claude CLI the gateway and runners run. With several values the
+ * default agent's wins, then the first agent's; a `cliVersion` already set
+ * is kept. Codex agents keep their `version`, which pins the Codex CLI.
+ * Recorded as a data migration, so it runs once, before the configuration
+ * is validated.
+ */
+export async function migrateClaudeCliVersion(
+  workspace: string,
+  { log = logToStderr, now = Date.now, openStore }: Options,
+) {
+  const text = await readConfigText(workspace);
+  const config = text === undefined ? undefined : readRawConfig(text);
+  if (!config) return;
+  const database = databasePath(workspace, config);
+  try {
+    await mkdir(dirname(database), { recursive: true });
+    const store = openStore(database);
+    try {
+      if (store.dataMigrationApplied(claudeCliVersionMigration)) return;
+      const claude = (Array.isArray(config.agents) ? config.agents : []).filter(
+        (agent) => agent?.kind === 'claude-sdk' && 'version' in agent,
+      );
+      const chosen =
+        claude.find((agent) => agent.id === config.defaultAgent) ?? claude[0];
+      const version = chosen?.version;
+      if (claude.length) {
+        const plugins = (config.plugins ??= {});
+        const options = (plugins['agent-claude-sdk'] ??= {});
+        if (typeof version === 'string' && options.cliVersion === undefined)
+          options.cliVersion = version;
+        for (const agent of claude) delete agent.version;
+        await writeJson(join(workspace, configFilename), config);
+      }
+      store.recordDataMigration(claudeCliVersionMigration, now());
+      log({
+        level: 'info',
+        event: 'workspace.claude_cli_version_migrated',
+        ...(typeof version === 'string' && { reason: version }),
+      });
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    log({
+      level: 'error',
+      event: 'workspace.claude_cli_version_migration_failed',
       error: describeError(error),
     });
     throw error;

@@ -1,11 +1,11 @@
 # Claude Agent SDK
 
-The Claude Agent SDK plugin is an agent connector for Claude. It runs Claude through the Agent SDK and its bundled Claude Code CLI, keeps one session per chat, and exposes the gateway's tools. It starts the SDK with local settings sources and skill discovery disabled.
+The Claude Agent SDK plugin is an agent connector for Claude. It runs Claude through the Agent SDK and the Claude Code CLI version that `plugins["agent-claude-sdk"].cliVersion` names (by default npm's `latest`, downloaded in the background), keeps one session per chat, and exposes the gateway's tools. It starts the SDK with local settings sources and skill discovery disabled.
 
 ## Requirements
 
 - One of: a Claude account for browser sign-in, a Claude Code OAuth token from `claude setup-token`, or an Anthropic API key.
-- The plugin's dependencies installed. The SDK supplies the platform-specific Claude Code CLI, so there is no separate CLI install or version pin.
+- The plugin's dependencies installed. The SDK bundles a Claude Code CLI that runs until the configured version is downloaded, and whenever it cannot be. See [Claude CLI version](#claude-cli-version).
 
 ## Setup
 
@@ -80,7 +80,32 @@ Setup with `api-key` accepts any key that starts with `sk-ant-`, such as a Conso
 
 Each turn records the CLI's `apiKeySource` from its init event (`ANTHROPIC_API_KEY`, `none`, `oauth`, or `unknown` when the CLI leaves it out) on the turn's `agent.run` trace and in the log as `agent.auth`, so the console shows which credential the turn used. No key is recorded. When the key is scoped to the whole organization, the API asks for a workspace, so setup asks for the workspace ID (`wrkspc_…`) and saves it as `options.workspaceId`; send `/cancel` to stop. A rejected key (401), a key without permission to call Claude (403, with the API error), a workspace the key cannot reach (404, asked again), and a temporary failure (network error, 429 or 5xx, with the status) are reported and nothing is saved. Logging in with another method removes `options.workspaceId`.
 
-For manual API-key authentication, configure the key before you start the gateway. The SDK supplies the CLI version, so a `version` field does not pin Claude.
+For manual API-key authentication, configure the key before you start the gateway.
+
+### Claude CLI version
+
+The Claude Code CLI that the gateway's Claude agents and every [runner](../../docs/runners.md) run is set once for the workspace, in the plugin's options:
+
+```json
+{ "plugins": { "agent-claude-sdk": { "cliVersion": "latest" } } }
+```
+
+| Key          | Default  | Description                                                                                                       |
+| ------------ | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `cliVersion` | `latest` | `latest` follows npm's `latest` tag of `@anthropic-ai/claude-code`; an exact version, such as `2.1.352`, pins it. |
+
+The owner can also change it with `system.configure` (`["plugins", "agent-claude-sdk", "cliVersion"]`). An agent entry takes no `version`: the gateway moved any such value here once (the `claude-cli-version` data migration, the default agent's value first) and refuses it since.
+
+How the version is applied:
+
+- In the background, at gateway start, when the setting changes and every six hours, the gateway resolves `latest` on the npm registry and downloads that version's platform package (such as `@anthropic-ai/claude-code-linux-x64`) into `runtime/claude-cli/<version>/` beside the workspace. The tarball is checked against the registry's `sha512` integrity and the binary must report its version before it is used. A turn only reads which version is ready and passes it to the SDK as `pathToClaudeCodeExecutable`: it never contacts npm or waits for a download. A turn that already started keeps its CLI.
+- The cache keeps the version in use and the one before it (about 320 MB each) and removes the others.
+- When a lookup or download fails, the version that already runs stays, with the reason; the CLI the SDK bundles runs only when no version was downloaded yet. The bundled CLI also runs when `latest` resolves to an older version than it, and when `latest` resolves to the bundled version nothing is downloaded. An exact version runs even when it is older than the bundled one, and one already in the cache runs without contacting npm.
+- Each turn's `agent.run` trace records `cliVersion`, the version the CLI reported, and `cliFallback`, the reason when it is not the configured version. Failed checks are logged in full as `claude.cli_resolve_failed`, `claude.cli_install_failed` and `claude.cli_cache_failed`.
+- The gateway sends the version it runs to its runners, and only when that version changes. A container runner builds its image with it and switches once no turn runs; a runner with `backend: host` keeps the `claude` on its host's PATH. See [Runners](../../docs/runners.md).
+- The admin console shows the version each Claude agent runs, with the reason when it is not the configured version or failed to update, on the overview, and each runner's version on the Runners page.
+
+To go back to an earlier version, set `cliVersion` to it; set `latest` again to follow npm.
 
 ## Choosing Claude in a chat
 

@@ -491,6 +491,11 @@ export async function runAgent(
               runAttrs.reasoning = event.reasoning;
             else delete runAttrs.reasoning;
             recorder?.model(event.model, event.reasoning);
+            if (event.cli) {
+              runAttrs.cliVersion = event.cli.version;
+              if (event.cli.fallback) runAttrs.cliFallback = event.cli.fallback;
+              else delete runAttrs.cliFallback;
+            }
             if (event.apiKeySource !== undefined) {
               runAttrs.apiKeySource = event.apiKeySource;
               log({

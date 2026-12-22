@@ -8,6 +8,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
   AgentCliAdditionsRequest,
+  AgentCliInfo,
   AgentCompactRequest,
   AgentCompactResult,
   AgentConnector,
@@ -20,6 +21,8 @@ import type {
   AgentRequest,
   AgentSessionInfo,
   AgentSettings,
+  ClaudeCliService,
+  ClaudeCliState,
   ImageLimits,
   PluginFactoryContext,
 } from '@tsugimori/plugin-sdk';
@@ -30,6 +33,7 @@ import {
   agentWebPolicy,
   chatConfigDirectory,
   chatMemoryDirectory,
+  claudeCliVersionPattern,
   defaultCompactAt,
   definePlugin,
   ensureChatConfigDirectory,
@@ -48,6 +52,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { readClaudeAdditions } from './cli-additions.ts';
+import { anyCliManager, cliManager, cliVersionSetting } from './cli-version.ts';
 import { claudeLoginExpiry, validateClaudeCredential } from './credentials.ts';
 import {
   askThroughHost,
@@ -81,6 +86,8 @@ interface ClaudeDependencies {
 }
 
 interface ClaudeOptions {
+  /** Which Claude CLI turns run; the SDK's bundled one when absent. */
+  cli?: ClaudeCliService;
   compactAt?: number;
   effort?: string;
   home?: string;
@@ -183,6 +190,8 @@ async function* turnPrompt(
 
 class ClaudeTurn {
   readonly gate: SupplementGate;
+  /** The CLI this turn runs, read when its query starts. */
+  cli?: ClaudeCliState;
   #streaming = false;
   #streamText = '';
   #text = '';
@@ -287,6 +296,7 @@ export class ClaudeAgent implements AgentConnector {
   };
   readonly #query?: Query;
   readonly #apiKey?: string;
+  readonly #cli?: ClaudeCliService;
   readonly #compactAt: number;
   readonly #effort?: string;
   readonly #home?: string;
@@ -325,6 +335,7 @@ export class ClaudeAgent implements AgentConnector {
     this.imageLimits = options?.images ?? defaultImageLimits;
     this.#query = query;
     this.#apiKey = apiKey ?? undefined;
+    this.#cli = options?.cli;
     this.#compactAt = options?.compactAt ?? defaultCompactAt;
     this.#effort = options?.effort;
     this.#home = options?.home;
@@ -333,6 +344,18 @@ export class ClaudeAgent implements AgentConnector {
     this.#token = options?.token;
     this.#workspace = options?.workspace;
     this.#workspaceId = options?.workspaceId;
+  }
+
+  cli(): AgentCliInfo | undefined {
+    const state = this.#cli?.current();
+    return (
+      state && {
+        version: state.version,
+        setting: state.setting,
+        bundled: state.bundled,
+        ...(state.fallback && { fallback: state.fallback }),
+      }
+    );
   }
 
   describeDefaults() {
@@ -412,8 +435,14 @@ export class ClaudeAgent implements AgentConnector {
     );
   }
 
-  #baseQueryOptions(model: string, serviceTier?: string): Options {
+  #baseQueryOptions(
+    model: string,
+    serviceTier?: string,
+    cli = this.#cli?.current(),
+  ): Options {
     return {
+      // A downloaded CLI; without one the SDK runs the CLI it bundles.
+      ...(cli?.path && { pathToClaudeCodeExecutable: cli.path }),
       // Pass `default` itself: with no model, a resumed session keeps the
       // model it started on instead of following the CLI's current default.
       model,
@@ -691,8 +720,11 @@ export class ClaudeAgent implements AgentConnector {
           )
         : undefined;
       const gatewayNames = new Set(registered?.names);
+      // Read once: the background check may switch the CLI for later turns.
+      const cli = this.#cli?.current();
+      if (turn) turn.cli = cli;
       const options: Options = {
-        ...this.#baseQueryOptions(request.model, request.serviceTier),
+        ...this.#baseQueryOptions(request.model, request.serviceTier, cli),
         ...(registered && { mcpServers: registered.mcpServers }),
         abortController,
         cwd: workdir,
@@ -1102,6 +1134,13 @@ export class ClaudeAgent implements AgentConnector {
             reasoning: event.effort ?? undefined,
             // Which credential the CLI uses this turn; `unknown` when absent.
             apiKeySource: initApiKeySource(event),
+            ...(turn.cli && {
+              cli: {
+                version: event.claude_code_version || turn.cli.version,
+                setting: turn.cli.setting,
+                ...(turn.cli.fallback && { fallback: turn.cli.fallback }),
+              },
+            }),
           };
         }
       } else if (
@@ -1279,9 +1318,34 @@ function compactionDetails(
   };
 }
 
+/** Applies `cliVersion` and starts the background checks. */
+function configureCli(ctx: {
+  logError(event: string, error: unknown): void;
+  options: Readonly<Record<string, unknown>>;
+  workspace: string;
+}) {
+  cliManager(ctx.workspace, ctx.logError).configure(
+    cliVersionSetting(ctx.options),
+  );
+}
+
 export default definePlugin({
   name: 'agent-claude-sdk',
-  checks: claudeChecks,
+  // Agent checks only: the `claude.cli` service makes the gateway also check
+  // the plugin itself, where there is no agent login to check.
+  checks: (ctx) => (ctx.entry.kind === 'claude-sdk' ? claudeChecks(ctx) : []),
+  configSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      cliVersion: { type: 'string', pattern: claudeCliVersionPattern.source },
+    },
+  },
+  hooks: {
+    'config.applied': { mode: 'async', run: configureCli },
+    'gateway.stopping': { mode: 'async', run: () => anyCliManager()?.stop() },
+  },
+  workspaceServices: { 'claude.cli': () => anyCliManager() },
   credentialNames: ({ options }) => {
     const { apiKeyEnv, tokenEnv } = options ?? {};
     return apiKeyEnv === undefined && tokenEnv === undefined
@@ -1300,6 +1364,7 @@ export default definePlugin({
         return new ClaudeAgent({}, config.id, auth.apiKey ?? null, {
           ...auth,
           compactAt: config.compactAt,
+          cli: cliManager(ctx.workspace, ctx.logError),
           images: imageLimits(defaultImageLimits, config.options),
           logError: ctx.logError,
           model: typeof config.model === 'string' ? config.model : undefined,

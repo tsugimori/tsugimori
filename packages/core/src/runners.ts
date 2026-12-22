@@ -44,6 +44,7 @@ export { runnerCleanupCommands } from './runner-protocol.ts';
 import {
   minRunnerProtocol,
   parseFrame,
+  runnerClaudeCliProtocol,
   runnerCloseCodes,
   runnerFrameBytes,
   runnerGhProtocol,
@@ -133,6 +134,8 @@ interface Pending {
 interface Connection {
   capabilities?: RunnerCapabilities;
   capacity?: Extract<RunnerMessage, { type: 'capacity' }>;
+  /** The Claude CLI version last sent (`welcome.claudeCli`, `claude.cli`). */
+  claudeCli?: string;
   /** Slots handed out since the last `capacity` message. */
   dispatched: number;
   lastPong: number;
@@ -175,6 +178,11 @@ export interface RunnerNotices {
 interface Dependencies {
   /** Shows a running job's new activity in its chat. */
   activity?(job: JobRecord): void;
+  /**
+   * The exact Claude CLI version the gateway's Claude agents run, which
+   * runners follow; undefined without the Claude agent plugin.
+   */
+  claudeCli?(): string | undefined;
   /**
    * A note for a job's result before it is stored and its chat woken, such
    * as that the gateway continues the job once `gh` is logged in
@@ -640,6 +648,34 @@ export class RunnerHub {
       this.#deps.store.saveRunner({ ...runner, lastSeenAt: this.#now() });
   }
 
+  /** The Claude CLI version last sent to a connected runner. */
+  claudeCliSent(runnerId: string) {
+    return this.#connections.get(runnerId)?.claudeCli;
+  }
+
+  /**
+   * Sends the gateway's Claude CLI version to each connected runner that
+   * follows it and has not been sent this version yet.
+   */
+  claudeCliChanged() {
+    const version = this.#deps.claudeCli?.();
+    if (!version) return;
+    for (const connection of this.#connections.values()) {
+      if (
+        !connection.ready ||
+        (connection.protocol ?? 0) < runnerClaudeCliProtocol ||
+        connection.claudeCli === version
+      )
+        continue;
+      if (this.#send(connection, { type: 'claude.cli', version })) {
+        connection.claudeCli = version;
+        this.#log('info', 'runner.claude_cli_sent', {
+          attrs: { runnerId: connection.runnerId, version },
+        });
+      }
+    }
+  }
+
   #send(connection: Connection, message: GatewayMessage) {
     if (connection.socket.readyState !== WebSocket.OPEN) return false;
     connection.socket.send(JSON.stringify(message));
@@ -900,8 +936,11 @@ export class RunnerHub {
       });
     }
     const ghTokens = await this.#keptGhTokens(runner.id, hello.protocol, keep);
+    const claudeCli = this.#deps.claudeCli?.();
+    connection.claudeCli = claudeCli;
     this.#send(connection, {
       type: 'welcome',
+      ...(claudeCli && { claudeCli }),
       ...(ghTokens.length && { ghTokens }),
       protocol: runnerProtocol,
       minProtocol: minRunnerProtocol,

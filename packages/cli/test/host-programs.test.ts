@@ -42,6 +42,11 @@ const dynamicCalls: Record<string, { programs?: string[]; reason: string }> = {
   'packages/cli/src/setup.ts: command': {
     reason: 'runs the install commands that the planner and plugins build',
   },
+  'packages/plugin-sdk/src/claude-cli.ts: command': {
+    programs: ['tar'],
+    reason:
+      'unpacks a downloaded Claude CLI package, then runs that binary for its version',
+  },
   'packages/core/src/checks.ts: command': {
     reason: 'commandWorks wrapper; its callers pass literal programs',
   },

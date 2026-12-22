@@ -144,15 +144,15 @@ Platform entries:
 
 Agent entries:
 
-| Field         | Default          | Description                                                                                          |
-| ------------- | ---------------- | ---------------------------------------------------------------------------------------------------- |
-| `model`       | provider default | Default model for this agent.                                                                        |
-| `thinking`    | provider default | Default reasoning effort.                                                                            |
-| `serviceTier` | provider default | Default speed tier (what `/fast` changes per chat).                                                  |
-| `compactAt`   | `250000`         | Token count at which the agent compacts its session.                                                 |
-| `version`     | none             | Managed release version, such as `1.2.3`. The Codex plugin runs the managed binary for this version. |
-| `web`         | `agentWeb`       | Per-agent override of `search` and `fetch`. See [Web tools](web-tools.md).                           |
-| `options`     | none             | Codex accepts `asyncCompaction` (default `true`), `command`, and `codexHome`.                        |
+| Field         | Default          | Description                                                                                                                                                                                              |
+| ------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`       | provider default | Default model for this agent.                                                                                                                                                                            |
+| `thinking`    | provider default | Default reasoning effort.                                                                                                                                                                                |
+| `serviceTier` | provider default | Default speed tier (what `/fast` changes per chat).                                                                                                                                                      |
+| `compactAt`   | `250000`         | Token count at which the agent compacts its session.                                                                                                                                                     |
+| `version`     | none             | Codex only: managed release version, such as `1.2.3`; the Codex plugin runs the managed binary for this version. Claude agents refuse it: their CLI version is `plugins["agent-claude-sdk"].cliVersion`. |
+| `web`         | `agentWeb`       | Per-agent override of `search` and `fetch`. See [Web tools](web-tools.md).                                                                                                                               |
+| `options`     | none             | Codex accepts `asyncCompaction` (default `true`), `command`, and `codexHome`.                                                                                                                            |
 
 See [Codex](../plugins/agent-codex/README.md) and [Claude Agent SDK](../plugins/agent-claude-sdk/README.md) for kind-specific settings and [compaction](../plugins/agent-codex/README.md#compaction).
 
@@ -336,8 +336,9 @@ Settings available to `system.configure`:
 | `preview`         | `preview.maxTtlMinutes`                                                                                                             |
 | `records`         | `records.maxBytes`                                                                                                                  |
 | `update`          | `update.checkMinutes`                                                                                                               |
+| `plugins`         | `plugins.agent-claude-sdk.cliVersion` ([Claude CLI version](../plugins/agent-claude-sdk/README.md#claude-cli-version))              |
 | `replyReview`     | the whole block, `agent`, `model`, `ticket`, `weeklyBudgetUsd`                                                                      |
-| `agents.<id>`     | `model`, `thinking`, `serviceTier`, `compactAt`, `enabled`, `version`                                                               |
+| `agents.<id>`     | `model`, `thinking`, `serviceTier`, `compactAt`, `enabled`, `version` (Codex only)                                                  |
 | `platforms.<id>`  | `richMessages` (Telegram only)                                                                                                      |
 
 How a request works:
