@@ -1,11 +1,16 @@
 /**
  * The runner image. Kept in code so the build ships it with the runner and
- * the image tag changes exactly when this text, a pinned version or the
- * runner's tool choice changes.
+ * the image tag changes exactly when this text, a pinned version, the Claude
+ * CLI version or the runner's tool choice changes.
  */
 import type { RunnerTool } from '@tsugimori/core/runner-protocol';
 
-/** Same Claude Code version as the gateway's Agent SDK (`claudeCodeVersion`). */
+/**
+ * The Claude Code version jobs run until the gateway first sends its own
+ * (`welcome.claudeCli`, `claude.cli`): the one the gateway's Agent SDK
+ * bundles (`claudeCodeVersion`). Only a fallback; the runner follows the
+ * gateway's version from then on.
+ */
 export const claudeCodeVersion = '2.1.354';
 
 /**
@@ -54,7 +59,11 @@ function installTool(tool: RunnerTool) {
   ].join(' \\\n && ');
 }
 
-export function containerfile(tools: readonly RunnerTool[]) {
+/** The image with `tools` and Claude Code `claudeVersion`, an exact version. */
+export function containerfile(
+  tools: readonly RunnerTool[],
+  claudeVersion: string,
+) {
   const install = tools.length
     ? `RUN set -eu; arch=$(dpkg --print-architecture) \\
  && ${tools.map(installTool).join(' \\\n && ')}
@@ -72,7 +81,7 @@ RUN if [ -n "$HTTPS_PROXY$https_proxy" ]; then \\
       python3 ripgrep sqlite3 systemd tini \\
  && rm -rf /var/lib/apt/lists/* \\
  && corepack enable \\
- && npm install -g @anthropic-ai/claude-code@${claudeCodeVersion} \\
+ && npm install -g @anthropic-ai/claude-code@${claudeVersion} \\
  && npm cache clean --force
 ${install}ENV DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
 WORKDIR /root

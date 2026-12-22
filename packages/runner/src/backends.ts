@@ -11,8 +11,8 @@ import { join, resolve } from 'node:path';
 
 import type { RunnerConfig, RunnerPaths } from './config.ts';
 
-import { containerfile } from './image.ts';
-import { logLine } from './redact.ts';
+import { claudeCodeVersion, containerfile } from './image.ts';
+import { errorDetail, logLine } from './redact.ts';
 
 export interface CommandResult {
   code: number;
@@ -122,6 +122,11 @@ export interface Backend {
   /** Starts a shell script that outlives the runner process. */
   execDetached(script: string, options?: ExecOptions): Promise<void>;
   /**
+   * The image of the Claude CLI version jobs should run
+   * (`BackendSetup.claudeVersion`); container backends only.
+   */
+  readonly image?: RunnerImage;
+  /**
    * Starts a shell script with open pipes, for a dialogue such as a login
    * that waits for a pasted code.
    */
@@ -149,7 +154,34 @@ export interface Backend {
   stop(): Promise<void>;
 }
 
+/**
+ * A container backend's image for the Claude CLI version it follows. The
+ * image is built in the background while jobs keep running on the old one;
+ * `ensure` switches the container once no turn runs in it.
+ */
+export interface RunnerImage {
+  /** Why jobs cannot run the wanted version: its image build failed. */
+  error(): string | undefined;
+  /**
+   * Starts building the wanted image in the background unless it exists, is
+   * being built, or failed since the last `retry`.
+   */
+  prepare(): Promise<void>;
+  /** Lets `prepare` and `ensure` build a version whose build failed again. */
+  retry(): void;
+  /**
+   * Whether the container runs an older image than the wanted one, which is
+   * built: `ensure` switches it once no turn runs.
+   */
+  switchPending(): boolean;
+}
+
 export interface BackendSetup {
+  /**
+   * The exact Claude CLI version the image installs: the last one the
+   * gateway sent; `claudeCodeVersion` until it sent one.
+   */
+  claudeVersion?(): string | undefined;
   /**
    * Mounted read-only at its own path so jobs reach the runner's helpers
    * (`job-mcp`, `connect-proxy`): an installation's `app/slots`, which holds
@@ -158,6 +190,8 @@ export interface BackendSetup {
    */
   codeMount: string;
   config: RunnerConfig;
+  /** Called when a background image build ended, built or failed. */
+  onImage?(): void;
   paths: RunnerPaths;
   /**
    * Whether a job's turn runs in the shared container. While one does, a
@@ -212,12 +246,118 @@ export async function createMountSources(
   }
 }
 
-/** Changes with the image text, so a new tool choice builds a new image. */
-export function imageTag(tools: readonly RunnerTool[]) {
+/**
+ * Changes with the image text, so a new tool choice or Claude CLI version
+ * builds a new image.
+ */
+export function imageTag(tools: readonly RunnerTool[], claudeVersion: string) {
   return `tsugimori-runner:${createHash('sha256')
-    .update(containerfile(tools))
+    .update(containerfile(tools, claudeVersion))
     .digest('hex')
     .slice(0, 12)}`;
+}
+
+/** Characters of a failed build's error in `cliError`; the log has it all. */
+const imageErrorChars = 1_000;
+
+/**
+ * The image builds of one runner, shared by its container and the containers
+ * of its isolated jobs, so each image is built once and a failed build is not
+ * repeated on every use.
+ */
+class ImageBuilds {
+  readonly #kind: 'docker' | 'podman';
+  readonly #builds = new Map<string, Promise<void>>();
+  readonly #failed = new Map<string, string>();
+  readonly #settled: () => void;
+  /** The image the runner's newest container was started on. */
+  current?: string;
+
+  constructor(kind: 'docker' | 'podman', settled: () => void) {
+    this.#kind = kind;
+    this.#settled = settled;
+  }
+
+  async exists(tag: string) {
+    return (await run(this.#kind, ['image', 'inspect', tag])).code === 0;
+  }
+
+  building(tag: string) {
+    return this.#builds.has(tag);
+  }
+
+  failed(tag: string) {
+    return this.#failed.get(tag);
+  }
+
+  retry() {
+    this.#failed.clear();
+  }
+
+  /** Builds `tag` once, however many callers wait for it. */
+  build(tag: string, text: string, version: string) {
+    let build = this.#builds.get(tag);
+    if (!build) {
+      build = this.#build(tag, text)
+        .then(
+          () => {
+            this.#failed.delete(tag);
+          },
+          (error: unknown) => {
+            logLine((line) => line, 'error', 'runner.image_build_failed', {
+              tag,
+              claudeVersion: version,
+              detail: errorDetail(error),
+            });
+            const message =
+              error instanceof Error ? error.message : String(error);
+            this.#failed.set(
+              tag,
+              `The runner image with Claude CLI ${version} failed to build: ${message.slice(0, imageErrorChars)}`,
+            );
+            throw error;
+          },
+        )
+        .finally(() => {
+          this.#builds.delete(tag);
+        });
+      this.#builds.set(tag, build);
+    }
+    return build;
+  }
+
+  /** Builds `tag` in the background unless it is built, building or failed. */
+  async prepare(tag: string, text: string, version: string) {
+    if (this.#failed.has(tag) || this.#builds.has(tag)) return;
+    if (await this.exists(tag)) return;
+    if (this.#builds.has(tag)) return;
+    void this.build(tag, text, version).then(this.#settled, this.#settled);
+  }
+
+  async #build(tag: string, text: string) {
+    const context = await mkdtemp(join(tmpdir(), 'tsugimori-runner-image-'));
+    try {
+      // A file, not `-f -`: the engine opens /dev/stdin, which fails on the socket Node gives a child's stdin.
+      const file = join(context, 'Containerfile');
+      await writeFile(file, text);
+      const result = await run(
+        this.#kind,
+        ['build', '-t', tag, '-f', file, context],
+        {
+          timeoutMs: 60 * 60_000,
+        },
+      );
+      if (result.code !== 0) {
+        const tail = (result.stdout + result.stderr).slice(-8192);
+        throw new CommandError(`${this.#kind} build`, {
+          ...result,
+          stderr: tail,
+        });
+      }
+    } finally {
+      await rm(context, { recursive: true, force: true });
+    }
+  }
 }
 
 class HostBackend implements Backend {
@@ -274,9 +414,13 @@ class ContainerBackend implements Backend {
   readonly #name: string;
   readonly #ephemeral: boolean;
   readonly #turnRunning: () => boolean;
+  readonly #images: ImageBuilds;
   #ready?: Promise<void>;
   /** The spec the running container was kept on, logged once per spec. */
   #kept?: string;
+  /** The image the container runs, as the last `ensure` left it. */
+  #runs?: string;
+  readonly image: RunnerImage;
 
   constructor(
     kind: 'docker' | 'podman',
@@ -284,12 +428,60 @@ class ContainerBackend implements Backend {
     name = `tsugimori-runner-${setup.config.gateway.runnerId}`,
     ephemeral = false,
     turnRunning = () => setup.turnRunning?.() ?? false,
+    images = new ImageBuilds(kind, () => setup.onImage?.()),
   ) {
     this.kind = kind;
     this.#setup = setup;
     this.#name = name;
     this.#ephemeral = ephemeral;
     this.#turnRunning = turnRunning;
+    this.#images = images;
+    this.image = {
+      error: () => this.#images.failed(this.#wanted().tag),
+      prepare: () => {
+        const { tag, text, version } = this.#wanted();
+        return this.#images.prepare(tag, text, version);
+      },
+      retry: () => this.#images.retry(),
+      switchPending: () => {
+        const { tag } = this.#wanted();
+        return (
+          this.#runs !== undefined &&
+          this.#runs !== tag &&
+          !this.#images.building(tag) &&
+          !this.#images.failed(tag)
+        );
+      },
+    };
+  }
+
+  /** The image of the Claude CLI version the runner follows. */
+  #wanted() {
+    const { tools } = this.#setup.config;
+    const version = this.#setup.claudeVersion?.() ?? claudeCodeVersion;
+    return {
+      tag: imageTag(tools, version),
+      text: containerfile(tools, version),
+      version,
+    };
+  }
+
+  /**
+   * The image to start or keep the container on: the wanted one once it is
+   * built. Until then, or when its build failed, the container keeps the
+   * image it has (`current` for a new job container) while the build runs in
+   * the background; only without any image does `ensure` wait for the build.
+   */
+  async #image(container: string | undefined) {
+    const { tag, text, version } = this.#wanted();
+    if (await this.#images.exists(tag)) return tag;
+    const fallback = container ?? this.#images.current;
+    if (fallback && fallback !== tag) {
+      await this.#images.prepare(tag, text, version);
+      return fallback;
+    }
+    await this.#images.build(tag, text, version);
+    return tag;
   }
 
   #mounts() {
@@ -346,32 +538,6 @@ class ContainerBackend implements Backend {
     return runChecked(this.kind, args, options);
   }
 
-  async #buildImage(tag: string) {
-    if ((await run(this.kind, ['image', 'inspect', tag])).code === 0) return;
-    const context = await mkdtemp(join(tmpdir(), 'tsugimori-runner-image-'));
-    try {
-      // A file, not `-f -`: the engine opens /dev/stdin, which fails on the socket Node gives a child's stdin.
-      const file = join(context, 'Containerfile');
-      await writeFile(file, containerfile(this.#setup.config.tools));
-      const result = await run(
-        this.kind,
-        ['build', '-t', tag, '-f', file, context],
-        {
-          timeoutMs: 60 * 60_000,
-        },
-      );
-      if (result.code !== 0) {
-        const tail = (result.stdout + result.stderr).slice(-8192);
-        throw new CommandError(`${this.kind} build`, {
-          ...result,
-          stderr: tail,
-        });
-      }
-    } finally {
-      await rm(context, { recursive: true, force: true });
-    }
-  }
-
   ensure() {
     this.#ready ??= this.#ensure().finally(() => {
       this.#ready = undefined;
@@ -380,23 +546,25 @@ class ContainerBackend implements Backend {
   }
 
   async #ensure() {
-    const tag = imageTag(this.#setup.config.tools);
-    await this.#buildImage(tag);
-    const mounts = this.#mounts();
-    // A container is recreated when its image or its mounts change.
-    const spec = `${tag}@${createHash('sha256')
-      .update(JSON.stringify(mounts))
-      .digest('hex')
-      .slice(0, 12)}`;
     const inspect = await run(this.kind, [
       'inspect',
       '--format',
       '{{index .Config.Labels "tsugimori.image"}} {{.State.Running}}',
       this.#name,
     ]);
+    const [image, running] =
+      inspect.code === 0 ? inspect.stdout.trim().split(' ') : [];
+    const tag = await this.#image(image?.split('@')[0] || undefined);
+    const mounts = this.#mounts();
+    // A container is recreated when its image or its mounts change.
+    const spec = `${tag}@${createHash('sha256')
+      .update(JSON.stringify(mounts))
+      .digest('hex')
+      .slice(0, 12)}`;
     if (inspect.code === 0) {
-      const [image, running] = inspect.stdout.trim().split(' ');
       if (image === spec) {
+        this.#runs = tag;
+        this.#images.current = tag;
         if (running === 'true') return;
         await createMountSources(this.#setup.config, this.#setup.paths);
         await this.#engine(['start', this.#name]);
@@ -415,6 +583,7 @@ class ContainerBackend implements Backend {
             next: spec,
           });
         this.#kept = spec;
+        this.#runs = image?.split('@')[0];
         return;
       }
       // Recreate. The home volume survives.
@@ -447,6 +616,8 @@ class ContainerBackend implements Backend {
       'sleep',
       'infinity',
     ]);
+    this.#runs = tag;
+    this.#images.current = tag;
   }
 
   #execArgs(script: string, detached: boolean, { cwd, env }: ExecOptions) {
@@ -515,6 +686,7 @@ class ContainerBackend implements Backend {
       `${this.#name}-${jobId.slice(0, 8)}`,
       true,
       turnRunning,
+      this.#images,
     );
     await backend.ensure();
     return Object.assign(backend, {
@@ -526,6 +698,8 @@ class ContainerBackend implements Backend {
 
   async stop() {
     await run(this.kind, ['stop', '-t', '5', this.#name]);
+    // A stopped container switches images when it is next used.
+    this.#runs = undefined;
   }
 }
 

@@ -995,8 +995,8 @@ test('a tool counts as logged in by the exit code of its auth status, output dis
 });
 
 test('the image installs the chosen tools at pinned, checksum-verified versions', () => {
-  assert.doesNotMatch(containerfile([]), /cli\/cli|glab/);
-  const both = containerfile(['gh', 'glab']);
+  assert.doesNotMatch(containerfile([], claudeCodeVersion), /cli\/cli|glab/);
+  const both = containerfile(['gh', 'glab'], claudeCodeVersion);
   for (const tool of ['gh', 'glab'] as const) {
     assert.ok(both.includes(`_${toolReleases[tool].version}_linux_`), tool);
     assert.ok(both.includes(`/usr/local/bin/${tool}`), tool);
@@ -1004,13 +1004,22 @@ test('the image installs the chosen tools at pinned, checksum-verified versions'
   assert.match(both, /sha256sum -c sum/);
   assert.match(both, /dpkg --print-architecture/);
   // A changed choice is a new image tag, so the container is recreated.
-  assert.notEqual(imageTag([]), imageTag(['gh']));
-  assert.notEqual(imageTag(['gh']), imageTag(['gh', 'glab']));
-  assert.equal(imageTag(['gh']), imageTag(['gh']));
+  assert.notEqual(
+    imageTag([], claudeCodeVersion),
+    imageTag(['gh'], claudeCodeVersion),
+  );
+  assert.notEqual(
+    imageTag(['gh'], claudeCodeVersion),
+    imageTag(['gh', 'glab'], claudeCodeVersion),
+  );
+  assert.equal(
+    imageTag(['gh'], claudeCodeVersion),
+    imageTag(['gh'], claudeCodeVersion),
+  );
 });
 
 test('the container runs under an init that reaps orphaned processes', async (t) => {
-  const image = containerfile([]);
+  const image = containerfile([], claudeCodeVersion);
   assert.match(image, /--no-install-recommends[^]* tini /);
   assert.match(image, /^ENTRYPOINT \["\/usr\/bin\/tini", "--"\]$/m);
   // A fake podman: images exist, the container does not, `run` is recorded.
@@ -1051,7 +1060,11 @@ test('the container runs under an init that reaps orphaned processes', async (t)
     !args.some((arg) => arg.startsWith('--entrypoint')),
     args.join(' '),
   );
-  assert.deepEqual(args.slice(-3), [imageTag([]), 'sleep', 'infinity']);
+  assert.deepEqual(args.slice(-3), [
+    imageTag([], claudeCodeVersion),
+    'sleep',
+    'infinity',
+  ]);
 });
 
 test('known hosts keep GitHub pinned and record other hosts on first use', async () => {
@@ -1477,7 +1490,7 @@ test('an update that switches slots keeps the container: its mounts stay the sam
     codeMount: await codeMount(code('b')),
     turnRunning: () => false,
   }).ensure();
-  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  assert.deepEqual(await engineCalls(root), ['inspect', 'image']);
   // A checkout that is no installation mounts its own code directory.
   assert.equal(await codeMount(root), root);
 });
@@ -1501,16 +1514,16 @@ test('a new image waits to recreate the container until no turn runs in it', asy
   });
   await writeFile(join(root, 'calls'), '');
   await backend.ensure();
-  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  assert.deepEqual(await engineCalls(root), ['inspect', 'image']);
   // An isolated job's container asks its own job.
   await writeFile(join(root, 'calls'), '');
   await backend.isolate('job-1234-isolated', () => true);
-  assert.deepEqual(await engineCalls(root), ['image', 'inspect']);
+  assert.deepEqual(await engineCalls(root), ['inspect', 'image']);
   // Once no turn runs, the next use recreates it on the new image.
   turns = false;
   await writeFile(join(root, 'calls'), '');
   await backend.ensure();
-  assert.deepEqual(await engineCalls(root), ['image', 'inspect', 'rm', 'run']);
+  assert.deepEqual(await engineCalls(root), ['inspect', 'image', 'rm', 'run']);
   assert.equal(await containerLabel(root), label);
   // New mounts recreate it at once, also while a turn runs.
   turns = true;
@@ -1520,7 +1533,7 @@ test('a new image waits to recreate the container until no turn runs in it', asy
   );
   await writeFile(join(root, 'calls'), '');
   await backend.ensure();
-  assert.deepEqual(await engineCalls(root), ['image', 'inspect', 'rm', 'run']);
+  assert.deepEqual(await engineCalls(root), ['inspect', 'image', 'rm', 'run']);
 });
 
 test('existing mount sources keep their mode, owner and content', async (t) => {
@@ -1568,7 +1581,7 @@ test('a running container with the same mounts is neither recreated nor restarte
     .trimEnd()
     .split('\n')
     .map((line) => line.split(' ')[0]);
-  assert.deepEqual(calls, ['image', 'inspect']);
+  assert.deepEqual(calls, ['inspect', 'image']);
   // A stopped one is started again once its sources exist.
   await writeFile(join(root, 'inspect'), `${label} false\n`);
   await writeFile(join(root, 'calls'), '');
@@ -1578,7 +1591,7 @@ test('a running container with the same mounts is neither recreated nor restarte
     .trimEnd()
     .split('\n')
     .map((line) => line.split(' ')[0]);
-  assert.deepEqual(restarted, ['image', 'inspect', 'start']);
+  assert.deepEqual(restarted, ['inspect', 'image', 'start']);
   assert.ok((await stat(join(root, 'runner', 'jobs'))).isDirectory());
   assert.equal(await readFile(join(root, 'missing'), 'utf8'), '');
 });
@@ -1651,7 +1664,7 @@ test('the image installs the Claude Code version the gateway Agent SDK bundles',
   ) as { claudeCodeVersion: string };
   assert.equal(claudeCodeVersion, sdk.claudeCodeVersion);
   assert.match(
-    containerfile([]),
+    containerfile([], claudeCodeVersion),
     new RegExp(
       `@anthropic-ai/claude-code@${claudeCodeVersion.replaceAll('.', '\\.')} `,
     ),

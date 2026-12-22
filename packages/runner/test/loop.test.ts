@@ -19,6 +19,7 @@ import { after, before, test } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import type { Backend } from '../src/backends.ts';
+import type { ClaudeCliFollower } from '../src/claude-version.ts';
 import type { RunnerConfig } from '../src/config.ts';
 
 import { createBackend } from '../src/backends.ts';
@@ -1883,6 +1884,91 @@ test('welcome.ghTokens gives a kept job its ghToken again after a restart', asyn
     ) as { ghToken?: string };
     assert.equal(call.ghToken, token);
     assert.equal(redactor.redact(token), '[REDACTED]');
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a host runner ignores the gateway’s Claude CLI version: nothing is downloaded or stored and jobs run claude from the PATH', async () => {
+  const gw = await gateway();
+  const fixture = await runnerFixture();
+  const { loop } = await loopFixture(gw.url, {}, fixture);
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send({ ...welcome(), claudeCli: '9.9.10' } as GatewayMessage);
+    await until(() => gw.received.some((m) => m.type === 'capacity'));
+    gw.send({ type: 'claude.cli', version: '9.9.11' });
+    gw.send(dispatch(fixture.repo, id('host-cli'), 'Add the feature'));
+    await until(() => jobEvent(gw.received, id('host-cli'), 'job.result'));
+    const calls = (
+      await readFile(
+        join(fixture.paths.jobs, id('host-cli'), 'calls.jsonl'),
+        'utf8',
+      )
+    )
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { args: string[] });
+    // The fake `claude` on the PATH ran the turn.
+    assert.ok(calls.length > 0);
+    await assert.rejects(readFile(fixture.paths.claudeCliVersion), {
+      code: 'ENOENT',
+    });
+    await assert.rejects(readFile(join(fixture.paths.root, 'claude-cli')), {
+      code: 'ENOENT',
+    });
+    assert.equal(gw.received.filter((m) => m.type === 'agents').length, 0);
+    assert.ok(
+      !gw.received.some(
+        (m) => m.type === 'log' && m.event === 'unknown_message',
+      ),
+    );
+  } finally {
+    loop.stop();
+    await exit;
+    gw.close();
+  }
+});
+
+test('a container runner follows welcome.claudeCli and claude.cli, settles at each poll and reports cliError', async () => {
+  const gw = await gateway();
+  const followed: string[] = [];
+  let error: string | undefined;
+  let settles = 0;
+  let changed = () => {};
+  const claudeCli: ClaudeCliFollower = {
+    error: () => error,
+    follow: async (version) => {
+      followed.push(version);
+    },
+    onChange: (listener) => (changed = listener),
+    settle: async () => {
+      settles += 1;
+    },
+  };
+  const { loop } = await loopFixture(gw.url, { claudeCli });
+  const exit = loop.run(() => {}, 'cleanup');
+  try {
+    await until(() => gw.sockets.length === 1);
+    gw.send({ ...welcome(), claudeCli: '9.9.10' } as GatewayMessage);
+    await until(() => followed.length === 1);
+    gw.send({ type: 'claude.cli', version: '9.9.11' });
+    await until(() => followed.length === 2);
+    assert.deepEqual(followed, ['9.9.10', '9.9.11']);
+    await until(() => settles > 1);
+    // A failed build is reported with the agent.
+    error = 'The runner image with Claude CLI 9.9.11 failed to build: 404';
+    changed();
+    await until(() =>
+      gw.received.some(
+        (m) =>
+          m.type === 'agents' &&
+          m.agents.some((agent) => agent.cliError === error),
+      ),
+    );
   } finally {
     loop.stop();
     await exit;

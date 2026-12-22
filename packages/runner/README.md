@@ -96,8 +96,8 @@ when listed; there is no silent fallback.
   `chown` inside the container before its own git steps and cleanup and hands them back to the runner user.
 
 One long-lived container `tsugimori-runner-<id>` serves all jobs and stops after 30 minutes without a job; its
-writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with Claude
-Code pinned to the gateway's Agent SDK version, `DISABLE_AUTOUPDATER=1` and `IS_SANDBOX=1` (Claude Code refuses
+writable layer keeps `apt` installs. The image `tsugimori-runner:<hash>` is built from `node:24-trixie` with the
+Claude Code version the gateway sent (see [Claude CLI version](#claude-cli-version)), `DISABLE_AUTOUPDATER=1` and `IS_SANDBOX=1` (Claude Code refuses
 `--dangerously-skip-permissions` as root outside a sandbox). Its entrypoint `tini` is PID 1: it runs
 `sleep infinity`, reaps orphaned processes, such as a cancelled job's, and passes stop signals on. The `gh` and `glab` releases chosen in `tools` are
 pinned in `src/image.ts`; the build downloads each archive with its release's published checksum list and stops when
@@ -105,6 +105,24 @@ the SHA-256 does not match. The hash covers the image text, so a new pin or tool
 recreates the container, but only once no job's turn runs in it, because recreating it would end the turn: until
 then new jobs run in the container on the old image, and the runner logs `runner.container_kept` once. Jobs with
 `isolated: true` get a fresh container that is removed afterwards; it waits for its own job's turn the same way.
+
+### Claude CLI version
+
+A container runner's image installs the exact Claude Code version the gateway runs. The gateway sends it in
+`welcome.claudeCli` and, when it changes, in `claude.cli`; the runner stores the last one in `claude-cli.json` in its
+directory, so a restart keeps it before the gateway sends it again. Until a gateway sent one, the image installs
+`claudeCodeVersion` from `src/image.ts`, the version the gateway's Agent SDK bundles. A version whose image exists,
+such as the same one again with each reconnect, builds nothing.
+
+A new version's image is built in the background at once, while jobs keep running on the old image, and the container
+is recreated as soon as no turn runs in it (checked at each job poll), as for any new image, so a running turn is never
+interrupted. Jobs with `isolated: true` start on the newest image that is built. When the build fails, jobs keep the
+previous image, the runner logs `runner.image_build_failed` with the full error, reports the reason as the agent's
+`cliError`, and builds again at the next new version and at the hourly agent check. After a switch it reports the agent
+again, with the new `version`.
+
+The `host` backend does not follow the gateway's version: its jobs run `claude` from the `PATH`, and the runner
+reports the version that one prints.
 
 Mounts: the home volume `tsugimori-runner-<id>-home` at `/root`; `work/`, `jobs/` and the runner code at their host
 paths (git worktrees record absolute paths), for an installation its `app/slots`, read-only; `ssh/` (the work key) read-only, so the lead can fetch and push;

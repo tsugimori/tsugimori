@@ -39,6 +39,7 @@ import {
   gatewayClaudeHomes,
   jobClaudeLogin,
 } from './claude-auth.ts';
+import { ContainerClaudeCli, readClaudeCliVersion } from './claude-version.ts';
 import { readHostIdentity } from './commit-identity.ts';
 import {
   defaultRunnerDir,
@@ -582,16 +583,23 @@ async function pair(
   }
 }
 
+/**
+ * The backend's setup. A container's image installs the Claude CLI version
+ * the gateway last sent, stored across restarts, unless `extra` follows it
+ * live.
+ */
 async function backendSetup(
   config: RunnerConfig,
   paths: RunnerPaths,
-  turnRunning?: () => boolean,
+  extra: Pick<BackendSetup, 'claudeVersion' | 'onImage' | 'turnRunning'> = {},
 ): Promise<BackendSetup> {
+  const stored = await readClaudeCliVersion(paths);
   return {
     config,
     paths,
     codeMount: await codeMount(here),
-    ...(turnRunning && { turnRunning }),
+    claudeVersion: () => stored,
+    ...extra,
   };
 }
 
@@ -669,10 +677,42 @@ async function runLoop(
     return 1;
   }
   await createMountSources(config, paths);
+  // A container runner follows the gateway's Claude CLI version, starting
+  // from the one it last sent; a host runner runs `claude` from the PATH.
+  const claudeCli =
+    chosen.kind === 'host'
+      ? undefined
+      : new ContainerClaudeCli({
+          paths,
+          log: (level, event, fields) =>
+            logLine(redactor.redact, level, event, fields),
+          backend: () => backend,
+          turnRunning: () => loop.turnRunning(),
+          ...(await readClaudeCliVersion(paths).then(
+            (stored) => (stored ? { stored } : {}),
+            (error: unknown) => {
+              logLine(
+                redactor.redact,
+                'error',
+                'runner.claude_cli_unreadable',
+                {
+                  detail: errorDetail(error),
+                },
+              );
+              return {};
+            },
+          )),
+        });
   const backend = createBackend(
     chosen.kind,
     // The loop is created below; the container asks it only later.
-    await backendSetup(config, paths, () => loop.turnRunning()),
+    await backendSetup(config, paths, {
+      turnRunning: () => loop.turnRunning(),
+      ...(claudeCli && {
+        claudeVersion: () => claudeCli.wanted,
+        onImage: () => claudeCli.imageSettled(),
+      }),
+    }),
   );
   const shared = Boolean(config.local);
   const claudeConfigDir = config.local
@@ -783,6 +823,7 @@ async function runLoop(
     backend,
     backendErrors: chosen.failures,
     agentStatus,
+    ...(claudeCli && { claudeCli }),
     onUpdate: (update) => updater.update(update),
     onWelcome: () => updater.welcomed(),
     jobEnv,
