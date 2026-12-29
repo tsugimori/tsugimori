@@ -68,6 +68,8 @@ The refresh credential lives at `data/adapters/<id>/home/refresh-token.json` in 
 | Typing    | Sends a Teams typing control every four seconds during a reply.                                                                                                                                                               |
 | Presence  | Publishes Available while connected, refreshes activity every 60 seconds, and republishes on reconnect. Graceful shutdown removes this instance's endpoint. Other signed-in clients can affect the account's combined status. |
 
+In Markdown messages, a blank line and the start of a title become one empty paragraph, however many blank lines the source has. A title is a heading or a paragraph that is one bold line. Lists become `<ul>` and `<ol>` with their nesting and written numbers, and table rows become bullet lists. An empty line (`<br>&nbsp;`) separates list items, because Microsoft documents `<br>` for chat messages but no margin styles. Text read back from Teams keeps the bullets and numbers and leaves out the added item spacing. Messages that are not Markdown keep their plain paragraphs.
+
 Teams declares free outbound push and can edit and delete its own messages, so text that an agent writes before a tool call appears as a temporary progress message.
 
 The adapter does not report the formatting Teams received, so the gateway's trace records the formatting of its messages as `not reported` (see [Check what a message showed](../../docs/messages-and-media.md#check-what-a-message-showed)).
@@ -103,6 +105,7 @@ If the result of a send is uncertain, the adapter checks history for the reserve
 ## Limits
 
 - The adapter has no inbound reaction event.
+- The spacing of paragraphs and lists is covered by offline tests only and has not been checked on the phone and web clients.
 - Presence supports only the framework's `online` and `offline` states. The gateway skips `idle` and `busy`, and the adapter rejects status text.
 - Live uploads and downloads, Graph consent and share redemption, reaction rendering, typing visibility, menu edits, and presence behavior across clients are covered by offline tests only and still need verification with a Teams Free account.
 - The plugin uses internal Teams web client endpoints that Microsoft can change independently of Tsugimori.
