@@ -5,8 +5,9 @@ import type {
   OutboundMessage,
 } from '@tsugimori/plugin-sdk';
 
-import { renderMarkdown } from '@tsugimori/plugin-sdk';
+import { parseMarkdown, renderMarkdownBlocks } from '@tsugimori/plugin-sdk';
 
+import { layoutBlocks } from './layout.ts';
 import { mri } from './wire.ts';
 
 /** `[Name](teams://user?id=8:live:ann)` places a native mention. */
@@ -109,26 +110,63 @@ export function mentionText(
   return output + html.slice(consumed);
 }
 
+/** Writes list markers as text, as the list was written in Markdown. */
+function listText(html: string) {
+  const lists: { next?: number }[] = [];
+  let output = '';
+  let consumed = 0;
+  const breakLine = () => {
+    if (output && !output.endsWith('\n')) output += '\n';
+  };
+  for (const match of html.matchAll(/<(\/?)(ul|ol|li)\b[^>]*>/giu)) {
+    const [tag, closing, name = ''] = match;
+    const between = html.slice(consumed, match.index);
+    if (!lists.length || between.trim()) output += between;
+    consumed = match.index + tag.length;
+    if (name.toLowerCase() !== 'li') {
+      if (closing) lists.pop();
+      else {
+        const start = Number(attribute(tag, 'start') ?? 1);
+        lists.push(
+          name.toLowerCase() === 'ol'
+            ? { next: Number.isSafeInteger(start) ? start : 1 }
+            : {},
+        );
+      }
+    } else if (!lists.length) {
+      if (closing) output += '\n';
+    } else {
+      breakLine();
+      if (closing) continue;
+      const list = lists.at(-1)!;
+      output += '  '.repeat(lists.length - 1);
+      output += list.next === undefined ? '• ' : `${list.next++}. `;
+    }
+  }
+  return output + html.slice(consumed);
+}
+
 export function plainText(html: string): string {
-  return unescapeHtml(
-    html
-      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '')
-      .replace(
-        /(<a\b[^>]*>)([\s\S]*?)<\/a\s*>/giu,
-        (_match, tag: string, label: string) => {
-          const href = webLink(attribute(tag, 'href'));
-          if (!href || plainText(label) === href) return label;
-          return label.trim()
-            ? `${label} (${escapeHtml(href)})`
-            : escapeHtml(href);
-        },
-      )
-      .replace(/<img\b[^>]*>/giu, (tag) =>
-        escapeHtml(attribute(tag, 'alt') ?? ''),
-      )
-      .replace(/<br\b[^>]*>|<\/(?:p|div|li)\s*>/giu, '\n')
-      .replace(/<[^>]*>/gu, ''),
-  )
+  const lines = html
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, '')
+    .replace(
+      /(<a\b[^>]*>)([\s\S]*?)<\/a\s*>/giu,
+      (_match, tag: string, label: string) => {
+        const href = webLink(attribute(tag, 'href'));
+        if (!href || plainText(label) === href) return label;
+        return label.trim()
+          ? `${label} (${escapeHtml(href)})`
+          : escapeHtml(href);
+      },
+    )
+    .replace(/<img\b[^>]*>/giu, (tag) =>
+      escapeHtml(attribute(tag, 'alt') ?? ''),
+    )
+    // The space renderText puts between paragraphs and list items.
+    .replace(/<p\b[^>]*>(?:&nbsp;|&#160;|\s)*<\/p\s*>/giu, '\n')
+    .replace(/<br\b[^>]*>(?:&nbsp;|&#160;|\s)*(?=<\/li\s*>|<[ou]l\b)/giu, '')
+    .replace(/<br\b[^>]*>|<\/(?:p|div)\s*>/giu, '\n');
+  return unescapeHtml(listText(lines).replace(/<[^>]*>/gu, ''))
     .replace(/\r/gu, '')
     .replace(/\n{3,}/gu, '\n\n')
     .trim();
@@ -166,24 +204,24 @@ export function renderText(
   const explicit = new Map(
     message.entities?.map((entity) => [entity.offset, entity]),
   );
-  const rendered =
+  const blocks =
     message.format === 'markdown' && !message.approval
-      ? renderMarkdown(
+      ? parseMarkdown(
           message.text,
           explicit,
           message.parseTextMentions !== false && teamsMentionSyntax,
-          true,
-          {
-            tables: 'bullets',
-          },
+          { tables: 'bullets' },
         )
-      : {
-          text: message.text,
-          // Teams has no collapsed text, so a collapsible range stays plain.
-          entities: (message.entities ?? []).filter(
-            (entity) => entity.type !== 'expandableQuote',
-          ),
-        };
+      : undefined;
+  const rendered = blocks
+    ? renderMarkdownBlocks(blocks)
+    : {
+        text: message.text,
+        // Teams has no collapsed text, so a collapsible range stays plain.
+        entities: (message.entities ?? []).filter(
+          (entity) => entity.type !== 'expandableQuote',
+        ),
+      };
   const { text } = rendered;
   if ((!allowEmpty && !text.trim()) || text.length > 20_000)
     throw new Error(
@@ -246,40 +284,33 @@ export function renderText(
     if (!id) throw new Error('Invalid Teams mention recipient');
     return inlineIds.has(id) ? [] : [mention(id)];
   });
-  const separators = new Map<number, number>();
-  for (const gap of text.matchAll(/(?:\r?\n){2,}/gu)) {
-    const end = gap.index + gap[0].length;
-    if (!touchesCode(gap.index, end)) separators.set(gap.index, end);
-  }
-  const positions = [
+  const lead = prefix.length ? prefix.join(' ') + ' ' : '';
+  const boundaries = [
     ...new Set([
-      0,
-      text.length,
       ...styles.flatMap(({ start, end }) => [start, end]),
       ...code.flatMap(({ offset, length }) => [offset, offset + length]),
       ...[...native].flatMap(([start, { end }]) => [start, end]),
-      ...[...separators].flat(),
     ]),
   ].sort((a, b) => a - b);
 
-  let content = '<p>' + (prefix.length ? prefix.join(' ') + ' ' : '');
-  let consumed = 0;
-  for (const [index, start] of positions.entries()) {
-    if (start < consumed) continue;
-    const end = positions[index + 1];
-    if (end === undefined) break;
-    const nativeMention = native.get(start);
-    const separator = separators.get(start);
-    if (nativeMention) {
-      content += mention(
-        nativeMention.id,
-        text.slice(start, nativeMention.end),
-      );
-      consumed = nativeMention.end;
-    } else if (separator !== undefined) {
-      content += '</p><p>';
-      consumed = separator;
-    } else {
+  function inline(from: number, to: number) {
+    const positions = [
+      from,
+      ...boundaries.filter((position) => position > from && position < to),
+      to,
+    ];
+    let html = '';
+    let consumed = from;
+    for (const [index, start] of positions.entries()) {
+      if (start < consumed) continue;
+      const end = positions[index + 1];
+      if (end === undefined || start === end) break;
+      const nativeMention = native.get(start);
+      if (nativeMention) {
+        html += mention(nativeMention.id, text.slice(start, nativeMention.end));
+        consumed = nativeMention.end;
+        continue;
+      }
       const literal = touchesCode(start, end);
       const active = styles.filter(
         (range) =>
@@ -287,7 +318,7 @@ export function renderText(
           range.end >= end &&
           (!literal || range.type === 'code'),
       );
-      content +=
+      html +=
         active.map(({ tags }) => tags[0]).join('') +
         htmlText(text.slice(start, end)) +
         active
@@ -295,12 +326,27 @@ export function renderText(
           .map(({ tags }) => tags[1])
           .join('');
     }
+    return html;
   }
+
+  function plainParagraphs() {
+    let html = '';
+    let start = 0;
+    for (const gap of text.matchAll(/(?:\r?\n){2,}/gu)) {
+      const end = gap.index + gap[0].length;
+      if (touchesCode(gap.index, end)) continue;
+      html += inline(start, gap.index) + '</p><p>';
+      start = end;
+    }
+    return `<p>${lead}${html}${inline(start, text.length)}</p>`;
+  }
+
+  let content = '';
+  if (text.trim() || lead)
+    content = blocks
+      ? layoutBlocks(blocks, text, inline, lead)
+      : plainParagraphs();
   const properties: Record<string, string> = {};
   if (mentions.length) properties.mentions = JSON.stringify(mentions);
-  return {
-    content:
-      allowEmpty && !text.trim() && !prefix.length ? '' : content + '</p>',
-    properties,
-  };
+  return { content, properties };
 }

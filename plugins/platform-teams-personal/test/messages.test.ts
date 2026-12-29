@@ -177,7 +177,7 @@ test('renders Markdown, escaped links, code and explicit Teams mentions', () => 
   );
   assert.match(
     output.content,
-    /<\/p><p><code>&lt;raw&gt;<\/code><\/p><p>a&nbsp; b<br><br>c<\/p>$/,
+    /<\/p><p>&nbsp;<\/p><p><code>&lt;raw&gt;<\/code><\/p><p>&nbsp;<\/p><p>a&nbsp; b<br><br>c<\/p>$/,
   );
   assert.equal(JSON.parse(output.properties.mentions!)[0].mri, peer);
   assert.equal(
